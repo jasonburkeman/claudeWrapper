@@ -1,177 +1,196 @@
 # claudeWrapper — design
 
-Status: draft for review · Companion: [routing-rubric.md](routing-rubric.md), [skill-proposal.md](skill-proposal.md)
+Status: draft v2 for review · Companion: [routing-rubric.md](routing-rubric.md), [skill-proposal.md](skill-proposal.md)
 
-## 0. Recommendation up front
+## 0. Decisions so far
 
-Route **per session with escalate-only**, and use **effort** (not model) as the per-turn knob. Don't switch the main thread's model every turn.
+| # | Decision | Source |
+|---|---|---|
+| D1 | Local **web app** (command center) with a CLI entry point | Bart, 2026-12-03 |
+| D2 | The wrapper **launches and owns** Claude sessions via the **Claude Agent SDK**, which gives it full control of model, effort, stop and resume. An observe-only mode for sessions started elsewhere comes later. | Bart, 2026-12-03 |
+| D3 | **Force stop and switch:** the wrapper can interrupt a running turn and resume it on another model | Bart, 2026-12-03 |
+| D4 | **Two-way switching:** Haiku for simple work, Opus/Fable for advanced work, switching both up and down mid-session | Bart, 2026-12-03 |
+| D5 | **Never downgrade during security or schema work** unless Bart explicitly overrides it for that session | Bart, 2026-12-03 |
 
-Why: on the current Claude models, a model switch throws away the prompt cache and the model's thinking blocks. On a long session that makes a "cheaper" model *more* expensive for the switching turn and worse at reasoning about what came before (§3). Effort can change per turn without either loss (per-message effort, beta `mid-conversation-output-config-2026-07-01`) `[verified 2026-11-03]`. Anthropic's own guidance is to measure "the most capable model at lower effort" before building a multi-model cascade `[verified]`. The wrapper's job is therefore mostly **picking the starting tier, setting effort per turn, escalating when warranted, and offloading cheap side-work to cheaper models in separate calls**.
+Every switch has a cost: the prompt cache is lost and the model's reasoning doesn't carry over (§4). The design accepts that cost and controls it with **hysteresis** (switch only when the expected saving beats the cache-rebuild cost), **switching at natural boundaries**, and **summary handoffs** for downward switches on long sessions.
 
 ## 1. Scope
 
-- Local web app (dashboard + chat) with a CLI entry point (`cw "prompt"`, `cw serve`).
-- Wraps Claude sessions: holds the conversation, decides model + effort per turn, calls Claude, tracks cost.
-- v1 backend: Claude Messages API via the official TypeScript SDK. v2 option: Claude Agent SDK backend so it can drive Claude Code-style agent sessions (file/bash tools) under the same router.
-- Out of scope v1: multi-user, hosting, Bedrock/Vertex.
+- Local web app: a command center for all projects and sessions, plus a chat view per session.
+- CLI: `cw run "prompt" [--project X]`, `cw serve`, `cw switch <session> <model>`, `cw stop <session>`.
+- Backend: Claude Agent SDK (TypeScript). It runs the agent loop and built-in file, bash and search tools, and exposes model choice and interrupts. The Messages API is used directly for the classifier and summary side-calls.
+- Out of scope for v1: multi-user, hosting, Bedrock/Vertex, observe-only mode.
 
 ## 2. Architecture
 
 ```mermaid
 flowchart LR
-  U[Web UI / CLI] --> S[Session manager]
-  S --> C[Classifier]
-  C --> R[Router + policy]
-  R -->|model, effort| X[Executor<br/>Anthropic SDK]
-  X --> E[Escalation monitor]
-  E -->|escalate| R
-  X --> L[(SQLite: turns, usage, cost)]
-  L --> D[Dashboard]
+  UI[Command center / CLI] --> PM[Project registry]
+  UI --> SM[Session manager]
+  SM --> C[Classifier]
+  C --> R[Router + switch policy]
+  R -->|model, effort| X[Executor<br/>Agent SDK query]
+  UI -->|pin / stop / switch / handoff| CTL[Control plane]
+  CTL --> X
+  CTL --> H[Handoff builder]
+  H --> X
+  X --> M[Turn monitor]
+  M --> R
+  X --> L[(SQLite: projects, sessions, turns, usage)]
+  L --> UI
 ```
 
 | Component | Responsibility |
 |---|---|
-| **Session manager** | Owns message history (append-only), session floor, pinned model, cache breakpoints |
-| **Classifier** | Turns the user's message + session context into `{task_type, risk_flags, complexity, confidence}` |
-| **Router** | Applies the rubric: floor rules → classifier → stickiness → output `{model, effort, reason}` |
-| **Executor** | Calls the API (streaming, adaptive thinking, `fallbacks: "default"` on Opus/Sonnet/Fable), records `usage` |
-| **Escalation monitor** | Watches outcomes (repeat failures, red tests, user pushback, refusals) and raises the tier |
-| **Cost tracker** | Per-turn $ from `usage` (input, cache write, cache read, output); "counterfactual" $ had it stayed on the default model |
-| **Dashboard** | Live session view: current tier/effort + reason, $ per turn, cache hit %, escalation timeline, overrides |
+| **Project registry** | Projects (name, repo path, routing policy, budget). Each session belongs to one project. |
+| **Session manager** | Owns each session's history (append-only), current model and effort, floor, pin, and switch log |
+| **Classifier** | Rules first, then a Haiku side-call, producing `{task_type, complexity, risk_flags, confidence}` |
+| **Router + switch policy** | Rubric → target tier; the hysteresis check decides whether to actually switch |
+| **Executor** | Runs the Agent SDK `query()` for the session with the chosen model and effort; streams to the UI; records `usage` |
+| **Control plane** | User and policy actions: pin, force stop, switch, handoff sub-session |
+| **Handoff builder** | Builds the context for the new model: full history or a summary (§5.3) |
+| **Turn monitor** | Detects escalation signals (repeat failure, red tests, pushback) and de-escalation signals (task done, trivial follow-ups) |
+| **Cost tracker** | Per-turn $ from `usage`, cache hit %, switch cost paid, counterfactual $ |
 
-### 2.1 Classifier
+## 3. Command center (web UI)
 
-Two stages, cheapest first:
+| Screen | Shows | Controls |
+|---|---|---|
+| **Projects** | One row per project: active sessions, $ today/week vs budget, policy name | New project, edit policy, set budget |
+| **Project → Policy** | Rubric overrides, keyword floors, hysteresis margin, allowed tiers (e.g. "never Fable") | Edit, then dry-run a prompt to see the routing decision |
+| **Sessions** | One row per session: model, effort, state (running/idle/stopped), cache hit %, $ so far, last switch and its reason | Open, stop, switch |
+| **Session view** | Chat stream; badge showing model and effort with its *reason*; per-turn timeline (model, effort, tokens, cache read, $) | **Pin model**, **Force stop**, **Switch to…** (with a cost preview), **Handoff sub-session**, **Override floor** (security/schema) |
+| **Costs** | $/day by project and model, actual vs counterfactual, switch cost paid, top-cost sessions | Export CSV |
 
-1. **Rules** (free, deterministic): rubric keyword floors (security/schema/prod), message length, attached-file count, "same error again" detection. Rules can only *raise* the floor.
-2. **Haiku 5.5 call** (`effort: low`, structured output, ~$0.0001/turn `[inferred]`): returns `task_type`, `complexity 1–5`, `risk_flags[]`, `confidence`. Runs as a **separate request**, not in the main thread, so it never touches the main session's cache.
+**Switch cost preview:** before a manual switch, the UI shows something like "≈ $0.25 to rebuild context on Sonnet (100K tokens). A summary handoff costs ≈ $0.03 but drops detail." That's the honest-cost rule made visible.
 
-Skip stage 2 when stage 1 is decisive (e.g. a security floor already puts it at T2 and the session is already on T2).
+## 4. What a switch costs (applies to every switch, up or down)
 
-### 2.2 Router policy (pseudocode)
+| # | Cost | Detail |
+|---|---|---|
+| 1 | **Cache rebuild** | Caches are per model. After a switch, the whole history is a cold read on the new model plus a cache-write premium. Changing top-level `effort` mid-conversation also invalidates the messages cache; per-message effort (beta) does not. `[verified 2026-11-03]` |
+| 2 | **Lost reasoning** | Thinking blocks belong to the model that wrote them, and other models silently drop them. The new model sees *what* was said, not *why*. `[verified]` |
+| 3 | **Style drift** | Tiers differ in verbosity, caution and tool habits, so users notice the change |
+| 4 | **Misclassification** | Every routing decision can be wrong. A "simple" rename inside a migration is the classic downgrade mistake. |
+| 5 | **Latency** | Classifier call plus a cold cache adds time to first token `[guess: 0.5–3 s]` |
+| 6 | **Thrash** | Flipping up and down repeatedly pays costs 1 and 2 every time |
+| 7 | **Feature mismatch** | Request shapes differ per model (thinking modes, forced `tool_choice` 400s, advisor pairings) `[verified]` |
+
+### Worked example `[inferred from list prices]`
+
+A session has 100K tokens of history and is on Opus 5.5 with a warm cache.
+
+| Next turn on… | Input cost for that turn |
+|---|---|
+| Opus 5.5, staying (cache read $0.20/M) | ≈ $0.02 |
+| Sonnet 5.5, full history (cold $2/M × ~1.25 write) | ≈ $0.25 |
+| Haiku 5.5, full history (cold $0.50/M above 100K) | ≈ $0.06 |
+| Haiku 5.5, **summary handoff** (~5K tokens + summary call) | ≈ $0.01 |
+
+Takeaways: going down to **Haiku is cheap even cold**, because Haiku is so inexpensive. Going down to **Sonnet from a warm Opus** rarely pays off on long sessions. Going **up** is driven by quality, not cost.
+
+## 5. Switching design
+
+### 5.1 Switch policy (hysteresis)
 
 ```
-floor   = max(session.floor, rule_floor(msg))
-want    = rubric(classifier) if classifier.confidence >= 0.7 else T1
-tier    = max(floor, want)
-if session.pinned:            tier = session.pinned
-elif tier < session.tier:     tier = session.tier        # escalate-only
-                              # cheap work → delegate (§5), don't downgrade
-if tier > session.tier and switch_cost(session) > budget.switch_limit and not floor_forced:
-                              raise effort on current tier instead; log "deferred escalation"
-effort  = rubric_effort(classifier, tier)
-session.floor = max(session.floor, floor)    # security/schema floors are permanent
+target   = rubric(classifier, floors)          # may be up or down
+if session.pinned: target = session.pinned
+if target < session.floor and not session.floor_override: target = session.floor   # D5
+
+if target > current:                            # UP: quality-driven
+    switch if trigger is a floor, or an escalation signal fired, or classifier confidence ≥ 0.8
+elif target < current:                          # DOWN: cost-driven
+    rebuild   = handoff_cost(target, mode)      # full history or summary, whichever is cheaper
+    saving    = est_turns_remaining × (cost_per_turn(current) − cost_per_turn(target))
+    switch only if saving > rebuild × (1 + margin)   # default margin 0.5
+             and at a natural boundary (§5.2)
+             and no switch in the last K turns (default K = 3)   # anti-thrash
 ```
 
-### 2.3 Escalation
+- `est_turns_remaining`: starts with a per-task-type default (e.g. lookup = 1, refactor = 8) and is learned from history per project.
+- `cost_per_turn` uses each model's cache-read price for its own warm history plus expected output at that tier.
+- Each decision, switch or no switch, is logged with its numbers so the policy can be tuned.
 
-| Trigger | Action |
-|---|---|
-| Same failure / hypothesis class twice | +1 tier, effort `xhigh` |
-| User pushback ("wrong", re-asks same thing) | +1 effort; second time +1 tier |
-| Rule-1/2 keyword appears mid-session | Floor → T2 (permanent) |
-| `stop_reason: refusal` | Server-side `fallbacks` handles it; log it, don't count as escalation |
-| T3 also fails twice | Stop and surface to user; don't loop |
+### 5.2 Natural boundaries (when automatic switches happen)
 
-De-escalation of the main thread: **never automatic**. The user can start a new session (or click "fork to cheaper model", which starts a new session seeded with a summary — explicit, one-time cache cost the user sees).
+Automatic switches happen only **between turns**, and only at:
 
-## 3. Per-turn mid-session switching: the shortcomings
+- a task completing (tests pass, the user says done or thanks, a PR is opened);
+- the user starting a new topic (the classifier sees low overlap with recent turns);
+- an escalation signal firing (upward only; this can't wait for a boundary).
 
-This is the answer to "what is the shortcoming of mid-session switching?".
+They never happen in the middle of a tool loop. Mid-turn switching is reserved for **force stop** (§5.4).
 
-| # | Shortcoming | What actually happens | Severity |
-|---|---|---|---|
-| 1 | **Prompt cache invalidation** | Caches are per model. Switching model makes the whole history a cold read on the new model, plus a cache-write premium. Changing top-level `effort` mid-conversation also invalidates the messages cache. `[verified]` | High (cost + latency) |
-| 2 | **Context carry-over cost** | The new model re-reads the entire history at full input price. See worked example below. | High on long sessions |
-| 3 | **Reasoning continuity loss** | Thinking blocks are bound to the model (and conversation) that wrote them; other models silently drop them. The new model sees *what* was said, not *why*. `[verified]` | Medium–high on debugging/design threads |
-| 4 | **Inconsistent style and behavior** | Different tiers differ in verbosity, caution, formatting, tool-call habits, and how literally they follow instructions. Users perceive a "personality flip" and lose trust. | Medium |
-| 5 | **Misclassification** | A per-turn classifier makes a fresh mistake every turn. "Just rename it" inside a migration looks trivial and gets downgraded; that's exactly where a schema mistake slips in. | High for risky work |
-| 6 | **Added latency** | Classifier call (~0.3–1 s `[guess]`) + cold cache on the new model (time-to-first-token grows with uncached context). | Medium |
-| 7 | **Oscillation / thrash** | Up on one turn, down on the next, up again — each flip pays #1–#3 again. | Medium |
-| 8 | **Feature mismatch** | Models differ in what they accept (e.g. Sonnet 5.5 `between_tools`, forced `tool_choice` 400s on several current models, advisor pairing rules). Request shapes must be per-model or calls 400. `[verified]` | Low (engineering cost) |
-| 9 | **Harder debugging & eval** | "Why did it answer that?" now depends on which model handled which turn; costs per session become noisy. | Low–medium |
+### 5.3 Handoff modes
 
-### Worked example: switching "down" can cost more `[inferred from list prices]`
+| Mode | What the new model gets | Use when |
+|---|---|---|
+| **Full history** | The same append-only transcript (thinking blocks stay in place; the API drops what the new model can't read) | Going up; short sessions (< ~20K tokens); the next turn depends on earlier detail |
+| **Summary handoff** | A new session seeded with a structured summary (goal, decisions, current state, open issues, key file paths) written by a Haiku/Sonnet side-call, plus the last N turns verbatim | **Going down on long sessions**; topic change; the cache-rebuild cost exceeds the saving |
+| **Handoff sub-session** | A child session on a different model for one sub-task; its result is posted back into the parent as a note | One-off cheap or hard work without moving the parent (e.g. "have Haiku rename these 40 files"; "have Fable look at this race") |
 
-Session at 100K tokens of history, currently on Opus 5.5 with a warm cache. Next turn is "simple".
+The summary is also shown in the UI so the user can see what the cheaper model was told.
 
-| Option | Input cost for the turn |
-|---|---|
-| Stay on Opus 5.5 (cache read $0.20/M) | 100K × $0.20/M ≈ **$0.02** |
-| Switch to Sonnet 5.5 (cold, $2/M + ~1.25× write premium `[inferred]`) | ≈ **$0.25** |
-| Switch to Haiku 5.5 (cold, $0.50/M above 100K ctx) | ≈ **$0.05–0.06** |
+### 5.4 Force stop and switch (D3)
 
-The Opus→Sonnet switch only pays back after Sonnet has saved ~$10/M on ~23K output tokens — and every switch back pays again. On long sessions, **the cache, not the list price, decides cost**.
+Wrapper-launched sessions are driven through the Agent SDK in streaming-input mode, which provides an interrupt and a way to change the model between turns. `[unverified: exact API names; confirm against the Agent SDK docs before Phase 2]`
 
-### Mitigations (built into the design)
+Flow:
 
-| Shortcoming | Mitigation |
-|---|---|
-| 1, 2, 7 | **Sticky routing, escalate-only.** Pick the tier at session start; only move up. Switch-cost guard in the router (§2.2). |
-| 1 | **Effort as the per-turn knob** via per-message effort system messages (no cache reset). Never edit the top-level `system` mid-session; use mid-conversation system messages. |
-| 2, 5 | **Delegate, don't downgrade** (§5): cheap sub-tasks go to Haiku in a separate call with only the slice of context they need; the main thread's model and cache are untouched. |
-| 3 | Escalate early (before the reasoning-heavy part), not late; on escalation, inject a short "state of the investigation" summary as a mid-conversation system message. Keep thinking blocks in history unchanged (append-only). |
-| 4 | One shared system prompt with explicit style rules (length, format, tone) applied to every tier. |
-| 5 | Security/schema floors are permanent for the session; low-confidence → T1, never T0. |
-| 6 | Rules first, Haiku classifier only when rules aren't decisive; run classifier in parallel with cache pre-warm where possible. |
-| 8 | Per-model request builder with a capability table, covered by tests. |
-| 9 | Every turn logs `{model, effort, reason, classifier output, cost, cache_read}`; the dashboard shows it. |
+1. The user (or a policy, e.g. a budget hit) clicks **Force stop**, and the executor interrupts the running turn.
+2. The session manager closes the turn cleanly: any `tool_use` without a result gets a `tool_result` with `is_error: true` ("interrupted by user"), and partial assistant text is kept and marked as interrupted. History stays append-only.
+3. The user picks **Resume on…** a model and a handoff mode (full or summary), with the cost preview shown.
+4. The executor resumes with a mid-conversation system note ("Previous turn was interrupted and moved from Opus to Haiku; continue from the state above"), then the user's next message or an automatic "continue".
 
-**Alternative worth prototyping:** the **advisor tool** — run the main thread on Sonnet 5.5 and let it consult Opus 5.5 as an advisor only when stuck (`claude-sonnet-5-5` executor accepts an Opus 5.5 advisor) `[verified]`. That gives "escalation" without switching the main thread at all. Measure it against sticky routing in Phase 3.
+Safety: if the interrupted turn was running a shell command or file edit, the UI shows "an action may have partly completed" with the last tool call, so the user can check before resuming.
 
-## 4. Session start routing
+### 5.5 Floors and overrides (D5)
 
-The first substantive message decides the starting tier using the rubric. Because the main thread rarely moves down, the start is biased: if the first message is a lookup but the project context (repo, previous sessions) says this is security/infra work, start at T1 not T0.
+- Security, IAM, secrets, certs, firewall and DNS work, and schema, migration, replication and prod-data work, set a **session floor of T2 (Opus)**.
+- An automatic downgrade below the floor is never allowed. Delegating a sub-task below the floor is not allowed either.
+- **Override:** Bart can lift the floor for one session via the UI or `cw switch --override-floor`. The override is logged with a timestamp and shown as a red badge on the session for its lifetime.
 
-## 5. Delegation (how cheap work stays cheap)
+## 6. Classifier
 
-When a turn classifies below the session tier, the router may hand it to a **side call** instead of the main thread:
+1. **Rules** (free): keyword floors from the rubric, message size, attachment count, "same error again" detection, topic-change detection.
+2. **Haiku 5.5 side-call** (`effort: low`, structured output): returns `task_type`, `complexity 1–5`, `risk_flags[]` and `confidence`. It's a separate request, so it never touches the session's cache. It's skipped when the rules are decisive.
 
-- Examples: summarize a log, reformat a table, generate test fixtures, rename symbols across files, write a commit message.
-- Side call = new request to Haiku 5.5 (or Sonnet) with only the needed slice + instructions; result is appended to the main thread as a tool result / note.
-- Never delegate anything matching a rule-1/2 floor.
+Low confidence → T1 (Sonnet), never T0.
 
-## 6. Cost tracking
+## 7. Cost tracking
 
-Per turn, store `usage.input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`, model, effort, price-table version. Compute:
+Per turn: model, effort, `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`, price-table version, switch flag, switch cost.
 
-- **Actual $** and **counterfactual $** (same turn on the session's default tier, assuming it had stayed warm).
-- **Cache hit %** per session (alert if a session drops to 0 — a silent invalidator).
-- **Escalations per session** and whether they resolved the problem (did the next turn pass?).
+Rollups: $ per project/session/model/day; **switch cost paid** vs **saving realized** (did the downgrade pay back?); cache hit % (alert when a session sits at 0%); escalations per session and whether they fixed the problem.
 
-Price table is a versioned JSON file, not hard-coded, so price changes don't require a code change.
-
-## 7. Dashboard (v1 screens)
-
-| Screen | Shows |
-|---|---|
-| Session | Chat, current tier/effort badge with *reason*, pin/unpin, "fork to cheaper model" |
-| Timeline | Per-turn row: model, effort, classifier verdict, tokens, $, cache hit |
-| Costs | $/day, $/session, actual vs counterfactual, top-cost sessions |
-| Policy | Edit rubric thresholds and keyword lists; dry-run a prompt to see the routing decision |
+The price table is a versioned JSON file.
 
 ## 8. Stack
 
-| Choice | Pick | Why |
-|---|---|---|
-| Language | TypeScript (Node 22) | One language for CLI, server, UI; official SDK |
-| Server | Fastify (or Next.js route handlers) | Streaming SSE to the UI |
-| UI | React + Vite | Simple local app |
-| Store | SQLite (better-sqlite3) | Local, zero-ops, easy to export |
-| Auth to API | `ant auth login` profile, or `ANTHROPIC_API_KEY` | SDK picks either up |
+| Choice | Pick |
+|---|---|
+| Language | TypeScript (Node 22) |
+| Agent runtime | Claude Agent SDK (TypeScript) |
+| Side-calls | Anthropic TypeScript SDK (Messages API) |
+| Server | Fastify with SSE for streaming |
+| UI | React + Vite |
+| Store | SQLite (better-sqlite3) |
+| Auth | `ant auth login` profile or `ANTHROPIC_API_KEY` |
 
 ## 9. Phases
 
 | Phase | Deliverable | Exit check |
 |---|---|---|
-| 1 | CLI: rules + Haiku classifier + sticky router + executor + SQLite log | Routes a 30-prompt test set; security/schema prompts never land below T2 |
-| 2 | Web UI: session + timeline + cost views | Cost per turn matches API `usage` to the cent |
-| 3 | Escalation monitor, delegation, per-message effort; A/B sticky vs advisor tool | Report: $/completed task and success rate per strategy |
-| 4 | Agent SDK backend (Claude Code-style sessions) | Same router drives a file-editing session |
+| 1 | CLI: project registry, Agent SDK executor, rules + Haiku classifier, router with floors, SQLite log | A 30-prompt test set routes as expected; security/schema prompts never land below T2 |
+| 2 | Command center: projects, sessions, session view, costs; pin / force stop / switch with cost preview | A forced stop mid-tool-loop resumes cleanly on another model; $ matches `usage` to the cent |
+| 3 | Automatic two-way switching with hysteresis, natural boundaries, summary handoffs, sub-sessions | Report: $/completed task and success rate for fixed-model vs auto-switch on the same task set |
+| 4 | Observe-only mode for sessions started elsewhere | Shows model/cost for an external session without controlling it |
 
-## 10. Risks / open questions
+## 10. Risks and open questions
 
-- **Measure before optimizing.** Opus 5.5 at `low`/`medium` effort may beat Sonnet 5.5 for many "ordinary" turns at similar cost. Phase 3 must measure $/completed task, not $/request.
-- Per-message effort and several features used here are **beta**; the wrapper must degrade to "effort fixed per session" if a beta is withdrawn.
-- If the target is Claude Code (subscription) rather than the API, model choice is per session/flag and billing is plan-based; the cost view becomes "usage share", not dollars. Decide before Phase 4.
-- Store no secrets or customer data in the SQLite log beyond what's needed; make transcript logging opt-in.
+- **Measure before trusting the policy.** Opus 5.5 at low effort may beat switching to Sonnet for many turns. Phase 3 must report $/completed task, not $/request.
+- **Agent SDK auth and billing:** the Agent SDK bills against an API key or Console login, not a claude.ai subscription `[inferred]`. Confirm which account pays before Phase 1.
+- Per-message effort and some other features are **beta**. If one is withdrawn, the wrapper falls back to fixed effort per session.
+- A summary handoff loses detail by design. Keep the full transcript in SQLite so the user can always "switch back with full history".
+- Transcript logging stores code and prompts locally. Keep it opt-in per project, and never log secrets (redact env and credential patterns).

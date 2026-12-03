@@ -31,12 +31,13 @@ Evaluate top to bottom; first matching row sets the **floor**. A floor can be ra
 
 ## 3. Hard rules
 
-1. **Never downgrade on security or schema work.** Once rows 1–2 fire in a session, the session's floor is T2 for its remaining life, even if later turns look trivial. A "simple" follow-up inside a migration is still part of the migration.
-2. **Escalate-only inside a session.** The main thread moves up a tier, never down. Cheap work after an escalation is delegated to a sub-call (see design doc §5), not handled by downgrading the main thread.
+1. **Never downgrade on security or schema work.** Once rows 1–2 fire in a session, the session's floor is T2 for its remaining life, even if later turns look trivial. A "simple" follow-up inside a migration is still part of the migration. Only Bart can override this, per session, and the override is logged (design §5.5).
+2. **Two-way switching, with hysteresis.** Sessions move up and down. Up: when quality needs it (floor, escalation trigger, confident classifier). Down: only when the expected saving beats the cache-rebuild cost by the margin, at a natural boundary, and not within K turns of the last switch. Long sessions go down through a summary handoff, not the full history (design §5).
 3. **Effort before model.** If a turn needs more thinking but not a different capability class, raise effort on the current model first. It's cheaper than a switch and, with per-message effort, doesn't break the cache.
-4. **Escalation triggers** (any one): same failure twice; tests still red after a fix attempt; user says "that's wrong" / re-asks; model reports low confidence; a rule-1/2 keyword appears.
-5. **User override wins.** A pinned model (`/model opus`, UI pin) disables auto-routing for that session; the wrapper still logs what it *would* have picked.
-6. **Unknown → T1 `medium`.** Classifier confidence below threshold defaults to Sonnet, not Haiku. Misrouting down costs more than misrouting up.
+4. **Escalation triggers (up)** (any one): same failure twice; tests still red after a fix attempt; user says "that's wrong" / re-asks; model reports low confidence; a rule-1/2 keyword appears.
+5. **De-escalation triggers** (down, subject to rule 2): task completed, topic change toward rows 8–9, several consecutive trivial turns.
+6. **User override wins.** A pinned model (`/model opus`, UI pin) disables auto-routing for that session; the wrapper still logs what it *would* have picked.
+7. **Unknown → T1 `medium`.** Classifier confidence below threshold defaults to Sonnet, not Haiku. Misrouting down costs more than misrouting up.
 
 ## 4. Keyword hints for the classifier (non-exhaustive)
 

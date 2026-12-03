@@ -12,7 +12,7 @@ Gaps against the wrapper's rubric:
 |---|---|
 | No effort recommendation | Misses the cheaper lever (effort) that doesn't break the cache |
 | No Fable tier | Can't recommend the top tier for long autonomous / repeatedly-failed work |
-| No stickiness rule | Can recommend "Down" mid-session, which costs a cache rebuild and loses reasoning |
+| No switch-cost awareness | Can recommend "Down" mid-session at a bad moment, paying a cache rebuild and losing reasoning |
 | No permanent security/schema floor | A trivial follow-up inside a migration can get a "Down" |
 | No escalation trigger list | "Failed twice" is mentioned but not repeat user pushback, red tests, etc. |
 
@@ -25,7 +25,7 @@ Keep the same skill name (so it stays global and nothing else needs re-wiring) a
 ```markdown
 ---
 name: model-effort-check
-description: Recommend the right Claude model tier and effort for the current task, escalate-only within a session. Use on the first substantive request and when task difficulty clearly changes.
+description: Recommend the right Claude model tier and effort for the current task, up or down, without thrashing. Use on the first substantive request and when task difficulty clearly changes.
 ---
 
 # Model + effort check
@@ -54,7 +54,7 @@ Haiku (T0) < Sonnet (T1) < Opus (T2) < Fable (T3). Effort: low < medium < high <
 
 ## Rules
 1. Never recommend a downgrade on security or schema work. Once either appears in a chat, Opus is the floor for the rest of that chat.
-2. Escalate-only mid-chat. Recommend "Down" only at the start of a chat. For cheap work later, suggest a new chat or a subagent instead of switching down (switching drops the prompt cache and the model's prior reasoning).
+2. Up or down is allowed, but every switch drops the prompt cache and the model's prior reasoning. Recommend "Down" mid-chat only at a natural boundary (task done, new topic) and when the rest of the work is clearly simple; on a long chat, suggest a fresh chat with a short summary instead. Don't recommend a switch twice within a few turns.
 3. Prefer raising effort over raising model when the task needs more thinking but not a different capability class.
 4. Unsure → Sonnet, never Haiku.
 5. Never claim to have switched. Never block the answer on the check: answer first, check after.
