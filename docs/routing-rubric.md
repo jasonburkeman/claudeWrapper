@@ -1,0 +1,50 @@
+# Routing rubric: task type → model + effort
+
+Status: draft for review · Pricing/model facts cached 2026-11-03 from Anthropic's API reference `[verified, stale-able]` — re-check before shipping.
+
+## 1. The tiers
+
+| Tier | Model ID | $/1M in | $/1M out | Cache read $/1M | Use for |
+|---|---|---|---|---|---|
+| T0 | `claude-haiku-5-5` | 0.10 (≤100K ctx) / 0.50 | 0.50 / 2.50 | — `[unverified]` | Lookups, reformatting, bulk mechanical edits, classification, summaries |
+| T1 | `claude-sonnet-5-5` | 2.00 | 10.00 | 0.10 | Ordinary coding, edits, analysis, drafting |
+| T2 | `claude-opus-5-5` | 4.00 | 20.00 | 0.20 | Architecture, hard debugging, multi-file refactors, risky ops |
+| T3 | `claude-fable-5-2` | 8.00 | 40.00 | 0.20 | Long-horizon autonomous work, problems T2 failed on |
+
+Effort (`output_config.effort`): `low` · `medium` · `high` · `xhigh` · `max`. Defaults differ per model (Opus 5.5 and Haiku 5.5 default to `medium`; Sonnet 5.5 defaults to `high`) — **the wrapper always sets effort explicitly**.
+
+## 2. Rubric
+
+Evaluate top to bottom; first matching row sets the **floor**. A floor can be raised by later signals, never lowered.
+
+| # | Signal | Floor | Effort |
+|---|---|---|---|
+| 1 | **Security, IAM, auth, secrets, certs, firewall, DNS** | T2 | `high` |
+| 2 | **Schema, migrations, replication, data deletion, prod/live-customer data** | T2 | `high` |
+| 3 | Architecture, tradeoffs, "which approach", spec/design from scratch | T2 | `high` |
+| 4 | Hard debugging; same hypothesis class failed twice | T2 → T3 on next failure | `xhigh` |
+| 5 | Multi-file refactor (>3 files or cross-module) | T2 | `high` |
+| 6 | Long autonomous run (>30 min expected, many tool calls) | T3 | `high` |
+| 7 | Ordinary coding, single-file edits, analysis, drafting, review | T1 | `medium` |
+| 8 | Quick Q&A, lookup, reformat, rename, bulk mechanical edit | T0 | `low` |
+| 9 | Chit-chat / acknowledgement / "thanks" | stay on current, effort `low` | `low` |
+
+## 3. Hard rules
+
+1. **Never downgrade on security or schema work.** Once rows 1–2 fire in a session, the session's floor is T2 for its remaining life, even if later turns look trivial. A "simple" follow-up inside a migration is still part of the migration.
+2. **Escalate-only inside a session.** The main thread moves up a tier, never down. Cheap work after an escalation is delegated to a sub-call (see design doc §5), not handled by downgrading the main thread.
+3. **Effort before model.** If a turn needs more thinking but not a different capability class, raise effort on the current model first. It's cheaper than a switch and, with per-message effort, doesn't break the cache.
+4. **Escalation triggers** (any one): same failure twice; tests still red after a fix attempt; user says "that's wrong" / re-asks; model reports low confidence; a rule-1/2 keyword appears.
+5. **User override wins.** A pinned model (`/model opus`, UI pin) disables auto-routing for that session; the wrapper still logs what it *would* have picked.
+6. **Unknown → T1 `medium`.** Classifier confidence below threshold defaults to Sonnet, not Haiku. Misrouting down costs more than misrouting up.
+
+## 4. Keyword hints for the classifier (non-exhaustive)
+
+| Floor | Hint terms |
+|---|---|
+| T2 (rule 1) | auth, oauth, jwt, token, secret, credential, password, IAM, RBAC, policy, cert, TLS, firewall, CVE, injection, XSS, CSRF, encryption, PII |
+| T2 (rule 2) | schema, migration, ALTER, DROP, TRUNCATE, index, replication, backfill, prod, production, customer data, retention, backup |
+| T2 (rule 3) | architecture, design, tradeoff, approach, should we, compare, RFC, spec |
+| T0 | rename, format, convert, list, what is, typo, lint, sort, regex for |
+
+Keywords set a floor only; they never pull a task below what the classifier decided.
