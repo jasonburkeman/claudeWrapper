@@ -29,5 +29,7 @@
     // The container sleeps after this many idle minutes (5 to 360) and wakes on the next visit.
     "SLEEP_AFTER_MINUTES": "60"
   },
+  // Lets the Worker report which version is answering (shown on /cw-config-check).
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "observability": { "enabled": true }
 }

@@ -49,7 +49,7 @@ You need: a Cloudflare account with **claudecommandcenter.com** on Cloudflare DN
    - *Access* → *Applications* → *Add an application* → **Self-hosted**.
      - Domain: `dash.claudecommandcenter.com`
      - Session duration: **8 hours**
-   - Add a policy: Action **Allow**, Include **Emails** = your email address.
+   - Add a policy: Action **Allow**, Include **Emails** = your email address. To allow a second address, add it as another entry in the same Emails box.
    - Optional, recommended: sign in with Google or GitHub (with 2-step verification on) instead of email codes. Then add a **Require** rule for multi-factor authentication.
    - Save. Open the application and copy its **Application Audience (AUD) Tag**.
 
@@ -58,8 +58,10 @@ You need: a Cloudflare account with **claudecommandcenter.com** on Cloudflare DN
 Run these in your claudeWrapper folder. `wrangler secret put` asks for each value; paste it and press Enter.
 
 ```powershell
-cd <your claudeWrapper folder>
+cd C:\dev\claudeWrapper          # your claudeWrapper folder
+git checkout main
 git pull
+Test-Path .\wrangler.jsonc        # must say True. If False, stop: you're in the wrong folder or branch
 npm install
 npx wrangler login
 npx wrangler r2 bucket create claudewrapper-state
@@ -71,10 +73,12 @@ npx wrangler secret put ACCESS_AUD
 npx wrangler secret put ALLOWED_EMAIL
 ```
 
+- Run every command from the folder that holds `wrangler.jsonc` (the top of the repo). The Worker is named **claudewrapper** there.
+- If wrangler shows "Detected Project Settings" or asks "What framework is your application using?", press **Ctrl+C**. It means wrangler didn't find `wrangler.jsonc`, so it's trying to make a different, static site. Go back to the first lines above.
 - `npx wrangler login` opens your browser once to sign in to Cloudflare.
 - `npx wrangler deploy` builds the container with Docker. The first build takes several minutes.
 - For `ACCESS_TEAM_DOMAIN`, paste only the domain, for example `yourteam.cloudflareaccess.com`.
-- For `ALLOWED_EMAIL`, use the same email as in the Access policy.
+- For `ALLOWED_EMAIL`, use the same email(s) as in the Access policy. For two emails, type both on one line with a comma between them, for example `me@example.com,me@work.example`. Spaces and capital letters don't matter; no quotes.
 
 Until all five secrets are set, the dashboard refuses every request, so it is never open in the meantime.
 
@@ -100,8 +104,8 @@ Until all five secrets are set, the dashboard refuses every request, so it is ne
 
 ## If something goes wrong
 
-- **"Access denied: the dashboard isn't configured yet"**: a secret is missing. Run the `secret put` lines again.
-- **"Access denied: this account isn't allowed"**: `ALLOWED_EMAIL` doesn't match the email you signed in with.
+- **"Access denied: the dashboard isn't configured yet"**: the message names the secret(s) the Worker doesn't have. Check with `npx wrangler secret list` (run from the folder with `wrangler.jsonc`). It must list all five: `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN`, `ALLOWED_EMAIL`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`. Run `npx wrangler secret put <NAME>` for any that's missing. When pasting into the hidden prompt, right-click to paste, then press Enter. Nothing shows on screen while you type or paste, which is normal. Secrets take effect within a few seconds, with no redeploy needed. To see what the live Worker actually has, sign in and open **https://dash.claudecommandcenter.com/cw-config-check**. It shows each secret name as true or false (never the values) and the Worker version. If it shows false while `secret list` shows the name, run `npx wrangler whoami`: you probably have two Cloudflare accounts, and the secret went to the other one.
+- **"Access denied: this account isn't allowed"**: the email you signed in with isn't in `ALLOWED_EMAIL`. Run `npx wrangler secret put ALLOWED_EMAIL` again with every address, comma separated.
 - **"The dashboard is starting…"**: the container is waking up. Reload after a few seconds.
 - **Chat shows TLS or certificate errors calling Anthropic or GitHub**: the container didn't trust Cloudflare's network certificate. Run `npx wrangler tail` and look for `cloudflare-containers-ca.crt not found`, then tell Claude in the project thread.
 - **"blocked by the dashboard's network policy"**: Claude tried to reach a site other than Anthropic or GitHub. That is blocked on purpose.

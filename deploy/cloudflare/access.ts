@@ -8,7 +8,7 @@ export interface AccessConfig {
   teamDomain: string;
   /** The Access application's "Application Audience (AUD) Tag". */
   aud: string;
-  /** The only email allowed in. Compared case-insensitively. */
+  /** The email(s) allowed in, separated by commas. Compared case-insensitively. */
   allowedEmail: string;
 }
 
@@ -44,7 +44,10 @@ async function keys(cfg: AccessConfig, fetchFn: CertsFetch, refresh: boolean): P
 
 /** Throws AccessError unless the token is a valid, current Access login for the allowed email. */
 export async function verifyAccessJwt(token: string, cfg: AccessConfig, fetchFn: CertsFetch = fetch as unknown as CertsFetch, now = Date.now()): Promise<{ email: string }> {
-  if (!cfg.teamDomain || !cfg.aud || !cfg.allowedEmail) throw new AccessError("the dashboard isn't configured yet (ACCESS_TEAM_DOMAIN, ACCESS_AUD and ALLOWED_EMAIL secrets are required)");
+  const allowed = allowedEmails(cfg.allowedEmail);
+  // Name only the missing secrets (never their values), so the fix is obvious.
+  const missing = [!cfg.teamDomain?.trim() && "ACCESS_TEAM_DOMAIN", !cfg.aud?.trim() && "ACCESS_AUD", !allowed.length && "ALLOWED_EMAIL"].filter(Boolean);
+  if (missing.length) throw new AccessError(`the dashboard isn't configured yet: the Worker has no value for ${missing.join(", ")}. Run npx wrangler secret put for each, from the folder with wrangler.jsonc`);
   const parts = token.split(".");
   if (parts.length !== 3) throw new AccessError("malformed login token");
   const [h, p, sig] = parts as [string, string, string];
@@ -68,8 +71,13 @@ export async function verifyAccessJwt(token: string, cfg: AccessConfig, fetchFn:
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!aud.includes(cfg.aud)) throw new AccessError("login token is for a different Access application");
   const email = typeof payload.email === "string" ? payload.email : "";
-  if (!email || email.toLowerCase() !== cfg.allowedEmail.trim().toLowerCase()) throw new AccessError("this account isn't allowed on the dashboard");
+  if (!email || !allowed.includes(email.trim().toLowerCase())) throw new AccessError("this account isn't allowed on the dashboard");
   return { email };
+}
+
+/** "a@x.com, b@y.com" -> ["a@x.com", "b@y.com"]. Commas, semicolons and spaces all separate. */
+export function allowedEmails(list: string | undefined): string[] {
+  return (list ?? "").split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
 }
 
 /** Tests only. */

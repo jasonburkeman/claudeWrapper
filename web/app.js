@@ -7,6 +7,12 @@ const LAST_KEY = "cw.lastProjectId";
 // Always open at the top of the page; the browser would otherwise restore the old scroll position on reload.
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 window.scrollTo(0, 0);
+// Put the page back at the top. Run again after the next frames, because the chat and the
+// Claude Code sessions list can finish laying out a moment later and move the page.
+function pageTop() {
+  window.scrollTo(0, 0);
+  requestAnimationFrame(() => { window.scrollTo(0, 0); requestAnimationFrame(() => window.scrollTo(0, 0)); });
+}
 function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
 const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
@@ -471,6 +477,7 @@ function renderClaudeCode(p) {
           await refresh();
           await openSession(s.id);
           $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
+          pageTop(); // a new session always opens at the top of the page
         }) }, "Continue with routing")),
   )));
   if (entry.error) tb.append(h("tr", {}, h("td", { colspan: 4, class: "muted" }, `Couldn't read Claude Code sessions: ${entry.error}`)));
@@ -800,6 +807,7 @@ $("new-session").onclick = () => guard(async () => {
   await refresh();
   await openSession(s.id);
   $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
+  pageTop(); // a new session always opens at the top of the page
 });
 
 $("composer").onsubmit = (e) => {

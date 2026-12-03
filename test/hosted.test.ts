@@ -181,6 +181,14 @@ test("Access check: accepts only a current, correctly signed login for the allow
   const good = { iss: "https://team.cloudflareaccess.com", aud: ["aud123"], email: "owner@example.com", exp: Math.floor(now / 1000) + 600 };
   assert.deepEqual(await verifyAccessJwt(await sign(good), cfg, certs, now), { email: "owner@example.com" });
   await assert.rejects(verifyAccessJwt(await sign({ ...good, email: "someone@example.com" }), cfg, certs, now), /isn't allowed/);
+  // A missing secret is named in the error, so the owner knows which one to set.
+  await assert.rejects(verifyAccessJwt(await sign(good), { ...cfg, aud: "" }, certs, now), /no value for ACCESS_AUD\./);
+  await assert.rejects(verifyAccessJwt(await sign(good), { ...cfg, allowedEmail: " " }, certs, now), /no value for ALLOWED_EMAIL\./);
+  // Two allowed emails, comma separated: both get in, anyone else doesn't.
+  const two = { ...cfg, allowedEmail: "owner@example.com, Second@Example.org" };
+  assert.equal((await verifyAccessJwt(await sign({ ...good, email: "second@example.org" }), two, certs, now)).email, "second@example.org");
+  assert.equal((await verifyAccessJwt(await sign(good), two, certs, now)).email, good.email);
+  await assert.rejects(verifyAccessJwt(await sign({ ...good, email: "someone@example.com" }), two, certs, now), /isn't allowed/);
   await assert.rejects(verifyAccessJwt(await sign({ ...good, exp: Math.floor(now / 1000) - 600 }), cfg, certs, now), /expired/);
   await assert.rejects(verifyAccessJwt(await sign({ ...good, aud: ["other"] }), cfg, certs, now), /different Access application/);
   await assert.rejects(verifyAccessJwt(await sign({ ...good, iss: "https://evil.cloudflareaccess.com" }), cfg, certs, now), /wrong Access team/);
@@ -196,4 +204,11 @@ test("no chat text or secrets in the Cloudflare config", () => {
   assert.doesNotMatch(cfg, /sk-ant-|ghp_|github_pat_|@[a-z0-9-]+\.(com|net|org)/i);
   assert.match(cfg, /"workers_dev": false/);
   assert.ok(existsSync(new URL("../deploy/cloudflare/README.md", import.meta.url)));
+});
+
+test("container forwarding uses plain HTTP and keeps path and query", async () => {
+  const { containerUrl } = await import("../deploy/cloudflare/forward.ts");
+  assert.equal(containerUrl("https://dash.example.com/"), "http://container/");
+  assert.equal(containerUrl("https://dash.example.com/api/sessions/abc?x=1&y=two"), "http://container/api/sessions/abc?x=1&y=two");
+  assert.equal(containerUrl("https://dash.example.com/favicon.ico"), "http://container/favicon.ico");
 });

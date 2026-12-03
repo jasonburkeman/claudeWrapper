@@ -17,10 +17,13 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AccessError, verifyAccessJwt } from "./access";
+import { containerUrl } from "./forward";
 
 export interface Env {
   DASH: DurableObjectNamespace<Dashboard>;
   STATE: R2Bucket;
+  /** Which deployed version is answering (wrangler.jsonc "version_metadata"). */
+  CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   // Secrets (npx wrangler secret put NAME)
   ANTHROPIC_API_KEY: string;
   GITHUB_TOKEN: string;
@@ -46,14 +49,49 @@ export default {
     if (url.hostname !== env.DASH_HOSTNAME) return new Response("Not found", { status: 404 });
     const jwt = request.headers.get("cf-access-jwt-assertion");
     if (!jwt) return deny("Sign in through Cloudflare Access to use the dashboard.");
+    // Setup check: which secret NAMES this running version can see (true/false only, never values).
+    // Only reachable through Access (it needs the Access login header).
+    if (url.pathname === "/cw-config-check") {
+      return new Response(JSON.stringify(configCheck(env), null, 2) + "\n", { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    }
     try {
       await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL });
     } catch (e) {
-      return deny(e instanceof AccessError ? e.message : "login check failed");
+      const why = e instanceof AccessError ? e.message : "login check failed";
+      console.warn(`[access] denied: ${why} | version ${env.CF_VERSION_METADATA?.id ?? "?"} | secrets seen ${JSON.stringify(configCheck(env).secretsSet)}`);
+      return deny(`${why}\n(Worker version ${env.CF_VERSION_METADATA?.id ?? "unknown"}. Details: /cw-config-check)`);
     }
-    return env.DASH.getByName("main").fetch(request);
+    try {
+      return await env.DASH.getByName("main").fetch(request);
+    } catch (e) {
+      // Without this, any error shows as Cloudflare's "Error 1101 Worker threw exception".
+      const msg = errText(e);
+      console.error(`[dashboard] request failed: ${msg}`);
+      return new Response(`The dashboard hit an error: ${msg}\n\nReload in a few seconds. If it keeps happening, run  npx wrangler tail  and reload, then send the [dashboard] lines.\n`, { status: 502, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
   },
 } satisfies ExportedHandler<Env>;
+
+const SECRET_NAMES = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "ALLOWED_EMAIL", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"] as const;
+
+/** Names and true/false only. Never returns a secret's value. */
+export function configCheck(env: Env) {
+  const secretsSet = Object.fromEntries(SECRET_NAMES.map((n) => [n, typeof env[n] === "string" && env[n].trim() !== ""]));
+  return {
+    workerVersion: env.CF_VERSION_METADATA?.id ?? "unknown",
+    deployedAt: env.CF_VERSION_METADATA?.timestamp ?? "unknown",
+    dashHostname: env.DASH_HOSTNAME ?? "(not set)",
+    secretsSet,
+    hint: Object.values(secretsSet).every(Boolean)
+      ? "All five secrets are set on this version."
+      : "Any false: run  npx wrangler secret put <NAME>  from the folder with wrangler.jsonc, using the same Cloudflare account that owns this domain (npx wrangler whoami).",
+  };
+}
+
+/** An error's message without stack traces. Runtime errors here don't contain secret values. */
+function errText(e: unknown): string {
+  return (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 500);
+}
 
 function deny(why: string): Response {
   return new Response(`Access denied: ${why}\n`, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
@@ -71,14 +109,16 @@ export class Dashboard extends DurableObject<Env> {
       try {
         await this.booting;
       } catch (e) {
-        console.error(`[dashboard] container failed to start: ${e instanceof Error ? e.message : String(e)}`);
-        return new Response("The dashboard is starting but didn't come up in time. Reload in a few seconds.", { status: 503, headers: { "retry-after": "5" } });
+        const msg = errText(e);
+        console.error(`[dashboard] container failed to start: ${msg}`);
+        return new Response(`The dashboard is starting but didn't come up: ${msg}\nReload in a few seconds.\n`, { status: 503, headers: { "retry-after": "5", "content-type": "text/plain; charset=utf-8" } });
       }
     }
     const headers = new Headers(request.headers);
     headers.set("x-cw-upstream", secret);
     headers.delete("cf-access-jwt-assertion"); // the app doesn't need the login token
-    const forwarded = new Request(request.url, { method: request.method, headers, body: request.body, redirect: "manual" });
+    // Containers refuse https:// URLs, so call it over plain HTTP with the same path and query.
+    const forwarded = new Request(containerUrl(request.url), { method: request.method, headers, body: request.body, redirect: "manual" });
     return container.getTcpPort(PORT).fetch(forwarded);
   }
 
