@@ -762,6 +762,7 @@ $("new-session").onclick = () => guard(async () => {
   S.view = "sessions";
   const pin = $("new-session-pin").value;
   const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" ? null : Number(pin) });
+  $("new-session-pin").value = ""; // back to Auto for the next one
   await refresh();
   await openSession(s.id);
   $("msg").focus();

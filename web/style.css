@@ -198,3 +198,5 @@ a { color: var(--accent); }
 .first-run li { margin: 4px 0; }
 .first-run li.done { color: var(--muted); text-decoration: line-through; }
 .no-project { padding: 10px 12px; border: 1px dashed var(--accent); border-radius: 8px; color: var(--text); background: var(--chip); }
+.pin-label { align-self: center; }
+.row-actions { align-items: center; }

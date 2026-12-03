@@ -57,12 +57,13 @@
         <div class="row-head">
           <h2 id="sessions-title">Sessions</h2>
           <div class="row-actions">
-            <select id="new-session-pin" title="Start pinned to a model (optional)">
-              <option value="">Auto-route</option>
-              <option value="0">Pin Haiku</option>
-              <option value="1">Pin Sonnet</option>
-              <option value="2">Pin Opus</option>
-              <option value="3">Pin Fable</option>
+            <label class="pin-label muted small-text" for="new-session-pin">Model (optional)</label>
+            <select id="new-session-pin" title="Optional. Leave on Auto and the router picks the model and effort for each turn. Pick one to pin the new session to it.">
+              <option value="" selected>Auto (router decides)</option>
+              <option value="0">Pin to Haiku</option>
+              <option value="1">Pin to Sonnet</option>
+              <option value="2">Pin to Opus</option>
+              <option value="3">Pin to Fable</option>
             </select>
             <button id="new-session" class="btn primary">+ New session</button>
           </div>
