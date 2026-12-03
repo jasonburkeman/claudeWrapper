@@ -1,6 +1,7 @@
 // Session manager (design §2): project registry, per-project policy and spend, sessions,
 // turn log, and the control plane (pin, force stop, switch, handoff sub-session, floor override).
 
+import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -368,6 +369,11 @@ export class SessionManager extends EventEmitter {
       r.atBoundary = end.ok;
       if (s.status === "running") s.status = "idle";
       if (!end.ok && !reply.text) reply.text = `(turn ended: ${end.text})`;
+      if (isAuthError(`${reply.text} ${end.ok ? "" : end.text}`)) {
+        s.messages.push({ role: "system", at: new Date().toISOString(),
+          text: `Claude Code isn't signed in for this app, so Claude didn't get your message. Fix: open PowerShell in the claudeWrapper folder, run  ${loginCommand()}  and sign in with your Claude account. Then click "Check again" in the banner at the top and send your message again.` });
+        this.emit("auth", { sessionId: s.id });
+      }
       return rec;
     } finally {
       ws.off("event", onEvent);

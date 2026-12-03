@@ -428,7 +428,7 @@ function renderSessions() {
       h("td", { class: "reason" }, s.lastReason),
     ));
   }
-  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? "No sessions yet. Start one with + New session, or continue a Claude Code session below." : "Add a project first: Import or + New on the left.")));
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? `No sessions in ${p.name} yet. Click the blue + New session to start one.` : "No project chosen yet. Click Project ▾ at the top to pick one.")));
   renderClaudeCode(p);
 }
 
@@ -823,9 +823,46 @@ function scheduleRefresh() {
   pending = true;
   setTimeout(() => { pending = false; refresh().catch((e) => toast(e.message)); }, 150);
 }
+// ---------- sign-in status (live mode) ----------
+async function checkAuth(fresh) {
+  if (window.CW.mode !== "live") return;
+  const pill = $("auth-pill");
+  const banner = $("auth-banner");
+  let a;
+  try { a = await api("GET", `/api/auth${fresh ? "?fresh=1" : ""}`); }
+  catch (e) { pill.className = "pill red"; pill.textContent = "Sign-in: couldn't check"; pill.title = e.message; return; }
+  pill.classList.remove("hidden");
+  if (a.loggedIn) {
+    const viaKey = a.kind === "api-key" || a.kind === "auth-token";
+    pill.className = `pill ${viaKey ? "demo" : "live"}`;
+    pill.textContent = viaKey ? "Using API key" : a.kind === "subscription" ? "Signed in · Claude account" : "Signed in";
+    pill.title = `Live sessions use ${a.using}.`;
+  } else {
+    pill.className = "pill red";
+    pill.textContent = a.checked ? "Not signed in" : "Sign-in: couldn't check";
+    pill.title = a.error || a.using;
+  }
+  const show = !a.loggedIn || a.fix.length > 0;
+  banner.classList.toggle("hidden", !show);
+  if (!show) return;
+  const cmd = h("code", { class: "auth-cmd" }, a.loginCommand);
+  banner.className = `auth-banner ${a.loggedIn ? "warn" : "bad"}`;
+  banner.replaceChildren(
+    h("div", { class: "auth-head" },
+      h("strong", {}, a.loggedIn ? `Live sessions use ${a.using}.` : "Claude Code isn't signed in, so live sessions can't reach Claude."),
+      h("span", { class: "row-actions" },
+        h("button", { class: "btn small", onclick: () => guard(async () => { await navigator.clipboard.writeText(a.loginCommand); toast("Sign-in command copied"); }) }, "Copy sign-in command"),
+        h("button", { class: "btn small primary", onclick: () => checkAuth(true) }, "Check again"))),
+    a.error ? h("div", { class: "small-text" }, a.error) : "",
+    h("ol", { class: "small-text" }, ...a.fix.map((f) => h("li", {}, f.includes(a.loginCommand) ? [f.split(a.loginCommand)[0], cmd, f.split(a.loginCommand)[1]] : f))),
+    h("div", { class: "muted small-text" }, "This app uses the same sign-in as Claude Code. Signing in to the Claude website or desktop app alone isn't enough."),
+  );
+}
+
 function connect() {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(window.CW.token)}`);
   es.addEventListener("update", scheduleRefresh);
+  es.addEventListener("auth", () => checkAuth(true));
   es.addEventListener("delta", (e) => {
     const d = JSON.parse(e.data);
     if (S.session && d.sessionId === S.session.id) {
@@ -837,3 +874,5 @@ function connect() {
 }
 
 refresh().then(connect).catch((e) => toast(e.message));
+checkAuth(false);
+$("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("composer").requestSubmit(); } });

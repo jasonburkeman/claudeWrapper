@@ -6,6 +6,7 @@
 //        Interactive session. Each line is classified and routed before it is sent.
 //        Commands: /stop, /switch <tier> [full|summary], /pin <tier|off>, /override-floor, /status, /quit
 
+import { authStatus, claudeBinary, loginCommand } from "./auth.js";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout, argv, exit } from "node:process";
 import { classify } from "./classify.js";
@@ -133,13 +134,30 @@ async function cmdChat(args: string[]): Promise<void> {
   await session?.close();
 }
 
+/** Sign Claude Code in, using the same copy of Claude Code the app runs, then show the result. */
+async function cmdLogin(): Promise<void> {
+  const bin = claudeBinary();
+  stdout.write(`Signing in Claude Code (${bin}). A browser window will open; sign in with your Claude account.\n`);
+  const code = await new Promise<number>((done) => {
+    const p = spawn(bin, ["auth", "login"], { stdio: "inherit", windowsHide: false });
+    p.on("error", (e) => { stdout.write(`Couldn't start Claude Code: ${e.message}. Run npm install first.\n`); done(1); });
+    p.on("exit", (c) => done(c ?? 1));
+  });
+  const a = await authStatus();
+  stdout.write(a.loggedIn ? `\nDone. Live sessions will use ${a.using}. Start the app with: npm run live\n` : `\nStill not signed in (exit ${code}). ${a.error ?? ""}\n`);
+  for (const f of a.fix) stdout.write(`- ${f}\n`);
+}
+
 async function cmdServe(args: string[]): Promise<void> {
-  const hasKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
-  const demo = args.includes("--demo") || (!args.includes("--live") && !hasKey);
+  const hasKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN);
+  // Live sessions run Claude Code, so a normal Claude sign-in is enough; an API key isn't required.
+  const auth = args.includes("--demo") ? null : await authStatus().catch(() => null);
+  const demo = args.includes("--demo") || (!args.includes("--live") && !hasKey && !auth?.loggedIn);
   const port = Number(flag(args, "--port") ?? process.env.CW_PORT ?? 4317);
   const srv = await startServer({ port, demo, storePath: defaultStorePath(demo) });
   stdout.write(`claudeWrapper command center (${demo ? "DEMO mode: simulated Claude, no API calls" : "LIVE mode: real API calls, real cost"})\n`);
-  if (demo && !args.includes("--demo")) stdout.write("No ANTHROPIC_API_KEY found, so starting in demo mode. Set the key and use --live for real sessions.\n");
+  if (demo && !args.includes("--demo")) stdout.write(`Claude Code isn't signed in and no API key is set, so starting in demo mode. To use real Claude: run  ${loginCommand()}  then start again.\n`);
+  if (!demo && auth) stdout.write(auth.loggedIn ? `Signed in: live sessions use ${auth.using}.\n` : `WARNING: Claude Code isn't signed in. Run  ${auth.loginCommand}  then click "Check again" in the app.\n`);
   stdout.write(`Open ${srv.url}  (Ctrl+C to stop)\n`);
   if (!args.includes("--no-open")) openBrowser(srv.url);
   const shutdown = () => { void srv.close().then(() => exit(0)); };
@@ -161,6 +179,7 @@ async function main(): Promise<void> {
   if (cmd === "route") return cmdRoute(rest);
   if (cmd === "chat") return cmdChat(rest);
   if (cmd === "serve") return cmdServe(rest);
+  if (cmd === "login") return cmdLogin();
   stdout.write('usage:\n  cw serve [--demo | --live] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n');
   exit(cmd ? 1 : 0);
 }

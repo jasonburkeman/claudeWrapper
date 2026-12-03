@@ -13,6 +13,7 @@ import { mockQuery } from "./mock.js";
 import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
+import { authStatus, type AuthInfo } from "./auth.js";
 import { DemoGitHub, GitHubConnector, defaultCloneDir, defaultSecretsPath } from "./github.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
@@ -25,6 +26,8 @@ export interface ServerOptions {
   storePath: string | null;
   /** Override Claude Code discovery (tests). May return just the projects or a full scan result. */
   discover?: (dir?: string) => Promise<DiscoveredProject[] | ScanResult>;
+  /** Sign-in check (tests). Default: ask the bundled Claude Code. */
+  auth?: () => Promise<AuthInfo>;
   /** GitHub connector (tests). Default: demo sample data in demo mode, else the local secrets file. */
   github?: GitHubConnector;
 }
@@ -53,6 +56,14 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   };
   manager.on("update", (d) => broadcast("update", d));
   manager.on("delta", (d) => broadcast("delta", d));
+  manager.on("auth", (d) => { authCache = null; broadcast("auth", d); });
+  let authCache: { at: number; info: AuthInfo } | null = null;
+  const checkAuth = async (fresh: boolean): Promise<AuthInfo> => {
+    if (!fresh && authCache && Date.now() - authCache.at < 60_000) return authCache.info;
+    const info = await (opts.auth ?? (() => authStatus()))();
+    authCache = { at: Date.now(), info };
+    return info;
+  };
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
@@ -75,7 +86,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       res.end(html);
       return;
     }
-    if (req.method === "GET" && (path === "/app.js" || path === "/style.css")) {
+    if (req.method === "GET" && (path === "/app.js" || path === "/help.js" || path === "/style.css")) {
       res.writeHead(200, { "content-type": path.endsWith(".js") ? "text/javascript" : "text/css", "cache-control": "no-store" });
       res.end(readFileSync(join(WEB, path.slice(1))));
       return;
@@ -95,6 +106,12 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
     const parts = path.split("/").filter(Boolean); // ["api", ...]
     const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : {};
+
+    // GET /api/auth[?fresh=1] : which credentials live sessions will use, and how to fix them
+    if (req.method === "GET" && path === "/api/auth") {
+      if (opts.demo) return send(res, 200, { demo: true });
+      return send(res, 200, await checkAuth(url.searchParams.get("fresh") === "1"));
+    }
 
     // Connectors. The GitHub token goes in once and never comes back out: only a masked hint does.
     if (req.method === "GET" && path === "/api/connectors") {
