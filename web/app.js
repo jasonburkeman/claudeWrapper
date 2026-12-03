@@ -517,15 +517,72 @@ $("import-projects").onclick = () => guard(async () => {
 });
 
 $("new-project").onclick = () => guard(async () => {
-  const v = await dialog("New project", [
-    { name: "name", label: "Name" },
-    { name: "path", label: window.CW.mode === "live" ? "Working folder (must exist; sessions run here)" : "Working folder (sessions run here)", placeholder: "C:\\dev\\my-project" },
-  ]);
+  const v = await projectDialog();
   if (!v) return;
   const p = await api("POST", "/api/projects", v);
   await refresh();
   chooseProject(p.id);
 });
+
+/** Add-project dialog: pick a folder Claude Code has used, browse for one, or type the path. */
+function projectDialog() {
+  return new Promise((resolve) => {
+    const d = $("dlg");
+    $("dlg-title").textContent = "Add a project";
+    let nameTouched = false;
+    const name = h("input", { type: "text", placeholder: "Defaults to the folder name", oninput: () => { nameTouched = true; } });
+    const path = h("input", { type: "text", placeholder: "C:\\dev\\my-project", oninput: () => autoName() });
+    const autoName = () => { if (!nameTouched) name.value = path.value.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || ""; };
+    const setPath = (p) => { path.value = p; autoName(); };
+
+    const found = h("select", { onchange: () => { if (found.value) setPath(found.value); } }, h("option", { value: "" }, "Looking for folders…"));
+    api("GET", "/api/discover").then((r) => {
+      const added = new Set(S.state.projects.map((p) => (p.path || "").toLowerCase()));
+      const opts = r.projects.filter((p) => p.exists !== false && !p.projectId && !added.has(p.path.toLowerCase()));
+      found.replaceChildren(
+        h("option", { value: "" }, opts.length ? `Choose one (${opts.length})…` : "None found that aren't already added"),
+        ...opts.map((p) => h("option", { value: p.path }, `${p.name} — ${p.path}`)),
+      );
+    }).catch(() => found.replaceChildren(h("option", { value: "" }, "Couldn't scan")));
+
+    const browser = h("div", { class: "fb hidden" });
+    const browseBtn = h("button", { type: "button", class: "btn", onclick: () => {
+      browser.classList.remove("hidden");
+      browse(path.value.trim() || null);
+    } }, "Browse…");
+
+    async function browse(target) {
+      browser.replaceChildren(h("div", { class: "muted small-text" }, "Loading…"));
+      let r;
+      try { r = await api("GET", `/api/folders${target ? `?path=${encodeURIComponent(target)}` : ""}`); }
+      catch (e) { browser.replaceChildren(h("div", { class: "muted" }, e.message)); return; }
+      if (r.error && target) { r = { ...(await api("GET", "/api/folders")), error: `${target}: ${r.error}` }; }
+      const head = h("div", { class: "fb-head" },
+        h("button", { type: "button", class: "btn small", disabled: !r.path, onclick: () => browse(r.parent) }, "↑ Up"),
+        h("code", { class: "fb-path" }, r.path ?? "This computer"),
+        r.path ? h("button", { type: "button", class: "btn small primary", onclick: () => { setPath(r.path); browser.classList.add("hidden"); } }, "Use this folder") : "",
+      );
+      const places = h("div", { class: "fb-places" }, ...r.places.map((p) => h("button", { type: "button", class: "btn small", title: p.path, onclick: () => browse(p.path) }, p.label)));
+      const list = h("ul", { class: "fb-list" },
+        ...(r.path ? r.folders : []).map((f) => h("li", { tabindex: 0, title: f.path, onclick: () => browse(f.path), onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); browse(f.path); } } }, "📁 ", f.name)),
+      );
+      if (r.path && !r.folders.length) list.append(h("li", { class: "muted" }, "No subfolders"));
+      if (!r.path) list.append(h("li", { class: "muted" }, "Pick a starting place above."));
+      if (r.truncated) list.append(h("li", { class: "muted" }, "Showing the first 500 folders. Type the path to go further."));
+      browser.replaceChildren(head, places, r.error ? h("div", { class: "muted small-text" }, r.error) : "", list);
+    }
+
+    $("dlg-body").replaceChildren(
+      h("label", {}, "Folder Claude Code has used", found),
+      h("label", {}, window.CW.mode === "live" ? "Working folder (must exist; sessions run here)" : "Working folder (sessions run here)",
+        h("div", { class: "fb-row" }, path, browseBtn)),
+      browser,
+      h("label", {}, "Name", name),
+    );
+    d.onclose = () => resolve(d.returnValue === "ok" ? { name: name.value.trim() || path.value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "", path: path.value.trim() } : null);
+    d.showModal();
+  });
+}
 
 $("new-session").onclick = () => guard(async () => {
   const pin = $("new-session-pin").value;

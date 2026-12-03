@@ -12,6 +12,7 @@ import { HttpError, SessionManager } from "./manager.js";
 import { mockQuery } from "./mock.js";
 import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
 import { seedDemo } from "./demo.js";
+import { listFolders } from "./folders.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -127,6 +128,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
           };
         }),
       });
+    }
+    // GET /api/folders[?path=] : subfolder names for the add-project folder browser (read-only)
+    if (req.method === "GET" && path === "/api/folders") {
+      return send(res, 200, listFolders(url.searchParams.get("path")));
     }
     // POST /api/ui {lastProjectId}
     if (req.method === "POST" && path === "/api/ui") {

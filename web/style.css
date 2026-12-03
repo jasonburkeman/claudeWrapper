@@ -168,3 +168,14 @@ table.scan { margin-bottom: 12px; }
 .scan-list { margin: 0 0 12px; padding-left: 18px; font-size: 13px; }
 .scan-list code { word-break: break-all; }
 #dlg-body h4 { margin-top: 12px; }
+
+.fb-row { display: flex; gap: 6px; margin-top: 4px; }
+#dlg-body .fb-row input { margin-top: 0; flex: 1; }
+.fb { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin: 4px 0 8px; background: var(--chip); }
+.fb-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fb-path { flex: 1; min-width: 0; word-break: break-all; font-size: 12px; }
+.fb-places { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0; }
+.fb-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.fb-list li { padding: 5px 8px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.fb-list li:hover, .fb-list li:focus { background: var(--chip); outline: none; }
+.fb-list li.muted { cursor: default; }

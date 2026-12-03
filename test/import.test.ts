@@ -189,3 +189,26 @@ test("API: /api/ui stores the picker choice and /api/state returns it", async ()
     await srv.close();
   }
 });
+
+test("API: /api/folders lists subfolders only, hides noise, and needs the token", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cw-fb-"));
+  for (const d of ["beta", "Alpha", ".git", "node_modules"]) mkdirSync(join(root, d));
+  writeFileSync(join(root, "secret.txt"), "x");
+  const srv = await startServer({ port: 0, demo: true, storePath: null });
+  try {
+    const get = async (q: string, token = srv.token) => {
+      const res = await fetch(new URL(`/api/folders${q}`, srv.url), { headers: { "x-cw-token": token } });
+      return { status: res.status, data: (await res.json()) as any };
+    };
+    assert.equal((await get("", "wrong")).status, 401);
+    const top = (await get("")).data;
+    assert.equal(top.path, null);
+    assert.ok(top.places.length > 0);
+    const r = (await get(`?path=${encodeURIComponent(root)}`)).data;
+    assert.deepEqual(r.folders.map((f: { name: string }) => f.name), ["Alpha", "beta"], "no files, dot-folders or node_modules");
+    assert.equal(r.parent, join(root, ".."));
+    assert.equal((await get(`?path=${encodeURIComponent(join(root, "missing"))}`)).data.error, "folder not found");
+  } finally {
+    await srv.close();
+  }
+});
