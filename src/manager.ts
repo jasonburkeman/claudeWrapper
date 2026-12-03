@@ -5,6 +5,7 @@ import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { classify } from "./classify.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
@@ -73,6 +74,8 @@ export interface SessionRecord {
   claudeSessionId: string | null;
   /** Claude Code session this was continued from (forked; the original is never modified). */
   importedFrom: string | null;
+  /** While a turn runs: what Claude is doing now, for the "thinking…" indicator. Not saved. */
+  progress?: { phase: string; detail: string; since: string } | null;
 }
 
 export interface UiState {
@@ -121,6 +124,7 @@ export class SessionManager extends EventEmitter {
       s.router.turnsSinceSwitch ??= Infinity;
       s.claudeSessionId ??= null;
       s.importedFrom ??= null;
+      s.progress = null;
       this.sessions.set(s.id, s);
     }
   }
@@ -292,6 +296,7 @@ export class SessionManager extends EventEmitter {
     const s = this.session(sessionId);
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     if (!text.trim()) throw new HttpError(400, "message is empty");
+    this.precheck(sessionId);
     const project = this.project(s.projectId);
     if (s.title === "New session") s.title = text.trim().slice(0, 60);
 
@@ -314,7 +319,7 @@ export class SessionManager extends EventEmitter {
       d = { ...d, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason: `start on ${MODELS[d.tier].label}: ${d.reason.replace(/^up: |^down: /, "")}` };
     }
 
-    let ws = this.live.get(s.id);
+    let ws: WrappedSession | undefined = this.live.get(s.id);
     let outgoing = text;
     if (!ws) {
       ws = this.spawn(s, d.tier, d.effort);
@@ -341,20 +346,62 @@ export class SessionManager extends EventEmitter {
     s.messages.push(reply);
     this.changed(s.id);
 
-    const onEvent = (e: Parameters<typeof ws.emit>[1]) => {
-      const ev = e as { type: string; message?: { type: string; parent_tool_use_id?: string | null; message?: { content?: { type: string; text?: string }[] } } };
-      if (ev.type === "message" && ev.message?.type === "assistant" && ev.message.parent_tool_use_id === null) {
-        for (const b of ev.message.message?.content ?? []) {
-          if (b.type === "text" && b.text) {
+    // Progress the UI shows while waiting: starting → thinking → running a tool → writing.
+    const progress = (phase: string, detail = "") => { s.progress = { phase, detail, since: new Date().toISOString() }; this.emit("progress", { sessionId: s.id, ...s.progress }); };
+    progress(this.live.has(s.id) && ws.sessionId ? "thinking" : "starting");
+    let streamed = 0; // characters already shown from partial messages for the current assistant message
+    const onEvent = (e: unknown) => {
+      const ev = e as { type: string; message?: SdkLike };
+      const m = ev.message;
+      if (ev.type !== "message" || !m) return;
+      if (m.type === "system" && m.subtype === "init") progress("thinking");
+      if (m.type === "stream_event" && m.parent_tool_use_id === null) {
+        const se = m.event;
+        if (se?.type === "content_block_delta" && se.delta?.type === "text_delta" && se.delta.text) {
+          if (s.progress?.phase !== "writing") progress("writing");
+          reply.text += se.delta.text;
+          streamed += se.delta.text.length;
+          this.emit("delta", { sessionId: s.id, text: se.delta.text });
+        } else if (se?.type === "content_block_start" && se.content_block?.type === "tool_use") {
+          progress("tool", se.content_block.name ?? "");
+        } else if (se?.type === "content_block_start" && se.content_block?.type === "thinking") {
+          progress("thinking");
+        }
+      }
+      if (m.type === "assistant" && m.parent_tool_use_id === null) {
+        for (const b of m.message?.content ?? []) {
+          if (b.type === "tool_use") progress("tool", b.name ?? "");
+          if (b.type === "text" && b.text && streamed === 0) {
+            // No partial messages for this one (older Claude Code, or the demo): show it whole.
             reply.text += b.text;
             this.emit("delta", { sessionId: s.id, text: b.text });
           }
         }
+        streamed = 0;
       }
+      if (m.type === "user" && m.parent_tool_use_id === null) progress("thinking");
     };
     ws.on("event", onEvent);
+    const sys = (msg: string) => s.messages.push({ role: "system", text: msg, at: new Date().toISOString() });
+    // A quiet turn is normal while Claude reads files, but say so rather than look frozen.
+    const slow = setTimeout(() => {
+      if (s.status === "running" && !reply.text) { sys("Still waiting for Claude: nothing back after 2 minutes. Big tasks can take a while; Force stop cancels it."); this.changed(s.id); }
+    }, 120_000);
     try {
-      const end = await ws.send(outgoing);
+      let end = await ws.send(outgoing);
+      // Reopening the earlier conversation failed (usually: it was started in a different folder).
+      // Start a fresh conversation once, rather than failing every message from now on.
+      if (!end.ok && /No conversation found/i.test(`${ws.lastError ?? ""} ${end.text}`) && (s.claudeSessionId || s.importedFrom)) {
+        void ws.close().catch(() => undefined);
+        sys("Couldn't reopen this session's earlier conversation in Claude Code (it was probably started in a different folder, or deleted). Continuing as a new conversation, so Claude won't remember the earlier messages.");
+        ws.off("event", onEvent);
+        this.live.delete(s.id);
+        s.claudeSessionId = null;
+        ws = this.spawn(s, d.tier, d.effort, { fresh: true });
+        ws.on("event", onEvent);
+        reply.text = "";
+        end = await ws.send(outgoing);
+      }
       const t = end.turn;
       const allInput = t.input + t.cacheRead + t.cacheWrite;
       const rec: TurnRecord = {
@@ -367,17 +414,67 @@ export class SessionManager extends EventEmitter {
       if (ws.sessionId) s.claudeSessionId = ws.sessionId;
       r.contextTokens = ws.contextTokens || r.contextTokens;
       r.atBoundary = end.ok;
-      if (s.status === "running") s.status = "idle";
-      if (!end.ok && !reply.text) reply.text = `(turn ended: ${end.text})`;
-      if (isAuthError(`${reply.text} ${end.ok ? "" : end.text}`)) {
-        s.messages.push({ role: "system", at: new Date().toISOString(),
-          text: `Claude Code isn't signed in for this app, so Claude didn't get your message. Fix: open PowerShell in the claudeWrapper folder, run  ${loginCommand()}  and sign in with your Claude account. Then click "Check again" in the banner at the top and send your message again.` });
-        this.emit("auth", { sessionId: s.id });
+      if (!end.ok) {
+        const why = ws.lastError ?? end.text;
+        if (ws.dead) this.live.delete(s.id); // next message starts Claude Code again
+        if (!reply.text) reply.text = "(no reply)";
+        if (isAuthError(`${reply.text} ${why}`)) {
+          sys(`Claude Code isn't signed in for this app, so Claude didn't get your message. Fix: open PowerShell in the claudeWrapper folder, run  ${loginCommand()}  and sign in with your Claude account. Then click "Check again" in the banner at the top and send your message again.`);
+          this.emit("auth", { sessionId: s.id });
+        } else if ((s.status as SessionRecord["status"]) !== "stopped") { // Force stop already explained itself
+          sys(explainFailure(why, project.path));
+        }
       }
       return rec;
+    } catch (e) {
+      this.live.delete(s.id);
+      if (!reply.text) reply.text = "(no reply)";
+      sys(explainFailure(e instanceof Error ? e.message : String(e), project.path));
+      throw e;
     } finally {
+      clearTimeout(slow);
       ws.off("event", onEvent);
+      s.progress = null;
+      if (s.status === "running") s.status = "idle";
       this.changed(s.id);
+    }
+  }
+
+  /**
+   * "Test connection": one tiny Haiku turn ("reply OK") through exactly the same path as a real
+   * session, in the project folder if given. Not saved to Claude Code's history.
+   */
+  async connectionTest(projectId?: string, timeoutMs = 90_000): Promise<{ ok: boolean; reply: string; error: string | null; seconds: number; costUSD: number; folder: string }> {
+    const p = projectId ? this.project(projectId) : null;
+    const folder = p?.path && isDir(p.path) ? p.path : tmpdir();
+    const t0 = Date.now();
+    const ws = new WrappedSession({ cwd: folder, tier: 0, effort: "low", permissionMode: "plan", extra: { persistSession: false, maxTurns: 1 }, ...(this.queryFn ? { queryFn: this.queryFn } : {}) });
+    let reply = "";
+    ws.on("event", (e: { type: string; message?: { type: string; message?: { content?: { type: string; text?: string }[] } } }) => {
+      if (e.type === "message" && e.message?.type === "assistant") for (const b of e.message.message?.content ?? []) if (b.type === "text" && b.text) reply += b.text;
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((done) => { timer = setTimeout(() => done(null), timeoutMs); });
+    try {
+      const end = await Promise.race([ws.send("This is a connection test. Reply with the single word OK."), timeout]);
+      if (!end) return { ok: false, reply: reply.trim(), error: `no answer within ${Math.round(timeoutMs / 1000)} seconds`, seconds: (Date.now() - t0) / 1000, costUSD: 0, folder };
+      const error = end.ok ? null : (ws.lastError ?? end.text);
+      return { ok: end.ok, reply: reply.trim().slice(0, 200), error, seconds: (Date.now() - t0) / 1000, costUSD: end.costUSD, folder };
+    } catch (e) {
+      return { ok: false, reply: reply.trim(), error: e instanceof Error ? e.message : String(e), seconds: (Date.now() - t0) / 1000, costUSD: 0, folder };
+    } finally {
+      clearTimeout(timer);
+      void ws.close().catch(() => undefined);
+    }
+  }
+
+  /** Checks that can fail before a turn starts, so the API can answer with an error right away. */
+  precheck(sessionId: string): void {
+    const s = this.session(sessionId);
+    if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
+    const p = this.project(s.projectId);
+    if (this.opts.validatePaths && p.path && !isDir(p.path)) {
+      throw new HttpError(400, `The project folder ${p.path} doesn't exist any more (moved or renamed?). Update "Working folder" in the Policy box on the left, then send again.`);
     }
   }
 
@@ -495,10 +592,10 @@ export class SessionManager extends EventEmitter {
 
   // ---------- internals ----------
 
-  private spawn(s: SessionRecord, tier: Tier, effort: Effort): WrappedSession {
+  private spawn(s: SessionRecord, tier: Tier, effort: Effort, o: { fresh?: boolean } = {}): WrappedSession {
     const p = this.project(s.projectId);
     // Resume our own conversation after a restart; fork an imported Claude Code session.
-    const resumeFrom = s.claudeSessionId
+    const resumeFrom = o.fresh ? undefined : s.claudeSessionId
       ? { sessionId: s.claudeSessionId, fork: false }
       : s.importedFrom
         ? { sessionId: s.importedFrom, fork: true }
@@ -513,6 +610,30 @@ export class SessionManager extends EventEmitter {
     this.live.set(s.id, next);
     return next;
   }
+}
+
+/** The parts of SDK messages the manager reads. */
+interface SdkLike {
+  type: string;
+  subtype?: string;
+  parent_tool_use_id?: string | null;
+  message?: { content?: { type: string; text?: string; name?: string }[] };
+  event?: { type: string; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } };
+}
+
+function isDir(p: string): boolean {
+  try { return statSync(p).isDirectory(); } catch { return false; }
+}
+
+/** Turn a Claude Code failure into one line saying what happened and what to do. */
+export function explainFailure(error: string, folder: string): string {
+  const e = error.trim() || "unknown error";
+  let hint = "Click \"Test connection\" at the top to check the setup, then send again.";
+  if (/working directory|ENOENT|no such file or directory/i.test(e) && folder && !isDir(folder)) hint = `The project folder ${folder} doesn't exist any more (moved or renamed?). Update "Working folder" in the Policy box on the left, then send again.`;
+  else if (/failed to launch|native binary|not installed/i.test(e)) hint = "Claude Code couldn't start. In PowerShell, in the claudeWrapper folder, run npm install, then restart the app.";
+  else if (/usage limit|rate limit|429/i.test(e)) hint = "You've hit a Claude usage limit. Wait a bit, or use a smaller model, and send again.";
+  else if (/overloaded|529|ECONNRESET|ETIMEDOUT|network|fetch failed/i.test(e)) hint = "Claude or the network is having trouble. Send again in a minute.";
+  return `Claude didn't answer: ${e.slice(0, 400)}. ${hint}`;
 }
 
 export class HttpError extends Error {

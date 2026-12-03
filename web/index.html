@@ -38,6 +38,7 @@
       <button data-view="connectors" class="tab">Connectors</button>
     </nav>
     <div id="total-spend" class="muted"></div>
+    <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
     <button id="help-btn" class="btn" title="Tour and what each word means">? Help</button>
   </header>
   <div id="auth-banner" class="auth-banner hidden" role="alert"></div>
@@ -131,15 +132,17 @@
 
           <div id="switch-preview" class="preview hidden"></div>
 
-          <div class="sv-body">
+          <div class="sv-toolbar"><button id="toggle-turns" class="btn small" type="button" aria-controls="turns-panel" aria-expanded="false">Show model &amp; cost per message</button></div>
+          <div class="sv-body" id="sv-body">
             <div class="chat-col">
               <div id="chat" class="chat" aria-live="polite"></div>
               <form id="composer" class="composer">
                 <textarea id="msg" rows="2" placeholder="Tell Claude what to do in this project, e.g. &quot;fix the failing login test&quot;. Press Send (or Ctrl+Enter)."></textarea>
                 <button class="btn primary" type="submit">Send</button>
               </form>
+              <div id="send-error" class="send-error hidden" role="alert"></div>
             </div>
-            <div class="timeline-col">
+            <div class="timeline-col" id="turns-panel">
               <h4 title="One row per message you sent">Each message: model and cost</h4>
               <div class="table-wrap">
                 <table class="turns">

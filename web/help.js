@@ -31,8 +31,8 @@
       text: "Type the task in plain words, for example \"fix the failing login test\" or \"explain what this folder does\", then press Send. Claude works in the project folder and replies in the chat." },
     { at: ["#sv-badges", "table.sessions thead"], title: "4. See who answered and what it cost",
       text: "Each session shows the model that answered (Haiku, Sonnet, Opus or Fable), how hard it thought (effort), and the cost so far. \"Why this model\" says in one line why the app chose it." },
-    { at: ["#turn-rows", ".tab[data-view=costs]"], title: "5. Keep an eye on spend",
-      text: "The Turns table lists every message with its model and cost. The Costs tab adds it up per project. You can set a budget per project on the left." },
+    { at: ["#toggle-turns", "#turn-rows", ".tab[data-view=costs]"], title: "5. Keep an eye on spend",
+      text: "\"Show model & cost per message\" opens a table of every message with its model and cost. The Costs tab adds it up per project. You can set a budget per project on the left." },
     { at: ["#help-btn"], title: "Help is always here",
       text: "Click Help at any time for this tour again and for what each word on screen means." },
   ];
@@ -108,7 +108,10 @@
     d.onclose = () => document.getElementById("dlg-ok").classList.remove("hidden");
     document.getElementById("dlg-body").replaceChildren(
       el("p", {}, "Pick a project, click + New session, type what you want done, press Send. The app chooses the Claude model for each message and shows what it cost."),
-      el("p", {}, el("button", { class: "btn primary", type: "button", onclick: () => { d.close(); startTour(); } }, "Take the 1-minute tour")),
+      el("p", { class: "row-actions" },
+        el("button", { class: "btn primary", type: "button", onclick: () => { d.close(); startTour(); } }, "Take the 1-minute tour"),
+        el("button", { class: "btn", type: "button", onclick: () => { d.close(); document.getElementById("test-conn").click(); } }, "Test connection")),
+      el("p", { class: "muted small-text" }, "Message not getting a reply? The chat shows why in an orange note. Test connection checks sign-in, the project folder, and that Claude answers."),
       el("h4", {}, "What the words mean"),
       el("dl", { class: "glossary" }, ...GLOSSARY.flatMap(([t, dsc]) => [el("dt", {}, t), el("dd", {}, dsc)])),
     );

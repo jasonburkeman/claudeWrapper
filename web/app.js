@@ -503,13 +503,34 @@ function fillTierSelect(sel, current, withOff) {
   sel.value = keep && [...sel.options].some((o) => o.value === keep) ? keep : current === null ? "off" : String(current);
 }
 
+const PHASES = {
+  sending: "Sending…",
+  starting: "Starting Claude Code… (the first message in a session can take 10–30 seconds)",
+  thinking: "Claude is thinking…",
+  tool: "Claude is working",
+  writing: "Claude is writing…",
+};
+function progressText(p) {
+  if (!p) return "";
+  const base = p.phase === "tool" && p.detail ? `Claude is using ${p.detail}…` : (PHASES[p.phase] || "Working…");
+  const t = Date.parse(p.since || "");
+  return Number.isFinite(t) ? `${base} ${Math.max(0, Math.round((Date.now() - t) / 1000))}s` : base;
+}
+setInterval(() => { const el = document.getElementById("progress-line"); if (el && S.session?.progress) el.lastChild.textContent = progressText(S.session.progress); }, 1000);
+
 function renderChat(s) {
   const chat = $("chat");
   const atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 40;
-  chat.replaceChildren(...s.messages.map((m) => h("div", { class: `msg ${m.role}` },
+  const lastAssistant = [...s.messages].reverse().find((m) => m.role === "assistant");
+  // While a reply is still empty, the progress line stands in for it (no empty bubble).
+  const shown = s.messages.filter((m) => !(m.role === "assistant" && !m.text && s.status === "running" && m === lastAssistant));
+  chat.replaceChildren(...shown.map((m) => h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
     m.role === "assistant" ? h("div", { class: "meta" }, m.tier !== undefined ? TIERS[m.tier] : "") : null,
-    m.text || (m.role === "assistant" ? "…" : ""),
+    m.text || (m.role === "assistant" ? (s.status === "running" && m === lastAssistant ? "" : "(no reply)") : ""),
   )));
+  if (s.status === "running" || s.progress) {
+    chat.append(h("div", { class: "progress-line", id: "progress-line" }, h("span", { class: "spinner", "aria-hidden": "true" }), progressText(s.progress || { phase: "thinking", since: s.updatedAt })));
+  }
   if (!s.messages.length) chat.append(h("div", { class: "muted" }, S.state.mode === "demo" ? "Demo mode: replies are simulated. Try a security question, then a simple rename, and watch the model badge." : "Send a message to start."));
   if (atBottom) chat.scrollTop = chat.scrollHeight;
 }
@@ -772,11 +793,45 @@ $("composer").onsubmit = (e) => {
   e.preventDefault();
   const text = $("msg").value.trim();
   if (!text || !S.session) return;
-  guard(async () => {
-    await api("POST", `/api/sessions/${S.session.id}/send`, { text });
-    $("msg").value = "";
-  });
+  const errBox = $("send-error");
+  errBox.classList.add("hidden");
+  const optimistic = { role: "user", text, pending: true, at: new Date().toISOString() };
+  S.session.messages.push(optimistic);
+  S.session.progress = { phase: "sending", since: new Date().toISOString() };
+  $("msg").value = "";
+  renderChat(S.session);
+  api("POST", `/api/sessions/${S.session.id}/send`, { text })
+    .then(() => { /* the server's copy replaces the optimistic one on the next update */ })
+    .catch((err) => {
+      S.session.messages = S.session.messages.filter((m) => m !== optimistic);
+      S.session.progress = null;
+      $("msg").value = text;
+      renderChat(S.session);
+      // Keep the message in the box and say why it wasn't sent, right where the user is looking.
+      errBox.replaceChildren(h("strong", {}, "Not sent: "), err.message, " ",
+        h("button", { class: "btn small", type: "button", onclick: () => testConnection() }, "Test connection"));
+      errBox.classList.remove("hidden");
+    });
 };
+
+/** Run the step-by-step connection check and show the result in a dialog. */
+function testConnection() {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Test connection";
+  $("dlg-ok").classList.add("hidden");
+  d.onclose = () => $("dlg-ok").classList.remove("hidden");
+  const list = h("ul", { class: "check-list" }, h("li", { class: "muted" }, "Checking… this sends one tiny test message to Claude (Haiku, costs a fraction of a cent) and can take up to a minute."));
+  $("dlg-body").replaceChildren(list);
+  if (!d.open) d.showModal();
+  api("POST", "/api/selfcheck", { projectId: S.projectId || undefined })
+    .then((r) => {
+      list.replaceChildren(...r.steps.map((st) => h("li", { class: st.ok ? "ok" : "bad" },
+        h("span", { class: "mark" }, st.ok ? "✓" : "✗"), " ", h("strong", {}, st.name), h("div", { class: "small-text" }, st.detail))));
+      list.append(h("li", { class: "muted" }, r.ok ? "Everything works. If a session still seems stuck, click Force stop and send again." : "Fix the first ✗ above, then run this again."));
+    })
+    .catch((e) => list.replaceChildren(h("li", { class: "bad" }, `Couldn't run the check: ${e.message}`)));
+}
+$("test-conn").onclick = () => testConnection();
 $("msg").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); }
 });
@@ -863,6 +918,10 @@ function connect() {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(window.CW.token)}`);
   es.addEventListener("update", scheduleRefresh);
   es.addEventListener("auth", () => checkAuth(true));
+  es.addEventListener("progress", (e) => {
+    const d = JSON.parse(e.data);
+    if (S.session && d.sessionId === S.session.id) { S.session.progress = d; S.session.status = "running"; renderChat(S.session); }
+  });
   es.addEventListener("delta", (e) => {
     const d = JSON.parse(e.data);
     if (S.session && d.sessionId === S.session.id) {
@@ -876,3 +935,19 @@ function connect() {
 refresh().then(connect).catch((e) => toast(e.message));
 checkAuth(false);
 $("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("composer").requestSubmit(); } });
+
+// The per-message model and cost table is hidden by default so the chat gets the full width.
+const TURNS_KEY = "cw.showTurns";
+function applyTurnsPanel() {
+  let show = false;
+  try { show = localStorage.getItem(TURNS_KEY) === "1"; } catch { /* ignore */ }
+  $("sv-body").classList.toggle("turns-open", show);
+  $("toggle-turns").setAttribute("aria-expanded", String(show));
+  $("toggle-turns").textContent = show ? "Hide model & cost per message" : "Show model & cost per message";
+}
+$("toggle-turns").onclick = () => {
+  const show = !$("sv-body").classList.contains("turns-open");
+  try { localStorage.setItem(TURNS_KEY, show ? "1" : "0"); } catch { /* ignore */ }
+  applyTurnsPanel();
+};
+applyTurnsPanel();

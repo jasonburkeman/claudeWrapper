@@ -3,12 +3,12 @@
 // because the sessions it drives can edit files and run commands.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { HttpError, SessionManager } from "./manager.js";
+import { explainFailure, HttpError, SessionManager } from "./manager.js";
 import { mockQuery } from "./mock.js";
 import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
 import { seedDemo } from "./demo.js";
@@ -56,6 +56,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   };
   manager.on("update", (d) => broadcast("update", d));
   manager.on("delta", (d) => broadcast("delta", d));
+  manager.on("progress", (d) => broadcast("progress", d));
   manager.on("auth", (d) => { authCache = null; broadcast("auth", d); });
   let authCache: { at: number; info: AuthInfo } | null = null;
   const checkAuth = async (fresh: boolean): Promise<AuthInfo> => {
@@ -111,6 +112,27 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "GET" && path === "/api/auth") {
       if (opts.demo) return send(res, 200, { demo: true });
       return send(res, 200, await checkAuth(url.searchParams.get("fresh") === "1"));
+    }
+
+    // POST /api/selfcheck {projectId?} : is everything needed for a live turn working? Step by step.
+    if (req.method === "POST" && path === "/api/selfcheck") {
+      const steps: { name: string; ok: boolean; detail: string }[] = [];
+      const projectId = str(body.projectId) || undefined;
+      if (!opts.demo) {
+        const a = await checkAuth(true);
+        steps.push({ name: "Claude Code is installed", ok: a.checked, detail: a.checked ? "found the copy bundled with the app" : (a.error ?? "not found") });
+        steps.push({ name: "Signed in", ok: a.loggedIn, detail: a.loggedIn ? `using ${a.using}` : `not signed in: run ${a.loginCommand}` });
+      }
+      if (projectId) {
+        const p = manager.project(projectId);
+        let exists = true;
+        try { exists = opts.demo || !p.path || statSync(p.path).isDirectory(); } catch { exists = false; }
+        steps.push({ name: "Project folder exists", ok: exists, detail: p.path || "(no folder)" });
+      }
+      const t = await manager.connectionTest(projectId);
+      steps.push({ name: "Claude answers a test message", ok: t.ok,
+        detail: t.ok ? `replied "${t.reply || "(empty)"}" in ${t.seconds.toFixed(1)} s, cost $${t.costUSD.toFixed(4)}` : (t.error ? explainFailure(t.error, t.folder) : "no answer") });
+      return send(res, 200, { ok: steps.every((x) => x.ok), steps });
     }
 
     // Connectors. The GitHub token goes in once and never comes back out: only a masked hint does.
@@ -217,8 +239,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "GET" && action === "preview") return send(res, 200, manager.preview(id, tier(url.searchParams.get("tier"))));
       if (req.method === "POST" && action === "send") {
         const text = str(body.text);
-        const s = manager.session(id);
-        if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
+        if (!text.trim()) throw new HttpError(400, "message is empty");
+        manager.precheck(id); // folder missing, already running: answer now instead of failing quietly later
         void manager.send(id, text).catch((e: unknown) => console.error(`[send ${id}]`, e instanceof Error ? e.message : e));
         return send(res, 202, { accepted: true });
       }

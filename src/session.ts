@@ -27,6 +27,8 @@ export interface SessionOptions {
   permissionMode?: Options["permissionMode"];
   /** Injected for tests; defaults to the real Agent SDK. */
   queryFn?: QueryFn;
+  /** Extra SDK options (e.g. persistSession: false for the connection test). */
+  extra?: Partial<Options>;
 }
 
 export interface TurnUsage {
@@ -65,6 +67,10 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
     const w = this.waiters.shift();
     if (w) w({ value: m, done: false });
     else this.items.push(m);
+  }
+
+  isClosed(): boolean {
+    return this.done;
   }
 
   close(): void {
@@ -109,6 +115,11 @@ export class WrappedSession extends EventEmitter {
   private readonly opts: SessionOptions;
   private pump: Promise<void>;
   private lastCumulativeCost = 0;
+  /** Set once the Claude Code process has stopped (crashed, failed to start, or closed). */
+  dead = false;
+  /** Why it stopped, in Claude Code's words, plus the end of its error output. */
+  lastError: string | null = null;
+  private stderrTail = "";
 
   constructor(opts: SessionOptions, resumeFrom?: { sessionId: string; fork: boolean }) {
     super();
@@ -123,6 +134,9 @@ export class WrappedSession extends EventEmitter {
         model: MODELS[opts.tier].id,
         effort: opts.effort,
         permissionMode: opts.permissionMode ?? "default",
+        includePartialMessages: true, // stream text as Claude writes it, not only when a message is complete
+        stderr: (d: string) => { this.stderrTail = (this.stderrTail + d).slice(-4000); },
+        ...(opts.extra ?? {}),
         ...(resumeFrom ? { resume: resumeFrom.sessionId, forkSession: resumeFrom.fork } : {}),
       },
     });
@@ -142,6 +156,11 @@ export class WrappedSession extends EventEmitter {
     });
     this.running = true;
     this.turnTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    if (this.dead) {
+      // The process is gone: fail this turn now instead of waiting forever.
+      queueMicrotask(() => this.failTurn(this.lastError ?? "Claude Code is not running"));
+      return done;
+    }
     this.input.push(userMessage(text));
     return done;
   }
@@ -177,7 +196,28 @@ export class WrappedSession extends EventEmitter {
     this.emit("event", e);
   }
 
+  /** End the current turn as failed, so callers never wait on a turn that can't finish. */
+  private failTurn(reason: string): void {
+    if (!this.running) return;
+    this.running = false;
+    this.emitEvent({ type: "turn-end", ok: false, text: reason, costUSD: 0, usage: [], turn: { ...this.turnTokens } });
+  }
+
   private async consume(): Promise<void> {
+    try {
+      await this.consumeInner();
+      if (!this.input.isClosed()) this.lastError ??= "Claude Code stopped unexpectedly";
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const tail = this.stderrTail.trim().split("\n").slice(-3).join(" ").trim();
+      this.lastError = tail && !msg.includes(tail) ? `${msg} (${tail})` : msg;
+    } finally {
+      this.dead = true;
+      this.failTurn(this.lastError ?? "Claude Code stopped");
+    }
+  }
+
+  private async consumeInner(): Promise<void> {
     for await (const m of this.q) {
       if ("session_id" in m && typeof m.session_id === "string") this.sessionId = m.session_id;
       if (m.type === "assistant" && m.parent_tool_use_id === null) {
@@ -207,7 +247,7 @@ export class WrappedSession extends EventEmitter {
         this.emitEvent({
           type: "turn-end",
           ok: m.subtype === "success" && !m.is_error,
-          text: m.subtype === "success" ? m.result : m.subtype,
+          text: m.subtype === "success" ? m.result : (("errors" in m && Array.isArray(m.errors) && m.errors.length ? m.errors.join("; ") : "") || m.subtype),
           costUSD: turnCost,
           usage,
           turn: { ...this.turnTokens },
