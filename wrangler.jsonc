@@ -3,7 +3,7 @@
 //   ANTHROPIC_API_KEY, GITHUB_TOKEN, ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAIL
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "claudewrapper-dash",
+  "name": "claudewrapper",
   "main": "deploy/cloudflare/worker.ts",
   "compatibility_date": "2026-11-01",
   // Only reachable at the custom domain below, which Cloudflare Access protects.
