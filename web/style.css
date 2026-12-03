@@ -162,3 +162,9 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .picker-list .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
 .picker-list .tag.new { color: var(--accent); border-color: var(--accent); }
 .picker-foot { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+.picker-list .tag.gone { color: var(--danger); border-color: var(--danger); }
+table.scan th { white-space: normal; font-weight: 400; color: var(--text); font-size: 13px; }
+table.scan { margin-bottom: 12px; }
+.scan-list { margin: 0 0 12px; padding-left: 18px; font-size: 13px; }
+.scan-list code { word-break: break-all; }
+#dlg-body h4 { margin-top: 12px; }

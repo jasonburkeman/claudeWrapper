@@ -12,7 +12,7 @@ import { HttpError, SessionManager } from "./manager.js";
 import { mockQuery } from "./mock.js";
 import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
 import { seedDemo } from "./demo.js";
-import { demoDiscovered, discoverClaudeCode, pathKey, type DiscoveredProject } from "./discover.js";
+import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WEB = join(here, "..", "web");
@@ -21,15 +21,23 @@ export interface ServerOptions {
   port: number;
   demo: boolean;
   storePath: string | null;
-  /** Override Claude Code discovery (tests). */
-  discover?: (dir?: string) => Promise<DiscoveredProject[]>;
+  /** Override Claude Code discovery (tests). May return just the projects or a full scan result. */
+  discover?: (dir?: string) => Promise<DiscoveredProject[] | ScanResult>;
 }
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
   const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, { validatePaths: !opts.demo });
-  const discover = opts.discover ?? (opts.demo
-    ? async (dir?: string) => demoDiscovered().filter((p) => !dir || pathKey(p.path) === pathKey(dir))
-    : (dir?: string) => discoverClaudeCode(dir ? { dir } : {}));
+  const discover = async (dir?: string): Promise<ScanResult> => {
+    if (opts.discover) {
+      const r = await opts.discover(dir);
+      return Array.isArray(r) ? { projects: r, report: null as never } : r;
+    }
+    if (opts.demo) {
+      const projects = demoDiscovered().filter((p) => !dir || pathKey(p.path) === pathKey(dir));
+      return { projects, report: demoReport(projects) };
+    }
+    return scanClaudeCode(dir ? { dir } : {});
+  };
   if (opts.demo && manager.listProjects().length === 0) await seedDemo(manager);
 
   const token = randomBytes(24).toString("hex");
@@ -99,16 +107,25 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "GET" && path === "/api/discover") {
       const dir = url.searchParams.get("dir") ?? undefined;
       let found: DiscoveredProject[] = [];
+      let report: ScanResult["report"] | null = null;
       let error: string | null = null;
-      try { found = await discover(dir); } catch (e) { error = e instanceof Error ? e.message : String(e); }
-      const continued = new Set(manager.listSessions().map((x) => x.importedFrom).filter(Boolean));
+      try { ({ projects: found, report } = await discover(dir)); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+      const all = manager.listSessions();
+      const continued = new Set(all.map((x) => x.importedFrom).filter(Boolean));
+      // The wrapper's own Agent SDK sessions live in the same store; don't offer them back as "Claude Code sessions".
+      const own = new Set(all.map((x) => x.claudeSessionId).filter(Boolean));
       return send(res, 200, {
         error,
-        projects: found.map((p) => ({
-          ...p,
-          projectId: manager.findProjectByPath(p.path)?.id ?? null,
-          sessions: p.sessions.slice(0, 50).map((x) => ({ ...x, continued: continued.has(x.sessionId) })),
-        })),
+        report: report ?? null,
+        projects: found.map((p) => {
+          const sessions = p.sessions.filter((x) => !own.has(x.sessionId));
+          return {
+            ...p,
+            sessionCount: sessions.length,
+            projectId: manager.findProjectByPath(p.path)?.id ?? null,
+            sessions: sessions.slice(0, 50).map((x) => ({ ...x, continued: continued.has(x.sessionId) })),
+          };
+        }),
       });
     }
     // POST /api/ui {lastProjectId}

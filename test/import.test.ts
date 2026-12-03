@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
-import { discoverClaudeCode } from "../src/discover.ts";
+import { scanClaudeCode } from "../src/discover.ts";
 import { SessionManager } from "../src/manager.ts";
 import { mockQuery, mockSettings } from "../src/mock.ts";
 import type { QueryFn } from "../src/session.ts";
@@ -14,9 +14,11 @@ mockSettings.delayMs = 0;
 
 const info = (o: Partial<SDKSessionInfo>): SDKSessionInfo => ({ sessionId: "s", summary: "", lastModified: 0, ...o }) as SDKSessionInfo;
 
-test("discovery groups Claude Code sessions by folder, newest first, and hides programmatic ones", async () => {
+test("discovery groups Claude Code sessions by folder, newest first, and keeps every folder", async () => {
   let asked: unknown;
-  const found = await discoverClaudeCode({
+  const empty = mkdtempSync(join(tmpdir(), "cw-empty-"));
+  const { projects: found, report } = await scanClaudeCode({
+    configDirs: [empty], globalConfigs: [], checkExists: false,
     list: async (o) => {
       asked = o;
       return [
@@ -28,12 +30,59 @@ test("discovery groups Claude Code sessions by folder, newest first, and hides p
       ];
     },
   });
-  assert.deepEqual((asked as { includeProgrammatic: boolean }).includeProgrammatic, false);
-  assert.equal(found.length, 2);
+  assert.equal((asked as { includeProgrammatic: boolean; limit?: number }).includeProgrammatic, true, "desktop/SDK sessions count too");
+  assert.equal((asked as { limit?: number }).limit, undefined, "no cap on how many sessions are read");
+  assert.equal(found.length, 3, "an archived session still lists its folder");
   assert.equal(found[0]!.name, "app");
   assert.equal(found[0]!.sessionCount, 2, "same folder with different slashes and case is one project");
   assert.equal(found[0]!.sessions[0]!.sessionId, "a2");
   assert.equal(found[1]!.sessions[0]!.title, "Big refactor");
+  assert.equal(found[2]!.sessionCount, 0);
+  const reasons = report.skipped.map((x) => x.reason).join("|");
+  assert.match(reasons, /no folder recorded/);
+  assert.match(reasons, /archived/);
+});
+
+test("filesystem scan reads cwd from session files, both config dirs, and .claude.json folders", async () => {
+  const base = mkdtempSync(join(tmpdir(), "cw-scan-"));
+  const home = join(base, ".claude");
+  const alt = join(base, "alt-config");
+  const real = join(base, "my-app");
+  mkdirSync(real);
+  // Lossy encoded name: the folder must come from the cwd inside the file, not the directory name.
+  const enc = join(home, "projects", "C--dev-my-app");
+  mkdirSync(enc, { recursive: true });
+  writeFileSync(join(enc, "s1.jsonl"), [
+    JSON.stringify({ type: "user", cwd: real, entrypoint: "cli", gitBranch: "main", message: { role: "user", content: "hello there" } }),
+    "{ cut off",
+  ].join("\n"));
+  writeFileSync(join(enc, "s2.jsonl"), JSON.stringify({ type: "summary", summary: "x" }) + "\n"); // no cwd: uses sibling's
+  const enc2 = join(alt, "projects", "D--gone");
+  mkdirSync(enc2, { recursive: true });
+  writeFileSync(join(enc2, "s3.jsonl"), JSON.stringify({ type: "user", cwd: "D:\\gone\\tool", entrypoint: "claude-desktop", message: { content: "hi" } }) + "\n");
+  const orphan = join(home, "projects", "orphan");
+  mkdirSync(orphan);
+  writeFileSync(join(orphan, "s4.jsonl"), JSON.stringify({ type: "summary" }) + "\n");
+  const cfg = join(base, ".claude.json");
+  writeFileSync(cfg, JSON.stringify({ projects: { [real]: {}, "C:\\dev\\cleaned-up": {} } }));
+
+  const { projects, report } = await scanClaudeCode({ configDirs: [home, alt], globalConfigs: [cfg, join(base, "nope.json")], list: async () => [] });
+  const byName = Object.fromEntries(projects.map((p) => [p.name, p]));
+  assert.equal(byName["my-app"]!.path, real);
+  assert.equal(byName["my-app"]!.sessionCount, 2);
+  assert.equal(byName["my-app"]!.sessions.find((x) => x.sessionId === "s1")!.title, "hello there");
+  assert.deepEqual(byName["my-app"]!.sources, ["sessions", "config"]);
+  assert.equal(byName["tool"]!.exists, false, "folders that no longer exist are still listed");
+  assert.equal(byName["tool"]!.sessions[0]!.entrypoint, "claude-desktop");
+  assert.equal(byName["cleaned-up"]!.sessionCount, 0, "folder known only from .claude.json");
+  assert.equal(report.foldersOnlyInConfig, 1);
+  assert.equal(report.configDirs.length, 2);
+  assert.equal(report.configDirs[0]!.sessionFiles, 3);
+  assert.equal(report.globalConfigs[1]!.exists, false);
+  assert.equal(report.skipped.find((x) => /no folder recorded/.test(x.reason))!.count, 1);
+
+  const only = await scanClaudeCode({ dir: real, configDirs: [home, alt], globalConfigs: [cfg], list: async () => [] });
+  assert.equal(only.projects.length, 1);
 });
 
 /** Wraps the mock and records the options each query() was started with. */

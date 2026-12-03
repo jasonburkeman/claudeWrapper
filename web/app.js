@@ -99,7 +99,7 @@ async function loadFound(force) {
   renderPickerList();
   try {
     const r = await api("GET", "/api/discover");
-    S.found = { loading: false, projects: r.projects, error: r.error };
+    S.found = { loading: false, projects: r.projects, error: r.error, report: r.report };
   } catch (e) {
     S.found = { loading: false, projects: [], error: e.message };
   }
@@ -110,7 +110,7 @@ function pickerItems() {
   const q = $("picker-search").value.trim().toLowerCase();
   const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
   const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
-  const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified }));
+  const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false }));
   return { added, notAdded };
 }
 
@@ -132,7 +132,7 @@ function renderPickerList() {
       h("div", { class: "p-main" }, h("div", {}, it.name), h("div", { class: "p-path" }, it.path || "no folder")),
       it.kind === "added"
         ? h("span", { class: "tag" }, `${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
-        : h("span", { class: "tag new" }, `not added · ${it.sessions} Claude Code session${it.sessions === 1 ? "" : "s"}`),
+        : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
     );
   };
   ul.append(h("li", { class: "group" }, "Your projects"));
@@ -143,11 +143,20 @@ function renderPickerList() {
   else if (S.found?.error) ul.append(h("li", { class: "group" }, `Couldn't scan: ${S.found.error}`));
   else if (notAdded.length) notAdded.forEach((it) => ul.append(opt(it)));
   else ul.append(h("li", { class: "group" }, "Nothing else found"));
+  const rep = S.found?.report;
+  if (rep && !S.found.loading) ul.append(h("li", { class: "group" }, `${rep.foldersFound} folder${rep.foldersFound === 1 ? "" : "s"} and ${rep.sessionsFound} session${rep.sessionsFound === 1 ? "" : "s"} found · see Scan details`));
+}
+
+function foundTag(it) {
+  if (!it.exists) return "folder missing";
+  if (!it.sessions) return "not added · no saved sessions";
+  return `not added · ${it.sessions} Claude Code session${it.sessions === 1 ? "" : "s"}`;
 }
 
 function pick(it) {
   guard(async () => {
     if (it.kind === "added") return chooseProject(it.id);
+    if (it.exists === false && window.CW.mode === "live") throw new Error(`${it.path} no longer exists on this computer, so it can't be added.`);
     const r = await api("POST", "/api/import", { path: it.path, name: it.name });
     const f = S.found?.projects.find((x) => x.path === it.path);
     if (f) f.projectId = r.project.id;
@@ -184,6 +193,47 @@ $("picker-search").addEventListener("keydown", (e) => {
   else if (e.key === "Escape") { closePicker(); $("picker-btn").focus(); }
 });
 $("picker-rescan").onclick = () => loadFound(true);
+$("picker-details").onclick = () => guard(async () => {
+  closePicker();
+  if (!S.found?.report) await loadFound(true);
+  showScanDetails(S.found?.report, S.found?.error);
+});
+
+function showScanDetails(rep, error) {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Scan details";
+  $("dlg-ok").classList.add("hidden");
+  d.onclose = () => $("dlg-ok").classList.remove("hidden");
+  const body = [];
+  if (error) body.push(h("p", {}, `The scan failed: ${error}`));
+  if (!rep) {
+    body.push(h("p", { class: "muted" }, "No scan details available."));
+  } else {
+    const kv = (k, v) => h("tr", {}, h("th", {}, k), h("td", {}, String(v)));
+    body.push(h("table", { class: "scan" }, h("tbody", {},
+      kv("Folders found", rep.foldersFound),
+      kv("Sessions found", rep.sessionsFound),
+      kv("Folders known only from .claude.json (session history cleaned up)", rep.foldersOnlyInConfig),
+      kv("Folders that no longer exist on disk", rep.foldersMissingOnDisk),
+      kv("Scan time", `${rep.durationMs} ms`),
+    )));
+    body.push(h("h4", {}, "Session folders scanned"));
+    body.push(h("ul", { class: "scan-list" }, ...rep.configDirs.map((c) => h("li", {},
+      h("code", {}, c.path), " ", c.exists ? h("span", { class: "muted" }, `${c.projectDirs} project folders, ${c.sessionFiles} session files`) : h("span", { class: "muted" }, "not present")))));
+    body.push(h("h4", {}, "Claude Code settings files read"));
+    body.push(h("ul", { class: "scan-list" }, ...rep.globalConfigs.map((c) => h("li", {},
+      h("code", {}, c.path), " ", h("span", { class: "muted" }, !c.exists ? "not present" : c.error ? `couldn't read: ${c.error}` : `${c.folders} folders`)))));
+    body.push(h("h4", {}, "Skipped"));
+    body.push(rep.skipped.length
+      ? h("ul", { class: "scan-list" }, ...rep.skipped.map((x) => h("li", {}, `${x.count} × ${x.reason}`, x.examples.length ? h("div", { class: "muted small-text" }, `e.g. ${x.examples.join(", ")}`) : "")))
+      : h("p", { class: "muted" }, "Nothing skipped."));
+    if (rep.listSessionsError) body.push(h("p", { class: "muted" }, `Session titles unavailable: ${rep.listSessionsError}`));
+  }
+  body.push(h("p", { class: "muted small-text" }, "Only Claude Code on this computer can be scanned. Projects and chats on claude.ai, and Claude Code on the web, are stored in your Claude account, not on this computer. Add those folders with + Add a folder…"));
+  $("dlg-body").replaceChildren(...body);
+  d.showModal();
+}
+
 $("picker-new").onclick = () => { closePicker(); $("new-project").click(); };
 
 function renderPickerLabel() {
@@ -445,7 +495,9 @@ $("import-projects").onclick = () => guard(async () => {
   list.replaceChildren();
   if (r.error) list.append(h("li", { class: "muted" }, `Couldn't read Claude Code sessions: ${r.error}`));
   if (!r.projects.length && !r.error) list.append(h("li", { class: "muted" }, "No Claude Code sessions found in your user folder (.claude\\projects). Use + New to add a folder instead."));
+  list.after(h("p", { class: "small-text" }, h("button", { class: "btn small", onclick: () => { d.close(); showScanDetails(r.report, r.error); } }, "Scan details")));
   for (const p of r.projects) {
+    const gone = p.exists === false;
     const btn = p.projectId
       ? h("button", { class: "btn small", onclick: () => { d.close(); chooseProject(p.projectId); } }, "Open")
       : h("button", { class: "btn small primary", onclick: () => guard(async () => {
@@ -456,8 +508,9 @@ $("import-projects").onclick = () => guard(async () => {
           btn.textContent = "Added ✓";
           btn.disabled = true;
         }) }, "Add");
+    if (gone && !p.projectId && window.CW.mode === "live") { btn.disabled = true; btn.title = "Folder no longer exists"; }
     list.append(h("li", {},
-      h("div", { class: "ip" }, h("div", { class: "pname" }, p.name), h("div", { class: "muted small-text" }, p.path), h("div", { class: "muted small-text" }, `${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"} · last used ${ago(p.lastModified)}`)),
+      h("div", { class: "ip" }, h("div", { class: "pname" }, p.name), h("div", { class: "muted small-text" }, p.path), h("div", { class: "muted small-text" }, gone ? "Folder no longer exists on this computer" : p.sessionCount ? `${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"} · last used ${ago(p.lastModified)}` : "Opened in Claude Code; no saved sessions left")),
       btn,
     ));
   }
