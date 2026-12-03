@@ -47,6 +47,8 @@ export interface ScanReport {
   skipped: { reason: string; count: number; examples: string[] }[];
   listSessionsError: string | null;
   durationMs: number;
+  /** Added by the server: the projects folders and how many subfolders each contributed. */
+  projectRoots?: { path: string; exists: boolean; subfolders: number; addedByRoot: number; error: string | null }[];
 }
 
 export interface ScanResult {

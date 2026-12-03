@@ -110,7 +110,7 @@ function pickerItems() {
   const q = $("picker-search").value.trim().toLowerCase();
   const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
   const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
-  const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false }));
+  const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false, sources: f.sources ?? [] }));
   return { added, notAdded };
 }
 
@@ -138,7 +138,9 @@ function renderPickerList() {
   ul.append(h("li", { class: "group" }, "Your projects"));
   if (added.length) added.forEach((it) => ul.append(opt(it)));
   else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
-  ul.append(h("li", { class: "group" }, "Found on this computer (Claude Code)"));
+  const addable = notAdded.filter((it) => it.exists || window.CW.mode !== "live");
+  ul.append(h("li", { class: "group group-row" }, h("span", {}, "Found on this computer"),
+    addable.length > 1 ? h("button", { class: "btn small", onclick: () => addAll(addable) }, `Add all ${addable.length}`) : ""));
   if (S.found?.loading) ul.append(h("li", { class: "group" }, "Scanning…"));
   else if (S.found?.error) ul.append(h("li", { class: "group" }, `Couldn't scan: ${S.found.error}`));
   else if (notAdded.length) notAdded.forEach((it) => ul.append(opt(it)));
@@ -149,8 +151,22 @@ function renderPickerList() {
 
 function foundTag(it) {
   if (!it.exists) return "folder missing";
-  if (!it.sessions) return "not added · no saved sessions";
+  if (!it.sessions) return it.sources.includes("root") ? "not added · in projects folder" : "not added · no saved sessions";
   return `not added · ${it.sessions} Claude Code session${it.sessions === 1 ? "" : "s"}`;
+}
+
+function addAll(items) {
+  guard(async () => {
+    let n = 0;
+    const failed = [];
+    for (const it of items) {
+      try { await api("POST", "/api/import", { path: it.path, name: it.name }); n++; } catch (e) { failed.push(`${it.name}: ${e.message}`); }
+    }
+    S.found = null;
+    await refresh();
+    await loadFound(true);
+    toast(`Added ${n} project${n === 1 ? "" : "s"}${failed.length ? `; ${failed.length} failed (${failed[0]})` : ""}`);
+  });
 }
 
 function pick(it) {
@@ -223,6 +239,10 @@ function showScanDetails(rep, error) {
     body.push(h("h4", {}, "Claude Code settings files read"));
     body.push(h("ul", { class: "scan-list" }, ...rep.globalConfigs.map((c) => h("li", {},
       h("code", {}, c.path), " ", h("span", { class: "muted" }, !c.exists ? "not present" : c.error ? `couldn't read: ${c.error}` : `${c.folders} folders`)))));
+    body.push(h("h4", {}, "Projects folders"));
+    body.push((rep.projectRoots ?? []).length
+      ? h("ul", { class: "scan-list" }, ...rep.projectRoots.map((r) => h("li", {}, h("code", {}, r.path), " ", h("span", { class: "muted" }, r.error ? r.error : `${r.subfolders} subfolders, ${r.addedByRoot} not otherwise found`))))
+      : h("p", { class: "muted" }, "None set. Use \"Projects folders…\" to list every folder inside e.g. Documents\\projects."));
     body.push(h("h4", {}, "Skipped"));
     body.push(rep.skipped.length
       ? h("ul", { class: "scan-list" }, ...rep.skipped.map((x) => h("li", {}, `${x.count} × ${x.reason}`, x.examples.length ? h("div", { class: "muted small-text" }, `e.g. ${x.examples.join(", ")}`) : "")))
@@ -234,6 +254,7 @@ function showScanDetails(rep, error) {
   d.showModal();
 }
 
+$("picker-roots").onclick = () => { closePicker(); rootsDialog(); };
 $("picker-new").onclick = () => { closePicker(); $("new-project").click(); };
 
 function renderPickerLabel() {
@@ -524,6 +545,69 @@ $("new-project").onclick = () => guard(async () => {
   chooseProject(p.id);
 });
 
+/** Inline folder browser (drives → subfolders) backed by /api/folders. */
+function folderBrowser(getStart, onPick) {
+  const browser = h("div", { class: "fb hidden" });
+  const browseBtn = h("button", { type: "button", class: "btn", onclick: () => {
+    browser.classList.remove("hidden");
+    browse(getStart() || null);
+  } }, "Browse…");
+  async function browse(target) {
+    browser.replaceChildren(h("div", { class: "muted small-text" }, "Loading…"));
+    let r;
+    try { r = await api("GET", `/api/folders${target ? `?path=${encodeURIComponent(target)}` : ""}`); }
+    catch (e) { browser.replaceChildren(h("div", { class: "muted" }, e.message)); return; }
+    if (r.error && target) { r = { ...(await api("GET", "/api/folders")), error: `${target}: ${r.error}` }; }
+    const head = h("div", { class: "fb-head" },
+      h("button", { type: "button", class: "btn small", disabled: !r.path, onclick: () => browse(r.parent) }, "↑ Up"),
+      h("code", { class: "fb-path" }, r.path ?? "This computer"),
+      r.path ? h("button", { type: "button", class: "btn small primary", onclick: () => { onPick(r.path); browser.classList.add("hidden"); } }, "Use this folder") : "",
+    );
+    const places = h("div", { class: "fb-places" }, ...r.places.map((p) => h("button", { type: "button", class: "btn small", title: p.path, onclick: () => browse(p.path) }, p.label)));
+    const list = h("ul", { class: "fb-list" },
+      ...(r.path ? r.folders : []).map((f) => h("li", { tabindex: 0, title: f.path, onclick: () => browse(f.path), onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); browse(f.path); } } }, "📁 ", f.name)),
+    );
+    if (r.path && !r.folders.length) list.append(h("li", { class: "muted" }, "No subfolders"));
+    if (!r.path) list.append(h("li", { class: "muted" }, "Pick a starting place above."));
+    if (r.truncated) list.append(h("li", { class: "muted" }, "Showing the first 500 folders. Type the path to go further."));
+    browser.replaceChildren(head, places, r.error ? h("div", { class: "muted small-text" }, r.error) : "", list);
+  }
+  return { browser, browseBtn };
+}
+
+/** Projects folders: every subfolder of each one is offered in the picker. */
+function rootsDialog() {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Projects folders";
+  $("dlg-ok").classList.add("hidden");
+  d.onclose = () => { $("dlg-ok").classList.remove("hidden"); };
+  let roots = [...(S.state.ui.projectRoots ?? [])];
+  const list = h("ul", { class: "scan-list" });
+  const save = (next) => guard(async () => {
+    const ui = await api("POST", "/api/ui", { projectRoots: next });
+    S.state.ui = ui;
+    roots = [...ui.projectRoots];
+    S.found = null;
+    draw();
+  });
+  const input = h("input", { type: "text", placeholder: "C:\\Users\\you\\Documents\\projects" });
+  const { browser, browseBtn } = folderBrowser(() => input.value.trim(), (p) => { input.value = p; });
+  const addBtn = h("button", { type: "button", class: "btn primary", onclick: () => { if (input.value.trim()) { save([...roots, input.value.trim()]); input.value = ""; } } }, "Add");
+  function draw() {
+    list.replaceChildren(...(roots.length ? roots.map((r) => h("li", {}, h("code", {}, r), " ",
+      h("button", { type: "button", class: "btn small", onclick: () => save(roots.filter((x) => x !== r)) }, "Remove")))
+      : [h("li", { class: "muted" }, "None yet.")]));
+  }
+  draw();
+  $("dlg-body").replaceChildren(
+    h("p", { class: "muted small-text" }, "Every folder inside a projects folder shows in the Project dropdown, even if you've never used Claude Code there."),
+    list,
+    h("label", {}, "Add a projects folder", h("div", { class: "fb-row" }, input, browseBtn, addBtn)),
+    browser,
+  );
+  d.showModal();
+}
+
 /** Add-project dialog: pick a folder Claude Code has used, browse for one, or type the path. */
 function projectDialog() {
   return new Promise((resolve) => {
@@ -545,32 +629,7 @@ function projectDialog() {
       );
     }).catch(() => found.replaceChildren(h("option", { value: "" }, "Couldn't scan")));
 
-    const browser = h("div", { class: "fb hidden" });
-    const browseBtn = h("button", { type: "button", class: "btn", onclick: () => {
-      browser.classList.remove("hidden");
-      browse(path.value.trim() || null);
-    } }, "Browse…");
-
-    async function browse(target) {
-      browser.replaceChildren(h("div", { class: "muted small-text" }, "Loading…"));
-      let r;
-      try { r = await api("GET", `/api/folders${target ? `?path=${encodeURIComponent(target)}` : ""}`); }
-      catch (e) { browser.replaceChildren(h("div", { class: "muted" }, e.message)); return; }
-      if (r.error && target) { r = { ...(await api("GET", "/api/folders")), error: `${target}: ${r.error}` }; }
-      const head = h("div", { class: "fb-head" },
-        h("button", { type: "button", class: "btn small", disabled: !r.path, onclick: () => browse(r.parent) }, "↑ Up"),
-        h("code", { class: "fb-path" }, r.path ?? "This computer"),
-        r.path ? h("button", { type: "button", class: "btn small primary", onclick: () => { setPath(r.path); browser.classList.add("hidden"); } }, "Use this folder") : "",
-      );
-      const places = h("div", { class: "fb-places" }, ...r.places.map((p) => h("button", { type: "button", class: "btn small", title: p.path, onclick: () => browse(p.path) }, p.label)));
-      const list = h("ul", { class: "fb-list" },
-        ...(r.path ? r.folders : []).map((f) => h("li", { tabindex: 0, title: f.path, onclick: () => browse(f.path), onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); browse(f.path); } } }, "📁 ", f.name)),
-      );
-      if (r.path && !r.folders.length) list.append(h("li", { class: "muted" }, "No subfolders"));
-      if (!r.path) list.append(h("li", { class: "muted" }, "Pick a starting place above."));
-      if (r.truncated) list.append(h("li", { class: "muted" }, "Showing the first 500 folders. Type the path to go further."));
-      browser.replaceChildren(head, places, r.error ? h("div", { class: "muted small-text" }, r.error) : "", list);
-    }
+    const { browser, browseBtn } = folderBrowser(() => path.value.trim(), setPath);
 
     $("dlg-body").replaceChildren(
       h("label", {}, "Folder Claude Code has used", found),

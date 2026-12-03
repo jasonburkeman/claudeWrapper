@@ -212,3 +212,33 @@ test("API: /api/folders lists subfolders only, hides noise, and needs the token"
     await srv.close();
   }
 });
+
+test("projects folder: every subfolder is offered, merged with Claude Code finds, and the setting persists", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cw-root-"));
+  for (const d of ["trading", "theCompany", "blisscoreLabs"]) mkdirSync(join(root, d));
+  writeFileSync(join(root, "npm-wizard.txt"), "x");
+  const store = join(mkdtempSync(join(tmpdir(), "cw-rs-")), "state.json");
+  const srv = await startServer({
+    port: 0, demo: true, storePath: store,
+    discover: async () => [{ path: join(root, "theCompany"), name: "theCompany", sessionCount: 2, lastModified: 5, sources: ["sessions"], sessions: ["c1", "c2"].map((sessionId) => ({ sessionId, title: "t", lastModified: 5, createdAt: null, gitBranch: null })) }],
+  });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(new URL(path, srv.url), { method, headers: { "content-type": "application/json", "x-cw-token": srv.token }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, data: (await res.json()) as any };
+  };
+  try {
+    assert.equal((await call("POST", "/api/ui", { projectRoots: [root + "/", root] })).data.projectRoots.length, 1, "trailing slash and duplicates collapse");
+    const d = (await call("GET", "/api/discover")).data;
+    const names = d.projects.map((p: { name: string }) => p.name).sort();
+    assert.deepEqual(names, ["blisscoreLabs", "theCompany", "trading"], "files are not projects");
+    const company = d.projects.find((p: { name: string }) => p.name === "theCompany");
+    assert.equal(company.sessionCount, 2, "Claude Code info kept");
+    assert.deepEqual(company.sources, ["sessions", "root"]);
+    assert.deepEqual(d.projects.find((p: { name: string }) => p.name === "trading").sources, ["root"]);
+  } finally {
+    await srv.close();
+  }
+  const again = new SessionManager(mockQuery(), store);
+  assert.deepEqual(again.uiState().projectRoots, [root]);
+  assert.throws(() => new SessionManager(mockQuery(), null, { validatePaths: true }).setProjectRoots([join(root, "nope")]), /folder not found/);
+});

@@ -77,6 +77,8 @@ export interface SessionRecord {
 export interface UiState {
   /** Project chosen in the picker last time, restored on the next start. */
   lastProjectId: string | null;
+  /** Folders whose subfolders are all offered as projects (e.g. C:\\Users\\me\\Documents\\projects). */
+  projectRoots: string[];
 }
 
 interface Persisted {
@@ -95,7 +97,7 @@ export class SessionManager extends EventEmitter {
   private sessions = new Map<string, SessionRecord>();
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
-  private ui: UiState = { lastProjectId: null };
+  private ui: UiState = { lastProjectId: null, projectRoots: [] };
 
   constructor(
     private readonly queryFn: QueryFn | undefined,
@@ -112,7 +114,7 @@ export class SessionManager extends EventEmitter {
     if (!this.storePath || !existsSync(this.storePath)) return;
     const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Persisted;
     for (const p of data.projects) this.projects.set(p.id, p);
-    if (data.ui) this.ui = { lastProjectId: data.ui.lastProjectId ?? null };
+    if (data.ui) this.ui = { lastProjectId: data.ui.lastProjectId ?? null, projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [] };
     for (const s of data.sessions) {
       s.status = s.status === "running" ? "stopped" : s.status; // a restart ends running turns
       s.router.turnsSinceSwitch ??= Infinity;
@@ -155,7 +157,20 @@ export class SessionManager extends EventEmitter {
   // ---------- UI state ----------
 
   uiState(): UiState {
-    return { ...this.ui };
+    return { ...this.ui, projectRoots: [...this.ui.projectRoots] };
+  }
+
+  /** Replace the list of projects folders. In live mode each must exist. */
+  setProjectRoots(roots: string[]): UiState {
+    const clean: string[] = [];
+    for (const r of roots.map((x) => x.trim().replace(/[\\/]+$/, "")).filter(Boolean)) {
+      this.checkFolder(r);
+      if (!clean.some((c) => c.toLowerCase() === r.toLowerCase())) clean.push(r);
+    }
+    if (clean.length > 20) throw new HttpError(400, "at most 20 projects folders");
+    this.ui.projectRoots = clean;
+    this.save();
+    return this.uiState();
   }
 
   setLastProject(projectId: string | null): UiState {

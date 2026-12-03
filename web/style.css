@@ -179,3 +179,5 @@ table.scan { margin-bottom: 12px; }
 .fb-list li { padding: 5px 8px; cursor: pointer; border-bottom: 1px solid var(--border); }
 .fb-list li:hover, .fb-list li:focus { background: var(--chip); outline: none; }
 .fb-list li.muted { cursor: default; }
+.picker-list .group-row { display: flex; justify-content: space-between; align-items: center; }
+.picker-foot { flex-wrap: wrap; }

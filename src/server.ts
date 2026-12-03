@@ -111,13 +111,26 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       let report: ScanResult["report"] | null = null;
       let error: string | null = null;
       try { ({ projects: found, report } = await discover(dir)); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+      // Every subfolder of the projects folders, whether or not Claude Code has been used there.
+      const roots = manager.uiState().projectRoots.map((root) => {
+        const l = listFolders(root);
+        let added = 0;
+        for (const f of l.folders) {
+          if (dir && pathKey(f.path) !== pathKey(dir)) continue;
+          const hit = found.find((p) => pathKey(p.path) === pathKey(f.path));
+          if (hit) { if (!hit.sources?.includes("root")) hit.sources = [...(hit.sources ?? []), "root"]; continue; }
+          found.push({ path: f.path, name: f.name, sessionCount: 0, lastModified: 0, sessions: [], exists: true, sources: ["root"] });
+          added += 1;
+        }
+        return { path: root, exists: !l.error, subfolders: l.folders.length, addedByRoot: added, error: l.error };
+      });
       const all = manager.listSessions();
       const continued = new Set(all.map((x) => x.importedFrom).filter(Boolean));
       // The wrapper's own Agent SDK sessions live in the same store; don't offer them back as "Claude Code sessions".
       const own = new Set(all.map((x) => x.claudeSessionId).filter(Boolean));
       return send(res, 200, {
         error,
-        report: report ?? null,
+        report: report ? { ...report, foldersFound: found.length, projectRoots: roots } : null,
         projects: found.map((p) => {
           const sessions = p.sessions.filter((x) => !own.has(x.sessionId));
           return {
@@ -135,7 +148,9 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
     // POST /api/ui {lastProjectId}
     if (req.method === "POST" && path === "/api/ui") {
-      return send(res, 200, manager.setLastProject(body.lastProjectId ? str(body.lastProjectId) : null));
+      if (Array.isArray(body.projectRoots)) manager.setProjectRoots(body.projectRoots.filter((x): x is string => typeof x === "string"));
+      if ("lastProjectId" in body) manager.setLastProject(body.lastProjectId ? str(body.lastProjectId) : null);
+      return send(res, 200, manager.uiState());
     }
     // POST /api/import {path, name?}
     if (req.method === "POST" && path === "/api/import") {
