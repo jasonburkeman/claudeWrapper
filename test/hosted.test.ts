@@ -205,3 +205,10 @@ test("no chat text or secrets in the Cloudflare config", () => {
   assert.match(cfg, /"workers_dev": false/);
   assert.ok(existsSync(new URL("../deploy/cloudflare/README.md", import.meta.url)));
 });
+
+test("container forwarding uses plain HTTP and keeps path and query", async () => {
+  const { containerUrl } = await import("../deploy/cloudflare/forward.ts");
+  assert.equal(containerUrl("https://dash.example.com/"), "http://container/");
+  assert.equal(containerUrl("https://dash.example.com/api/sessions/abc?x=1&y=two"), "http://container/api/sessions/abc?x=1&y=two");
+  assert.equal(containerUrl("https://dash.example.com/favicon.ico"), "http://container/favicon.ico");
+});

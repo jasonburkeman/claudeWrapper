@@ -17,6 +17,7 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AccessError, verifyAccessJwt } from "./access";
+import { containerUrl } from "./forward";
 
 export interface Env {
   DASH: DurableObjectNamespace<Dashboard>;
@@ -116,7 +117,8 @@ export class Dashboard extends DurableObject<Env> {
     const headers = new Headers(request.headers);
     headers.set("x-cw-upstream", secret);
     headers.delete("cf-access-jwt-assertion"); // the app doesn't need the login token
-    const forwarded = new Request(request.url, { method: request.method, headers, body: request.body, redirect: "manual" });
+    // Containers refuse https:// URLs, so call it over plain HTTP with the same path and query.
+    const forwarded = new Request(containerUrl(request.url), { method: request.method, headers, body: request.body, redirect: "manual" });
     return container.getTcpPort(PORT).fetch(forwarded);
   }
 
