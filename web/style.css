@@ -191,3 +191,10 @@ table.scan { margin-bottom: 12px; }
 .repo-list .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 a { color: var(--accent); }
 .fb-row .btn { white-space: nowrap; }
+#top-new-session { white-space: nowrap; }
+.first-run { margin-bottom: 12px; border-color: var(--accent); }
+.first-run .row-head { margin-bottom: 4px; }
+.first-run ol { margin: 0; padding-left: 20px; }
+.first-run li { margin: 4px 0; }
+.first-run li.done { color: var(--muted); text-decoration: line-through; }
+.no-project { padding: 10px 12px; border: 1px dashed var(--accent); border-radius: 8px; color: var(--text); background: var(--chip); }

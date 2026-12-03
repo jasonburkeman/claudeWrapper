@@ -30,6 +30,7 @@
         </div>
       </div>
     </div>
+    <button id="top-new-session" class="btn primary" title="Start a new session in the chosen project">+ New session</button>
     <nav class="tabs">
       <button data-view="sessions" class="tab active">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>
@@ -63,9 +64,18 @@
               <option value="2">Pin Opus</option>
               <option value="3">Pin Fable</option>
             </select>
-            <button id="new-session" class="btn">+ New session</button>
+            <button id="new-session" class="btn primary">+ New session</button>
           </div>
         </div>
+        <div id="first-run" class="card first-run hidden">
+          <div class="row-head"><strong>Getting started</strong><button id="first-run-hide" class="btn small" type="button">Hide</button></div>
+          <ol>
+            <li id="fr-1"><strong>Pick a project</strong> with the <em>Project ▾</em> button at the top (or Import / + New on the left).</li>
+            <li id="fr-2">Click <strong>+ New session</strong> (top bar, or the blue button above the sessions table).</li>
+            <li id="fr-3"><strong>Type a message</strong> in the box under the chat and press Send. The router picks the model for each turn.</li>
+          </ol>
+        </div>
+        <p id="no-project-hint" class="no-project hidden">Choose a project to start a session: click <strong>Project ▾</strong> at the top.</p>
         <div class="table-wrap">
           <table class="sessions">
             <thead><tr><th>Session</th><th>Model</th><th>Effort</th><th>Status</th><th>Cache hit</th><th>Cost</th><th>Last decision</th></tr></thead>

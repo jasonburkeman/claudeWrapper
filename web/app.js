@@ -411,7 +411,8 @@ function renderPolicy() {
 function renderSessions() {
   const p = S.state.projects.find((x) => x.id === S.projectId);
   $("sessions-title").textContent = p ? `Sessions · ${p.name}` : "Sessions";
-  $("new-session").disabled = !p;
+  $("no-project-hint").classList.toggle("hidden", Boolean(p));
+  renderFirstRun(p);
   const tb = $("session-rows");
   tb.replaceChildren();
   const rows = S.state.sessions.filter((s) => s.projectId === S.projectId);
@@ -739,7 +740,26 @@ function projectDialog() {
   });
 }
 
+const FR_KEY = "cw.firstRunHidden";
+function renderFirstRun(p) {
+  let hidden = false;
+  try { hidden = localStorage.getItem(FR_KEY) === "1"; } catch { /* ignore */ }
+  const hasSessions = S.state.sessions.some((s) => s.projectId === S.projectId);
+  $("first-run").classList.toggle("hidden", hidden || hasSessions);
+  $("fr-1").classList.toggle("done", Boolean(p));
+}
+$("first-run-hide").onclick = () => { try { localStorage.setItem(FR_KEY, "1"); } catch { /* ignore */ } $("first-run").classList.add("hidden"); };
+
+$("top-new-session").onclick = () => $("new-session").click();
 $("new-session").onclick = () => guard(async () => {
+  if (!S.projectId) {
+    S.view = "sessions";
+    render();
+    toast("Choose a project first, then click + New session again");
+    setTimeout(openPicker, 0); // after this click finishes bubbling, or the outside-click handler closes it
+    return;
+  }
+  S.view = "sessions";
   const pin = $("new-session-pin").value;
   const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" ? null : Number(pin) });
   await refresh();
