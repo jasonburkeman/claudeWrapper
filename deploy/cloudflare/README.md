@@ -1,0 +1,108 @@
+# Hosted dashboard on Cloudflare
+
+This runs claudeWrapper in the cloud at **https://dash.claudecommandcenter.com**, so you can use it from anywhere with your PC off. Only your email can sign in.
+
+## How it works
+
+```
+Browser ─► Cloudflare Access (your email only)
+        ─► Worker (checks the Access login again)
+        ─► container running the app and Claude Code
+```
+
+- **Where Claude works.** Claude works on **copies of your GitHub repos**, cloned from the Connectors tab into the container. After every answer, its changes are committed and pushed to a **`cw/<session>` branch**. You review and merge them on GitHub.
+- **What's saved.** Projects, sessions, **chat history** and costs are saved in a **private R2 bucket** called `claudewrapper-state`.
+  - The bucket has no public access, Cloudflare encrypts it at rest, and only this Worker can read it.
+  - A rolling daily copy is kept under `backups/` in the same bucket.
+- **What's wiped.** The container's disk is wiped when it sleeps, which happens after 60 idle minutes. When you come back, it wakes in a few seconds. Repos are cloned again the next time you send a message, and Claude continues from your saved chat.
+- **Where the secrets live.** The container has **no secrets**. The Worker adds your Anthropic API key and GitHub token to the container's outgoing requests. The container can only reach Anthropic and GitHub.
+- **Spend cap.** Sends stop once this month's spend reaches **$50**. That is `CW_MONTHLY_BUDGET_USD` in `wrangler.jsonc`. Per-project budgets in the Policy box are enforced too.
+- **What's kept out of logs and commits.** Commit messages contain only the session id and turn number, never chat text. Logs contain no chat text or secrets.
+
+## Cost
+
+- Workers Paid plan: **$5/month**.
+- Container: roughly **$5/month** if it's awake about 4 hours a day.
+- R2: about $0 within the free allowance.
+- **Claude API usage** comes on top, billed by Anthropic per token. Your Claude subscription doesn't cover it.
+
+## One-time setup
+
+You need: a Cloudflare account with **claudecommandcenter.com** on Cloudflare DNS, **Docker Desktop** (installed and running), **Node.js 22+**, and this repo on your PC.
+
+### A. In your browser
+
+1. **Workers Paid plan.**
+   - Cloudflare dashboard → *Workers & Pages* → *Plans* → choose **Workers Paid**.
+2. **Remove the old public prompt page.**
+   - *Workers & Pages* → **claudewrapper-rebuild** → *Settings* → *Delete*.
+3. **Anthropic API key.**
+   - console.anthropic.com → *API keys* → *Create key*. Copy it.
+   - Then *Billing* → *Limits* → set a monthly spend limit.
+4. **GitHub token** (fine-grained).
+   - github.com → *Settings* → *Developer settings* → *Fine-grained tokens* → *Generate new token*.
+   - *Repository access*: **Only select repositories**. Pick the repos you want on the dashboard.
+   - *Permissions*: **Contents: Read and write**, **Metadata: Read-only**. Copy the token.
+5. **Cloudflare Access.** Do this **before** deploying, so the address is never open.
+   - Cloudflare dashboard → *Zero Trust*. The Free plan is fine.
+   - *Settings* → note your **team domain**, for example `yourteam.cloudflareaccess.com`.
+   - *Access* → *Applications* → *Add an application* → **Self-hosted**.
+     - Domain: `dash.claudecommandcenter.com`
+     - Session duration: **8 hours**
+   - Add a policy: Action **Allow**, Include **Emails** = your email address.
+   - Optional, recommended: sign in with Google or GitHub (with 2-step verification on) instead of email codes. Then add a **Require** rule for multi-factor authentication.
+   - Save. Open the application and copy its **Application Audience (AUD) Tag**.
+
+### B. In PowerShell
+
+Run these in your claudeWrapper folder. `wrangler secret put` asks for each value; paste it and press Enter.
+
+```powershell
+cd <your claudeWrapper folder>
+git pull
+npm install
+npx wrangler login
+npx wrangler r2 bucket create claudewrapper-state
+npx wrangler deploy
+npx wrangler secret put ANTHROPIC_API_KEY
+npx wrangler secret put GITHUB_TOKEN
+npx wrangler secret put ACCESS_TEAM_DOMAIN
+npx wrangler secret put ACCESS_AUD
+npx wrangler secret put ALLOWED_EMAIL
+```
+
+- `npx wrangler login` opens your browser once to sign in to Cloudflare.
+- `npx wrangler deploy` builds the container with Docker. The first build takes several minutes.
+- For `ACCESS_TEAM_DOMAIN`, paste only the domain, for example `yourteam.cloudflareaccess.com`.
+- For `ALLOWED_EMAIL`, use the same email as in the Access policy.
+
+Until all five secrets are set, the dashboard refuses every request, so it is never open in the meantime.
+
+### C. Check it
+
+1. Open **https://dash.claudecommandcenter.com**. You should see the Cloudflare Access sign-in. Sign in.
+2. The dashboard opens with a blue note: "Hosted dashboard: …".
+3. Click **Test connection**. Every line should show ✓.
+4. Go to **Connectors**, pick a repo, then **Clone & add**. Click **+ New session** and send a small task.
+5. After Claude answers, the chat says "Changes pushed to the cw/… branch". Check that branch on GitHub.
+6. Lockdown check: open the address in a private window. You must get the Access sign-in, never the dashboard.
+
+## Everyday use
+
+| Task | Command (PowerShell, in the claudeWrapper folder) |
+|---|---|
+| Update after a `git pull` | `npx wrangler deploy` |
+| Watch live logs | `npx wrangler tail` |
+| Change the monthly cap or sleep time | Edit `vars` in `wrangler.jsonc`, then `npx wrangler deploy` |
+| Replace a key or token | `npx wrangler secret put ANTHROPIC_API_KEY` (or `GITHUB_TOKEN`) |
+| Go back to the previous version | `npx wrangler rollback` |
+| Take it all down | `npx wrangler delete`. Then, if you want, delete the R2 bucket in the dashboard. |
+
+## If something goes wrong
+
+- **"Access denied: the dashboard isn't configured yet"**: a secret is missing. Run the `secret put` lines again.
+- **"Access denied: this account isn't allowed"**: `ALLOWED_EMAIL` doesn't match the email you signed in with.
+- **"The dashboard is starting…"**: the container is waking up. Reload after a few seconds.
+- **Chat shows TLS or certificate errors calling Anthropic or GitHub**: the container didn't trust Cloudflare's network certificate. Run `npx wrangler tail` and look for `cloudflare-containers-ca.crt not found`, then tell Claude in the project thread.
+- **"blocked by the dashboard's network policy"**: Claude tried to reach a site other than Anthropic or GitHub. That is blocked on purpose.
+- **Spend cap reached**: raise `CW_MONTHLY_BUDGET_USD` in `wrangler.jsonc` and run `npx wrangler deploy`.

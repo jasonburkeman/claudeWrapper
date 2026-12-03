@@ -29,6 +29,10 @@ Then in the browser:
 
 Projects, sessions and costs are saved in `%USERPROFILE%\.claudewrapper\state.json` and come back after a restart, including each session's conversation with Claude. Live mode uses your API key and costs real money; the Costs tab shows what you've spent.
 
+## Hosted dashboard (Cloudflare)
+
+To use the dashboard from anywhere with your PC off, deploy it to Cloudflare behind Cloudflare Access. In that version, Claude works on cloned GitHub repos and pushes its changes to `cw/` branches. Steps: [deploy/cloudflare/README.md](deploy/cloudflare/README.md).
+
 ## Command center (web UI)
 
 One command starts it and opens your browser. Without an API key it runs in **demo mode**: simulated Claude, sample projects and sessions, no API calls, no cost.

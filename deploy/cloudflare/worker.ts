@@ -1,0 +1,173 @@
+// claudeWrapper hosted dashboard: Cloudflare Worker + one container.
+//
+//   Browser ── Cloudflare Access (your email only) ── this Worker ── Dashboard Durable Object ── container
+//
+// 1. fetch(): only the dashboard hostname, only with a valid Access login for ALLOWED_EMAIL (checked
+//    here as well as by Access). Everything else gets 403/404.
+// 2. Dashboard: starts the container on demand, lets it sleep after SLEEP_AFTER_MINUTES idle, and forwards
+//    requests to it with a per-container secret the app requires.
+// 3. Egress: the container has no internet of its own. Its outbound requests come here:
+//    - api.anthropic.com gets the real ANTHROPIC_API_KEY added;
+//    - github.com and api.github.com get GITHUB_TOKEN added;
+//    - state.cw.internal reads and writes the saved state in the private R2 bucket;
+//    - everything else is refused.
+//    So no secret ever exists inside the container where Claude's commands could read it.
+//
+// Logs never include request bodies, chat text or secrets.
+
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { AccessError, verifyAccessJwt } from "./access";
+
+export interface Env {
+  DASH: DurableObjectNamespace<Dashboard>;
+  STATE: R2Bucket;
+  // Secrets (npx wrangler secret put NAME)
+  ANTHROPIC_API_KEY: string;
+  GITHUB_TOKEN: string;
+  ACCESS_TEAM_DOMAIN: string;
+  ACCESS_AUD: string;
+  ALLOWED_EMAIL: string;
+  // Plain settings (wrangler.jsonc "vars")
+  DASH_HOSTNAME: string;
+  CW_MONTHLY_BUDGET_USD: string;
+  SLEEP_AFTER_MINUTES: string;
+}
+
+const PORT = 8080;
+const STATE_HOST = "state.cw.internal";
+const STATE_KEY = "state.json";
+const MAX_STATE_BYTES = 50 * 1024 * 1024;
+/** Hosts the container may reach over HTTPS. */
+const ALLOWED_HTTPS = ["api.anthropic.com", "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"];
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.hostname !== env.DASH_HOSTNAME) return new Response("Not found", { status: 404 });
+    const jwt = request.headers.get("cf-access-jwt-assertion");
+    if (!jwt) return deny("Sign in through Cloudflare Access to use the dashboard.");
+    try {
+      await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL });
+    } catch (e) {
+      return deny(e instanceof AccessError ? e.message : "login check failed");
+    }
+    return env.DASH.getByName("main").fetch(request);
+  },
+} satisfies ExportedHandler<Env>;
+
+function deny(why: string): Response {
+  return new Response(`Access denied: ${why}\n`, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+}
+
+export class Dashboard extends DurableObject<Env> {
+  private booting: Promise<void> | null = null;
+
+  async fetch(request: Request): Promise<Response> {
+    const secret = await this.secret();
+    const container = this.ctx.container;
+    if (!container) return new Response("Container not configured", { status: 500 });
+    if (!container.running) {
+      this.booting ??= this.boot(container, secret).finally(() => { this.booting = null; });
+      try {
+        await this.booting;
+      } catch (e) {
+        console.error(`[dashboard] container failed to start: ${e instanceof Error ? e.message : String(e)}`);
+        return new Response("The dashboard is starting but didn't come up in time. Reload in a few seconds.", { status: 503, headers: { "retry-after": "5" } });
+      }
+    }
+    const headers = new Headers(request.headers);
+    headers.set("x-cw-upstream", secret);
+    headers.delete("cf-access-jwt-assertion"); // the app doesn't need the login token
+    const forwarded = new Request(request.url, { method: request.method, headers, body: request.body, redirect: "manual" });
+    return container.getTcpPort(PORT).fetch(forwarded);
+  }
+
+  /** Random secret shared with the container, kept across Durable Object restarts. */
+  private async secret(): Promise<string> {
+    let s = await this.ctx.storage.get<string>("upstreamSecret");
+    if (!s) {
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      s = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      await this.ctx.storage.put("upstreamSecret", s);
+    }
+    return s;
+  }
+
+  private async boot(container: Container, secret: string): Promise<void> {
+    const egress = (this.ctx.exports as unknown as { Egress: Fetcher }).Egress;
+    await container.interceptOutboundHttp(STATE_HOST, egress);
+    for (const host of ALLOWED_HTTPS) await container.interceptOutboundHttps(host, egress);
+    container.start({
+      image: container.images.base!,
+      // 1/2 vCPU, 4 GiB memory, 8 GB disk. Billed only while awake.
+      instance: "standard-1",
+      enableInternet: false,
+      env: {
+        CW_UPSTREAM_SECRET: secret,
+        CW_STATE_URL: `http://${STATE_HOST}/state`,
+        CW_MONTHLY_BUDGET_USD: this.env.CW_MONTHLY_BUDGET_USD || "50",
+        CW_WORKSPACE: "/workspace",
+        // A placeholder: Egress swaps in the real key on the way out.
+        ANTHROPIC_API_KEY: "sk-ant-placeholder-added-by-worker",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_AUTOUPDATER: "1",
+      },
+    });
+    const minutes = Number(this.env.SLEEP_AFTER_MINUTES || 60);
+    await container.setInactivityTimeout(Math.min(Math.max(minutes, 5), 360) * 60_000);
+    // Wait until the app answers (cold start plus Node start-up).
+    for (let i = 0; i < 120; i++) {
+      try {
+        const r = await container.getTcpPort(PORT).fetch("http://container/healthz");
+        if (r.ok) return;
+      } catch {
+        // not listening yet
+      }
+      await new Promise((done) => setTimeout(done, 500));
+    }
+    throw new Error("the app didn't answer within 60 seconds");
+  }
+}
+
+/** Every outbound request from the container comes through here. */
+export class Egress extends WorkerEntrypoint<Env> {
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.hostname === STATE_HOST) return this.state(request, url);
+    if (url.protocol !== "https:" || !ALLOWED_HTTPS.includes(url.hostname)) {
+      console.warn(`[egress] blocked ${request.method} ${url.protocol}//${url.hostname}`);
+      return new Response("blocked by the dashboard's network policy", { status: 403 });
+    }
+    const headers = new Headers(request.headers);
+    if (url.hostname === "api.anthropic.com") {
+      headers.delete("authorization");
+      headers.set("x-api-key", this.env.ANTHROPIC_API_KEY);
+    } else if (url.hostname === "github.com" && this.env.GITHUB_TOKEN) {
+      headers.set("authorization", `Basic ${btoa(`x-access-token:${this.env.GITHUB_TOKEN}`)}`);
+    } else if (url.hostname === "api.github.com" && this.env.GITHUB_TOKEN) {
+      headers.set("authorization", `Bearer ${this.env.GITHUB_TOKEN}`);
+    } else {
+      headers.delete("authorization");
+    }
+    return fetch(new Request(url.toString(), { method: request.method, headers, body: request.body, redirect: "manual" }));
+  }
+
+  /** GET/PUT /state: the app's saved projects, sessions, chats and costs, in the private R2 bucket. */
+  private async state(request: Request, url: URL): Promise<Response> {
+    if (url.pathname !== "/state") return new Response("not found", { status: 404 });
+    if (request.method === "GET") {
+      const obj = await this.env.STATE.get(STATE_KEY);
+      return obj ? new Response(obj.body, { headers: { "content-type": "application/json" } }) : new Response("no saved state", { status: 404 });
+    }
+    if (request.method === "PUT") {
+      const text = await request.text();
+      if (text.length > MAX_STATE_BYTES) return new Response("state too large", { status: 413 });
+      try { JSON.parse(text); } catch { return new Response("not JSON", { status: 400 }); }
+      await this.env.STATE.put(STATE_KEY, text, { httpMetadata: { contentType: "application/json" } });
+      // One rolling copy per day, so a bad save can be undone from the R2 dashboard.
+      await this.env.STATE.put(`backups/state-${new Date().toISOString().slice(0, 10)}.json`, text, { httpMetadata: { contentType: "application/json" } });
+      return new Response(null, { status: 204 });
+    }
+    return new Response("method not allowed", { status: 405 });
+  }
+}

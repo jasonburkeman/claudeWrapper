@@ -1,0 +1,33 @@
+// Cloudflare config for the hosted dashboard (deploy/cloudflare/README.md has the steps).
+// Secrets are NOT in this file. Set them with: npx wrangler secret put <NAME>
+//   ANTHROPIC_API_KEY, GITHUB_TOKEN, ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAIL
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "claudewrapper-dash",
+  "main": "deploy/cloudflare/worker.ts",
+  "compatibility_date": "2026-11-01",
+  // Only reachable at the custom domain below, which Cloudflare Access protects.
+  // No *.workers.dev or preview URLs, because those would skip Access.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "dash.claudecommandcenter.com", "custom_domain": true }],
+  "containers": [
+    {
+      "class_name": "Dashboard",
+      "scheduling_policy": "durable_object",
+      "images": { "base": { "dockerfile": "./Dockerfile" } }
+    }
+  ],
+  "durable_objects": { "bindings": [{ "name": "DASH", "class_name": "Dashboard" }] },
+  "exports": { "Dashboard": { "type": "durable-object", "storage": "sqlite" } },
+  // Private bucket: no public access is turned on, and Cloudflare encrypts R2 data at rest.
+  "r2_buckets": [{ "binding": "STATE", "bucket_name": "claudewrapper-state" }],
+  "vars": {
+    "DASH_HOSTNAME": "dash.claudecommandcenter.com",
+    // Sends are refused once this month's spend reaches this many US dollars.
+    "CW_MONTHLY_BUDGET_USD": "50",
+    // The container sleeps after this many idle minutes (5 to 360) and wakes on the next visit.
+    "SLEEP_AFTER_MINUTES": "60"
+  },
+  "observability": { "enabled": true }
+}

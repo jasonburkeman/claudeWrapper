@@ -243,3 +243,5 @@ th[title] { cursor: help; text-decoration: underline dotted; text-underline-offs
 .spinner { width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: cw-spin .8s linear infinite; }
 @keyframes cw-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+.hosted-note { margin: 8px 16px 0; padding: 8px 12px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; font-size: 13px; color: var(--muted); }

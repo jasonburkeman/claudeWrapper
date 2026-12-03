@@ -15,6 +15,7 @@ import { route, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession } from "./session.js";
 import { spawn } from "node:child_process";
 import { defaultStorePath, startServer } from "./server.js";
+import { hostedConfigFromEnv, pullState, stateUploader } from "./hosted.js";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -149,6 +150,7 @@ async function cmdLogin(): Promise<void> {
 }
 
 async function cmdServe(args: string[]): Promise<void> {
+  if (args.includes("--hosted")) return cmdServeHosted(args);
   const hasKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN);
   // Live sessions run Claude Code, so a normal Claude sign-in is enough; an API key isn't required.
   const auth = args.includes("--demo") ? null : await authStatus().catch(() => null);
@@ -161,6 +163,27 @@ async function cmdServe(args: string[]): Promise<void> {
   stdout.write(`Open ${srv.url}  (Ctrl+C to stop)\n`);
   if (!args.includes("--no-open")) openBrowser(srv.url);
   const shutdown = () => { void srv.close().then(() => exit(0)); };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+/**
+ * Hosted mode, inside the Cloudflare container (deploy/cloudflare). Loads the saved state through the
+ * Worker, saves every change back, and never opens a browser. Credentials are not in this process:
+ * the Worker adds them to outbound requests.
+ */
+async function cmdServeHosted(args: string[]): Promise<void> {
+  const cfg = hostedConfigFromEnv();
+  // Claude Code runs as a child of this process; keep the Worker's secret out of its environment.
+  delete process.env.CW_UPSTREAM_SECRET;
+  const loaded = await pullState(cfg);
+  const uploader = stateUploader(cfg);
+  const port = Number(flag(args, "--port") ?? process.env.CW_PORT ?? 8080);
+  const srv = await startServer({ port, demo: false, storePath: cfg.localStatePath, hosted: { ...cfg, onFlush: () => uploader.push() } });
+  stdout.write(`claudeWrapper hosted dashboard on port ${port} (state ${loaded}, workspace ${cfg.workspace}, monthly cap $${cfg.monthlyBudgetUSD})\n`);
+  const shutdown = () => {
+    void srv.close().then(() => uploader.drain()).then(() => exit(0));
+  };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
@@ -180,7 +203,7 @@ async function main(): Promise<void> {
   if (cmd === "chat") return cmdChat(rest);
   if (cmd === "serve") return cmdServe(rest);
   if (cmd === "login") return cmdLogin();
-  stdout.write('usage:\n  cw serve [--demo | --live] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n');
+  stdout.write('usage:\n  cw serve [--demo | --live | --hosted] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n');
   exit(cmd ? 1 : 0);
 }
 
