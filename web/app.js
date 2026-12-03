@@ -4,6 +4,9 @@
 const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
 const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null, cc: {}, found: null, pickerFocus: 0 };
 const LAST_KEY = "cw.lastProjectId";
+// Always open at the top of the page; the browser would otherwise restore the old scroll position on reload.
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+window.scrollTo(0, 0);
 function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
 const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
@@ -457,7 +460,7 @@ function renderClaudeCode(p) {
           x.continued = true;
           await refresh();
           await openSession(s.id);
-          $("msg").focus();
+          $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
         }) }, "Continue with routing")),
   )));
   if (entry.error) tb.append(h("tr", {}, h("td", { colspan: 4, class: "muted" }, `Couldn't read Claude Code sessions: ${entry.error}`)));
@@ -786,7 +789,7 @@ $("new-session").onclick = () => guard(async () => {
   $("new-session-pin").value = ""; // back to Auto for the next one
   await refresh();
   await openSession(s.id);
-  $("msg").focus();
+  $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
 });
 
 $("composer").onsubmit = (e) => {
