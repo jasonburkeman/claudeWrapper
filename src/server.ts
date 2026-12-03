@@ -75,7 +75,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       res.end(html);
       return;
     }
-    if (req.method === "GET" && (path === "/app.js" || path === "/style.css")) {
+    if (req.method === "GET" && (path === "/app.js" || path === "/help.js" || path === "/style.css")) {
       res.writeHead(200, { "content-type": path.endsWith(".js") ? "text/javascript" : "text/css", "cache-control": "no-store" });
       res.end(readFileSync(join(WEB, path.slice(1))));
       return;

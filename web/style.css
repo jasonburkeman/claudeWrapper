@@ -200,3 +200,19 @@ a { color: var(--accent); }
 .no-project { padding: 10px 12px; border: 1px dashed var(--accent); border-radius: 8px; color: var(--text); background: var(--chip); }
 .pin-label { align-self: center; }
 .row-actions { align-items: center; }
+
+#help-btn { white-space: nowrap; }
+.explain { margin-top: 12px; font-size: 13px; }
+.explain summary { cursor: pointer; font-weight: 600; }
+.explain ul { padding-left: 18px; margin: 6px 0; }
+.explain li { margin: 3px 0; }
+th[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
+.glossary dt { font-weight: 600; margin-top: 8px; }
+.glossary dd { margin: 2px 0 0; color: var(--muted); }
+.tour { position: fixed; inset: 0; z-index: 100; }
+.tour-spot { position: fixed; border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0,0,0,.55); outline: 2px solid var(--accent); pointer-events: none; transition: all .15s; }
+.tour-spot.none { inset: 0; width: 0; height: 0; box-shadow: 0 0 0 9999px rgba(0,0,0,.55); outline: none; }
+.tour-card { position: fixed; z-index: 101; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+.tour-card h3 { margin: 4px 0 6px; }
+.tour-card p { margin: 0 0 10px; }
+.tour-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

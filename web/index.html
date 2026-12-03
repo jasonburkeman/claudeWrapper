@@ -37,6 +37,7 @@
       <button data-view="connectors" class="tab">Connectors</button>
     </nav>
     <div id="total-spend" class="muted"></div>
+    <button id="help-btn" class="btn" title="Tour and what each word means">? Help</button>
   </header>
 
   <div class="layout">
@@ -79,10 +80,24 @@
         <p id="no-project-hint" class="no-project hidden">Choose a project to start a session: click <strong>Project ▾</strong> at the top.</p>
         <div class="table-wrap">
           <table class="sessions">
-            <thead><tr><th>Session</th><th>Model</th><th>Effort</th><th>Status</th><th>Cache hit</th><th>Cost</th><th>Last decision</th></tr></thead>
+            <thead><tr><th title="One conversation about one task">Session</th><th title="Which Claude answered last: Haiku (cheapest), Sonnet, Opus, Fable (most capable)">Model</th><th title="How hard the model thinks: low, medium, high, xhigh. Higher costs more">Effort</th><th title="idle: waiting for you · running: Claude is working">Status</th><th title="How much Claude reused instead of re-reading. Higher is cheaper">Cache hit</th><th title="Spent so far, in US dollars">Cost</th><th title="Why the app picked this model for the last message">Why this model</th></tr></thead>
             <tbody id="session-rows"></tbody>
           </table>
         </div>
+
+        <details class="explain card">
+          <summary>What do these columns mean? How does Auto work?</summary>
+          <p><strong>Auto</strong> picks a Claude model for each message: Haiku for simple asks (cheapest), Sonnet for normal work, Opus or Fable for hard problems. Security and database work always gets Opus or better. It only changes model between messages, and only when that saves money.</p>
+          <ul>
+            <li><strong>Model</strong>: which Claude answered last.</li>
+            <li><strong>Effort</strong>: how hard it thought (low → xhigh). Higher costs more.</li>
+            <li><strong>Status</strong>: idle means it's waiting for you; running means Claude is working.</li>
+            <li><strong>Cache hit</strong>: how much of the conversation Claude reused instead of re-reading. Higher is cheaper; it dips right after a model change.</li>
+            <li><strong>Cost</strong>: dollars spent in this session so far.</li>
+            <li><strong>Why this model</strong>: the app's one-line reason for its last choice.</li>
+          </ul>
+          <p class="muted small-text">Click <strong>? Help</strong> at the top right for the tour.</p>
+        </details>
 
         <details id="cc-sessions" class="card cc hidden" open>
           <summary>Claude Code sessions in this folder <span id="cc-count" class="muted"></span></summary>
@@ -118,15 +133,15 @@
             <div class="chat-col">
               <div id="chat" class="chat" aria-live="polite"></div>
               <form id="composer" class="composer">
-                <textarea id="msg" rows="2" placeholder="Message. The router picks the model and effort for each turn."></textarea>
+                <textarea id="msg" rows="2" placeholder="Tell Claude what to do in this project, e.g. &quot;fix the failing login test&quot;. Press Send (or Ctrl+Enter)."></textarea>
                 <button class="btn primary" type="submit">Send</button>
               </form>
             </div>
             <div class="timeline-col">
-              <h4>Turns</h4>
+              <h4 title="One row per message you sent">Each message: model and cost</h4>
               <div class="table-wrap">
                 <table class="turns">
-                  <thead><tr><th>#</th><th>Model</th><th>Effort</th><th>Tokens in</th><th>Cache</th><th>Out</th><th>$</th></tr></thead>
+                  <thead><tr><th title="Message number">#</th><th title="Which Claude answered this message">Model</th><th title="How hard it thought">Effort</th><th title="Text Claude read (your message plus the conversation so far)">Read</th><th title="How much of that was reused cheaply">Reused</th><th title="Text Claude wrote">Wrote</th><th title="Cost of this message in US dollars">Cost</th></tr></thead>
                   <tbody id="turn-rows"></tbody>
                 </table>
               </div>
@@ -160,5 +175,6 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
+  <script src="/help.js"></script>
 </body>
 </html>

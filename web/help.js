@@ -1,0 +1,123 @@
+// Help: a step-by-step walkthrough (spotlight + card) and a plain-language glossary.
+// Uses only textContent; no HTML strings from data.
+(function () {
+  const TOUR_KEY = "cw.tourDone";
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (k === "class") n.className = v;
+      else n.setAttribute(k, v);
+    }
+    for (const k of kids.flat()) if (k !== null && k !== undefined && k !== "") n.append(k instanceof Node ? k : String(k));
+    return n;
+  };
+  const visible = (sel) => {
+    const n = document.querySelector(sel);
+    if (!n) return null;
+    const r = n.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? n : null;
+  };
+
+  // Each step points at the first selector that is on screen; if none is, the card is centred.
+  const STEPS = [
+    { at: [".brand"], title: "What this app does",
+      text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
+    { at: ["#picker-btn"], title: "1. Pick a project",
+      text: "Click Project ▾ and choose the folder you want to work on. Folders you've used with Claude Code are listed. You can also add any folder, or a GitHub repo from the Connectors tab." },
+    { at: ["#top-new-session", "#new-session"], title: "2. Start a session",
+      text: "Click + New session. Leave the model on Auto and the app chooses for you. A session is one conversation; start a new one for each separate task." },
+    { at: ["#msg", "#session-rows"], title: "3. Say what you want",
+      text: "Type the task in plain words, for example \"fix the failing login test\" or \"explain what this folder does\", then press Send. Claude works in the project folder and replies in the chat." },
+    { at: ["#sv-badges", "table.sessions thead"], title: "4. See who answered and what it cost",
+      text: "Each session shows the model that answered (Haiku, Sonnet, Opus or Fable), how hard it thought (effort), and the cost so far. \"Why this model\" says in one line why the app chose it." },
+    { at: ["#turn-rows", ".tab[data-view=costs]"], title: "5. Keep an eye on spend",
+      text: "The Turns table lists every message with its model and cost. The Costs tab adds it up per project. You can set a budget per project on the left." },
+    { at: ["#help-btn"], title: "Help is always here",
+      text: "Click Help at any time for this tour again and for what each word on screen means." },
+  ];
+
+  let i = 0;
+  let layer = null;
+  function stop(done) {
+    if (layer) { layer.remove(); layer = null; }
+    window.removeEventListener("resize", draw);
+    if (done) try { localStorage.setItem(TOUR_KEY, "1"); } catch { /* private window */ }
+  }
+  function draw() {
+    if (!layer) return;
+    const step = STEPS[i];
+    const target = step.at.map(visible).find(Boolean);
+    layer.replaceChildren();
+    const spot = el("div", { class: "tour-spot" });
+    const card = el("div", { class: "tour-card card", role: "dialog", "aria-label": step.title },
+      el("div", { class: "muted small-text" }, `Step ${i + 1} of ${STEPS.length}`),
+      el("h3", {}, step.title),
+      el("p", {}, step.text),
+      el("div", { class: "tour-actions" },
+        el("button", { class: "btn small", type: "button", onclick: () => stop(true) }, "Skip tour"),
+        el("span", { class: "row-actions" },
+          i > 0 ? el("button", { class: "btn", type: "button", onclick: () => { i--; draw(); } }, "Back") : "",
+          el("button", { class: "btn primary", type: "button", onclick: () => { if (i < STEPS.length - 1) { i++; draw(); } else stop(true); } }, i < STEPS.length - 1 ? "Next" : "Done"))));
+    layer.append(spot, card);
+    if (target) {
+      target.scrollIntoView({ block: "nearest" });
+      const r = target.getBoundingClientRect();
+      const pad = 6;
+      Object.assign(spot.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
+      const cw = Math.min(380, window.innerWidth - 32);
+      const below = r.bottom + 12 + 220 < window.innerHeight;
+      const top = below ? r.bottom + 12 : Math.max(16, r.top - 12 - card.offsetHeight - 200);
+      Object.assign(card.style, { width: `${cw}px`, left: `${Math.max(16, Math.min(r.left, window.innerWidth - cw - 16))}px`, top: `${Math.max(16, top)}px` });
+      if (!below) requestAnimationFrame(() => { card.style.top = `${Math.max(16, r.top - 12 - card.offsetHeight)}px`; });
+    } else {
+      spot.classList.add("none");
+      Object.assign(card.style, { width: `${Math.min(420, window.innerWidth - 32)}px`, left: "50%", top: "30%", transform: "translateX(-50%)" });
+    }
+    card.querySelector(".btn.primary").focus();
+  }
+  function startTour() {
+    stop(false);
+    i = 0;
+    layer = el("div", { class: "tour", onkeydown: (e) => { if (e.key === "Escape") stop(true); } });
+    document.body.append(layer);
+    window.addEventListener("resize", draw);
+    draw();
+  }
+
+  // Plain-language glossary, shown in the Help dialog.
+  const GLOSSARY = [
+    ["Auto (router decides)", "For each message the app picks the model and effort. Simple asks go to Haiku (cheapest), normal work to Sonnet, hard problems to Opus or Fable. It only switches between messages, never in the middle of one."],
+    ["Security and database work", "Anything that looks like security or database schema changes always gets Opus or better for the rest of that session. You can lift this per session, and that is logged."],
+    ["Model", "Which Claude answered: Haiku, Sonnet, Opus or Fable, from cheapest to most capable."],
+    ["Effort", "How hard the model thinks before answering: low, medium, high or xhigh. Higher is slower and costs more."],
+    ["Cache hit", "How much of the conversation Claude could reuse from its memory instead of reading it again. Higher is cheaper. It drops after the model changes."],
+    ["Cost", "What the session has cost so far in US dollars, from Anthropic's prices."],
+    ["Why this model", "One line on why the app picked this model for the last message, or why it didn't switch."],
+    ["Pin", "Force a session to one model. The app stops choosing until you set it back to Auto."],
+    ["Force stop", "Stops Claude in the middle of an answer."],
+    ["Switch…", "Move the session to another model now. It shows what that would cost before you confirm."],
+    ["Sub-session…", "Hand one side task to a separate session, for example to Haiku for a quick lookup, without disturbing this one."],
+    ["Project", "A folder on your computer. Sessions run inside it, so Claude can read and edit the files there."],
+  ];
+  function openHelp() {
+    const d = document.getElementById("dlg");
+    document.getElementById("dlg-title").textContent = "Help";
+    document.getElementById("dlg-ok").classList.add("hidden");
+    d.onclose = () => document.getElementById("dlg-ok").classList.remove("hidden");
+    document.getElementById("dlg-body").replaceChildren(
+      el("p", {}, "Pick a project, click + New session, type what you want done, press Send. The app chooses the Claude model for each message and shows what it cost."),
+      el("p", {}, el("button", { class: "btn primary", type: "button", onclick: () => { d.close(); startTour(); } }, "Take the 1-minute tour")),
+      el("h4", {}, "What the words mean"),
+      el("dl", { class: "glossary" }, ...GLOSSARY.flatMap(([t, dsc]) => [el("dt", {}, t), el("dd", {}, dsc)])),
+    );
+    d.showModal();
+  }
+
+  window.CWHelp = { startTour, openHelp, GLOSSARY };
+  document.getElementById("help-btn").addEventListener("click", openHelp);
+  // First visit: start the tour once the page has rendered.
+  let done = false;
+  try { done = localStorage.getItem(TOUR_KEY) === "1"; } catch { /* ignore */ }
+  if (!done) setTimeout(startTour, 900);
+})();

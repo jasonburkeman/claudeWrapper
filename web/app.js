@@ -428,7 +428,7 @@ function renderSessions() {
       h("td", { class: "reason" }, s.lastReason),
     ));
   }
-  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? "No sessions yet. Start one with + New session, or continue a Claude Code session below." : "Add a project first: Import or + New on the left.")));
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? `No sessions in ${p.name} yet. Click the blue + New session to start one.` : "No project chosen yet. Click Project ▾ at the top to pick one.")));
   renderClaudeCode(p);
 }
 
@@ -837,3 +837,4 @@ function connect() {
 }
 
 refresh().then(connect).catch((e) => toast(e.message));
+$("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("composer").requestSubmit(); } });
