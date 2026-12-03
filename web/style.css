@@ -181,3 +181,13 @@ table.scan { margin-bottom: 12px; }
 .fb-list li.muted { cursor: default; }
 .picker-list .group-row { display: flex; justify-content: space-between; align-items: center; }
 .picker-foot { flex-wrap: wrap; }
+.conn { margin-top: 12px; max-width: 760px; }
+.conn h4 { margin-top: 14px; }
+.conn input[type=search], .conn .fb-row input { width: 100%; }
+.conn-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.steps { padding-left: 18px; margin: 8px 0; }
+.repo-list { list-style: none; padding: 0; margin: 8px 0 0; max-height: 50vh; overflow-y: auto; }
+.repo-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.repo-list .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+a { color: var(--accent); }
+.fb-row .btn { white-space: nowrap; }

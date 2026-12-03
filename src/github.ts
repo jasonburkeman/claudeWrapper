@@ -1,0 +1,255 @@
+// GitHub connector: read-only. Lists the user's repos with a personal access token and clones one
+// into a local folder. No push, PR or other write features.
+//
+// Token handling:
+//  - Stored only in a local secrets file (default %USERPROFILE%\.claudewrapper\secrets.json),
+//    separate from state.json, written with owner-only permissions (0600; on Windows the file
+//    inherits the user-profile ACL, which is already per-user).
+//  - Never returned to the page: the API only reports a masked hint (first 4 + last 4 characters).
+//  - Never written into a git remote URL or .git/config: clone passes it as a one-shot HTTP header
+//    through GIT_CONFIG_* environment variables (git 2.31+), so it isn't in the command line either.
+
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { execFile } from "node:child_process";
+import { HttpError } from "./manager.js";
+
+export interface GitHubRepo {
+  fullName: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  description: string | null;
+  defaultBranch: string;
+  updatedAt: string;
+  cloneUrl: string;
+}
+
+export interface ConnectorStatus {
+  id: "github";
+  connected: boolean;
+  login: string | null;
+  tokenHint: string | null;
+  savedAt: string | null;
+}
+
+interface Secrets {
+  github?: { token: string; login: string; savedAt: string };
+}
+
+export type FetchFn = (url: string, init?: { headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers: { get(name: string): string | null } }>;
+export type GitRunner = (args: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number; stderr: string }>;
+
+const API = "https://api.github.com";
+const AUTH_FAIL = /not found|could not read Username|Authentication failed|403|401/i;
+const spread = (c: { args: string[]; env: NodeJS.ProcessEnv }): [string[], NodeJS.ProcessEnv] => [c.args, c.env];
+const OWNER_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+
+export function defaultSecretsPath(): string {
+  return join(homedir(), ".claudewrapper", "secrets.json");
+}
+
+/** Where cloned repos go unless the user picks another folder. */
+export function defaultCloneDir(): string {
+  return process.platform === "win32" ? "C:\\dev" : join(homedir(), "dev");
+}
+
+export function maskToken(token: string): string {
+  return token.length <= 12 ? "••••" : `${token.slice(0, 4)}…${token.slice(-4)}`;
+}
+
+export class GitHubConnector {
+  constructor(
+    private readonly secretsPath: string | null,
+    private readonly fetchFn: FetchFn = fetch as unknown as FetchFn,
+    private readonly git: GitRunner = runGit,
+  ) {}
+
+  status(): ConnectorStatus {
+    const g = this.read().github;
+    return { id: "github", connected: Boolean(g), login: g?.login ?? null, tokenHint: g ? maskToken(g.token) : null, savedAt: g?.savedAt ?? null };
+  }
+
+  /** Check the token with GitHub, then save it. Returns the masked status, never the token. */
+  async connect(token: string): Promise<ConnectorStatus> {
+    const t = token.trim();
+    if (!/^[A-Za-z0-9_]{20,255}$/.test(t)) throw new HttpError(400, "that doesn't look like a GitHub token");
+    const res = await this.fetchFn(`${API}/user`, { headers: this.headers(t) });
+    if (res.status === 401) throw new HttpError(400, "GitHub rejected the token (expired or wrong)");
+    if (!res.ok) throw new HttpError(502, `GitHub answered ${res.status}`);
+    const user = (await res.json()) as { login?: string };
+    if (!user.login) throw new HttpError(502, "GitHub didn't return a user");
+    const s = this.read();
+    s.github = { token: t, login: user.login, savedAt: new Date().toISOString() };
+    this.write(s);
+    return this.status();
+  }
+
+  disconnect(): ConnectorStatus {
+    const s = this.read();
+    delete s.github;
+    this.write(s);
+    return this.status();
+  }
+
+  /** Repos the token can see, newest activity first (up to 1,000). */
+  async repos(): Promise<GitHubRepo[]> {
+    const token = this.token();
+    if (!token) throw new HttpError(400, "connect GitHub first");
+    const out: GitHubRepo[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const res = await this.fetchFn(`${API}/user/repos?per_page=100&page=${page}&sort=updated&affiliation=owner,collaborator,organization_member`, { headers: this.headers(token) });
+      if (res.status === 401) throw new HttpError(400, "GitHub rejected the saved token; remove it and connect again");
+      if (!res.ok) throw new HttpError(502, `GitHub answered ${res.status}`);
+      const batch = (await res.json()) as Array<Record<string, unknown>>;
+      for (const r of batch) {
+        const owner = (r.owner as { login?: string } | undefined)?.login ?? "";
+        out.push({
+          fullName: String(r.full_name), name: String(r.name), owner, private: Boolean(r.private),
+          description: (r.description as string | null) ?? null, defaultBranch: String(r.default_branch ?? "main"),
+          updatedAt: String(r.pushed_at ?? r.updated_at ?? ""), cloneUrl: `https://github.com/${String(r.full_name)}.git`,
+        });
+      }
+      if (batch.length < 100) break;
+    }
+    return out;
+  }
+
+  /**
+   * Clone into parentDir/folderName. Refuses to touch an existing folder. Private repos use the saved
+   * token as a one-shot header; public repos need no token.
+   */
+  async clone(repo: string, parentDir: string, folderName?: string): Promise<{ path: string; fullName: string }> {
+    const fullName = parseRepo(repo);
+    const target = clonePath(parentDir, folderName || fullName.split("/")[1]!);
+    if (!existsSync(resolve(parentDir))) throw new HttpError(400, `folder not found: ${parentDir}`);
+    if (existsSync(target)) throw new HttpError(409, `${target} already exists; pick another folder name`);
+    const token = this.token();
+    let r = await this.git(...spread(cloneCommand(fullName, target, token)));
+    // A saved token that is expired, or scoped to other repos, makes GitHub refuse even a public repo.
+    // Try once more without it; this succeeds only if the repo is public.
+    if (r.code !== 0 && token && AUTH_FAIL.test(r.stderr) && !existsSync(target)) {
+      const retry = await this.git(...spread(cloneCommand(fullName, target, null)));
+      if (retry.code === 0) r = retry;
+    }
+    if (r.code !== 0) {
+      const msg = redact(r.stderr, this.token()).trim().split("\n").filter(Boolean).pop() ?? "git clone failed";
+      throw new HttpError(AUTH_FAIL.test(r.stderr) ? 404 : 500,
+        `git clone failed: ${msg}${this.token() ? "" : " (private repos need GitHub connected)"}`);
+    }
+    return { path: target, fullName };
+  }
+
+  private token(): string | null {
+    return this.read().github?.token ?? null;
+  }
+
+  private headers(token: string): Record<string, string> {
+    return { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "claudewrapper" };
+  }
+
+  private memory: Secrets = {};
+  private read(): Secrets {
+    if (!this.secretsPath) return this.memory;
+    try { return JSON.parse(readFileSync(this.secretsPath, "utf8")) as Secrets; } catch { return {}; }
+  }
+  private write(s: Secrets): void {
+    if (!this.secretsPath) { this.memory = s; return; }
+    mkdirSync(dirname(this.secretsPath), { recursive: true, mode: 0o700 });
+    const tmp = `${this.secretsPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600 });
+    renameSync(tmp, this.secretsPath);
+    try { chmodSync(this.secretsPath, 0o600); } catch { /* Windows: per-user profile ACL applies */ }
+  }
+}
+
+/** Accept "owner/repo", "https://github.com/owner/repo(.git)" or "github.com/owner/repo". Nothing else. */
+export function parseRepo(input: string): string {
+  const s = input.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  const m = /^(?:https:\/\/)?(?:www\.)?github\.com\/([^/?#]+\/[^/?#]+)$/i.exec(s);
+  const fullName = m ? m[1]! : s;
+  if (!OWNER_REPO.test(fullName) || fullName.includes("..")) throw new HttpError(400, "use a GitHub repo like owner/name or https://github.com/owner/name");
+  return fullName;
+}
+
+/** parentDir + one plain folder name. No separators, no "..", no drive letters, no leading dash. */
+export function clonePath(parentDir: string, folderName: string): string {
+  const name = folderName.trim();
+  if (!parentDir.trim()) throw new HttpError(400, "choose a folder to clone into");
+  if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || name === "." || name === ".." || name.startsWith("-") || /[. ]$/.test(name)) {
+    throw new HttpError(400, "folder name can use letters, numbers, dot, dash and underscore only");
+  }
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name)) throw new HttpError(400, "that folder name is reserved on Windows");
+  const parent = resolve(parentDir.trim());
+  const target = resolve(parent, name);
+  if (dirname(target) !== parent || !target.startsWith(parent.endsWith(sep) ? parent : parent + sep)) throw new HttpError(400, "folder must be directly inside the chosen folder");
+  return target;
+}
+
+/** git clone arguments and environment. The token, if any, goes only into the environment. */
+export function cloneCommand(fullName: string, target: string, token: string | null): { args: string[]; env: NodeJS.ProcessEnv } {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  for (const k of Object.keys(env)) if (k.startsWith("GIT_CONFIG_KEY_") || k.startsWith("GIT_CONFIG_VALUE_")) delete env[k];
+  if (token) {
+    const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+    env.GIT_CONFIG_COUNT = "2";
+    // Header only for github.com, only for this process; never saved to .git/config.
+    env.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
+    // Don't let a stored credential helper add or save a different login for this clone.
+    env.GIT_CONFIG_KEY_1 = "credential.helper";
+    env.GIT_CONFIG_VALUE_1 = "";
+  } else {
+    env.GIT_CONFIG_COUNT = "0";
+  }
+  return { args: ["clone", "--", `https://github.com/${fullName}.git`, target], env };
+}
+
+function redact(text: string, token: string | null): string {
+  let t = text;
+  if (token) {
+    t = t.split(token).join("***");
+    t = t.split(Buffer.from(`x-access-token:${token}`).toString("base64")).join("***");
+  }
+  return t;
+}
+
+function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stderr: string }> {
+  return new Promise((done) => {
+    execFile("git", args, { env, windowsHide: true, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      if (err && (err as NodeJS.ErrnoException).code === "ENOENT") return done({ code: 127, stderr: "git is not installed or not on PATH (install Git for Windows)" });
+      done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stderr: String(stderr) });
+    });
+  });
+}
+
+/** Demo mode: sample repos and a pretend clone, no network. */
+export class DemoGitHub extends GitHubConnector {
+  constructor() {
+    super(null, async (url) => ({
+      ok: true, status: 200, headers: { get: () => null },
+      json: async () => (url.endsWith("/user") ? { login: "demo-user" } : []),
+    }), async () => ({ code: 0, stderr: "" }));
+  }
+  override async repos(): Promise<GitHubRepo[]> {
+    if (!this.status().connected) throw new HttpError(400, "connect GitHub first");
+    const now = Date.now();
+    return [
+      ["demo-user/payments-api", false, "Payments service"], ["demo-user/marketing-site", false, "Public site"],
+      ["demo-org/inventory-service", true, "Inventory and orders"], ["demo-user/dotfiles", false, null],
+    ].map(([fullName, priv, description], i) => ({
+      fullName: fullName as string, name: (fullName as string).split("/")[1]!, owner: (fullName as string).split("/")[0]!,
+      private: priv as boolean, description: description as string | null, defaultBranch: "main",
+      updatedAt: new Date(now - i * 86_400_000).toISOString(), cloneUrl: `https://github.com/${fullName}.git`,
+    }));
+  }
+  override async clone(repo: string, parentDir: string, folderName?: string): Promise<{ path: string; fullName: string }> {
+    const fullName = parseRepo(repo);
+    // Demo never touches the disk: build the path the same way, but don't require the parent to exist.
+    const name = folderName || fullName.split("/")[1]!;
+    clonePath(parentDir.replace(/^[A-Za-z]:\\/, "/demo/"), name); // same validation rules
+    const winSep = /^[A-Za-z]:\\/.test(parentDir) ? "\\" : "/";
+    return { path: `${parentDir.replace(/[\\/]+$/, "")}${winSep}${name}`, fullName };
+  }
+}

@@ -13,6 +13,7 @@ import { mockQuery } from "./mock.js";
 import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
+import { DemoGitHub, GitHubConnector, defaultCloneDir, defaultSecretsPath } from "./github.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,6 +25,8 @@ export interface ServerOptions {
   storePath: string | null;
   /** Override Claude Code discovery (tests). May return just the projects or a full scan result. */
   discover?: (dir?: string) => Promise<DiscoveredProject[] | ScanResult>;
+  /** GitHub connector (tests). Default: demo sample data in demo mode, else the local secrets file. */
+  github?: GitHubConnector;
 }
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
@@ -41,6 +44,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   };
   if (opts.demo && manager.listProjects().length === 0) await seedDemo(manager);
 
+  const github = opts.github ?? (opts.demo ? new DemoGitHub() : new GitHubConnector(opts.storePath ? defaultSecretsPath() : null));
   const token = randomBytes(24).toString("hex");
   const clients = new Set<ServerResponse>();
   const broadcast = (event: string, data: unknown) => {
@@ -91,6 +95,24 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
     const parts = path.split("/").filter(Boolean); // ["api", ...]
     const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : {};
+
+    // Connectors. The GitHub token goes in once and never comes back out: only a masked hint does.
+    if (req.method === "GET" && path === "/api/connectors") {
+      return send(res, 200, { github: github.status(), defaultCloneDir: defaultCloneDir() });
+    }
+    if (path === "/api/connectors/github") {
+      if (req.method === "POST") return send(res, 200, await github.connect(str(body.token)));
+      if (req.method === "DELETE") return send(res, 200, github.disconnect());
+    }
+    if (req.method === "GET" && path === "/api/connectors/github/repos") {
+      return send(res, 200, { repos: await github.repos() });
+    }
+    // POST /api/clone {repo, parentDir, folderName?, name?} : clone, then add as a project
+    if (req.method === "POST" && path === "/api/clone") {
+      const r = await github.clone(str(body.repo), str(body.parentDir), str(body.folderName) || undefined);
+      const imp = manager.importProject(r.path, str(body.name) || undefined);
+      return send(res, 201, { ...imp, clonedTo: r.path, fullName: r.fullName });
+    }
 
     // GET /api/state
     if (req.method === "GET" && path === "/api/state") {

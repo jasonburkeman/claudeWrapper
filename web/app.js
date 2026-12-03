@@ -78,9 +78,105 @@ function render() {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
   $("view-costs").classList.toggle("hidden", S.view !== "costs");
+  $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
   renderProjects();
   renderPolicy();
-  if (S.view === "sessions") { renderSessions(); renderSession(); } else renderCosts();
+  if (S.view === "sessions") { renderSessions(); renderSession(); }
+  else if (S.view === "costs") renderCosts();
+  else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
+}
+
+// ---------- connectors ----------
+// Built once per visit to the tab (not on every live update), so typing isn't interrupted.
+async function renderConnectors() {
+  const root = $("connectors");
+  root.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  let c;
+  try { c = await api("GET", "/api/connectors"); } catch (e) { root.replaceChildren(h("p", {}, e.message)); return; }
+  const gh = c.github;
+  const card = h("section", { class: "card conn" });
+  const head = h("div", { class: "row-head" },
+    h("div", {}, h("h3", {}, "GitHub"), h("div", { class: "muted small-text" }, "Read-only: lists your repos and clones one to this computer. No pushes, no pull requests.")),
+    h("span", { class: `pill ${gh.connected ? "live" : ""}` }, gh.connected ? `Connected as ${gh.login}` : "Not connected"));
+  card.append(head);
+
+  if (gh.connected) {
+    card.append(h("div", { class: "conn-row" },
+      h("span", { class: "muted small-text" }, "Token "), h("code", {}, gh.tokenHint), h("span", { class: "muted small-text" }, ` · saved ${ago(Date.parse(gh.savedAt))}`),
+      h("button", { class: "btn small danger", onclick: () => guard(async () => { await api("DELETE", "/api/connectors/github"); toast("GitHub token removed from this computer"); renderConnectors(); }) }, "Remove")));
+    const search = h("input", { type: "search", placeholder: "Search your repos" });
+    const list = h("ul", { class: "repo-list" }, h("li", { class: "muted" }, "Loading repos…"));
+    card.append(h("h4", {}, "Your repos"), search, list);
+    let repos = [];
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = repos.filter((r) => !q || r.fullName.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q));
+      list.replaceChildren(...shown.slice(0, 200).map((r) => h("li", {},
+        h("div", { class: "ip" },
+          h("div", {}, h("strong", {}, r.fullName), " ", r.private ? h("span", { class: "tag" }, "private") : ""),
+          r.description ? h("div", { class: "muted small-text" }, r.description) : "",
+          h("div", { class: "muted small-text" }, `${r.defaultBranch} · updated ${ago(Date.parse(r.updatedAt))}`)),
+        h("button", { class: "btn small primary", onclick: () => cloneDialog(r.fullName, c.defaultCloneDir) }, "Clone & add"))));
+      if (!shown.length) list.append(h("li", { class: "muted" }, repos.length ? "No match" : "No repos visible to this token"));
+    };
+    search.addEventListener("input", draw);
+    api("GET", "/api/connectors/github/repos").then((r) => { repos = r.repos; draw(); })
+      .catch((e) => list.replaceChildren(h("li", { class: "muted" }, e.message)));
+  } else {
+    const tokenInput = h("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: "github_pat_… or ghp_…" });
+    card.append(
+      h("ol", { class: "small-text steps" },
+        h("li", {}, "Open ", h("a", { href: "https://github.com/settings/personal-access-tokens/new", target: "_blank", rel: "noopener" }, "GitHub › New fine-grained token"), "."),
+        h("li", {}, "Repository access: All repositories (or pick some)."),
+        h("li", {}, "Permissions › Repository › Contents: Read-only. Metadata: Read-only is added for you."),
+        h("li", {}, "Generate, copy the token, and paste it here.")),
+      h("div", { class: "fb-row" }, tokenInput,
+        h("button", { class: "btn primary", onclick: () => guard(async () => {
+          const v = tokenInput.value;
+          tokenInput.value = "";
+          await api("POST", "/api/connectors/github", { token: v });
+          toast("GitHub connected");
+          renderConnectors();
+        }) }, "Connect")),
+      h("p", { class: "muted small-text" }, "The token is saved only on this computer (.claudewrapper\\secrets.json in your user folder), never shown again in full, and never written into a repo's settings."));
+  }
+
+  const urlInput = h("input", { type: "text", placeholder: "https://github.com/owner/repo or owner/repo" });
+  const pub = h("section", { class: "card conn" },
+    h("h3", {}, "Clone a public repo by URL"),
+    h("p", { class: "muted small-text" }, "No token needed for public repos."),
+    h("div", { class: "fb-row" }, urlInput, h("button", { class: "btn", onclick: () => { if (urlInput.value.trim()) cloneDialog(urlInput.value.trim(), c.defaultCloneDir); } }, "Clone & add")));
+  const more = h("p", { class: "muted small-text" }, "More connectors can be added here later.");
+  root.replaceChildren(card, pub, more);
+}
+
+function cloneDialog(repo, defaultDir) {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Clone and add as a project";
+  const repoName = repo.replace(/\.git$/, "").replace(/\/+$/, "").split("/").pop();
+  const parent = h("input", { type: "text", value: defaultDir });
+  const folder = h("input", { type: "text", value: repoName });
+  const { browser, browseBtn } = folderBrowser(() => parent.value.trim(), (p) => { parent.value = p; });
+  $("dlg-body").replaceChildren(
+    h("p", {}, h("strong", {}, repo)),
+    h("label", {}, "Clone into this folder", h("div", { class: "fb-row" }, parent, browseBtn)),
+    browser,
+    h("label", {}, "New folder name (must not exist yet)", folder),
+    h("p", { class: "muted small-text" }, "An existing folder is never overwritten."),
+  );
+  d.onclose = () => {
+    if (d.returnValue !== "ok") return;
+    guard(async () => {
+      toast("Cloning…");
+      const r = await api("POST", "/api/clone", { repo, parentDir: parent.value.trim(), folderName: folder.value.trim() });
+      await refresh();
+      chooseProject(r.project.id);
+      S.view = "sessions";
+      render();
+      toast(`Cloned to ${r.clonedTo} and added ${r.project.name}`);
+    });
+  };
+  d.showModal();
 }
 
 // ---------- project picker ----------
@@ -697,7 +793,7 @@ $("btn-handoff").onclick = () => guard(async () => {
   await refresh();
 });
 
-document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => { S.view = b.dataset.view; render(); }; });
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => { S.view = b.dataset.view; S.connShown = false; render(); }; });
 
 // ---------- live updates ----------
 let pending = false;
