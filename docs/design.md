@@ -84,10 +84,12 @@ A session has 100K tokens of history and is on Opus 5.5 with a warm cache.
 |---|---|
 | Opus 5.5, staying (cache read $0.20/M) | ≈ $0.02 |
 | Sonnet 5.5, full history (cold $2/M × ~1.25 write) | ≈ $0.25 |
-| Haiku 5.5, full history (cold $0.50/M above 100K) | ≈ $0.06 |
-| Haiku 5.5, **summary handoff** (~5K tokens + summary call) | ≈ $0.01 |
+| Haiku 5.5, full history (cold $0.10/M at ≤100K × ~1.25 write) | ≈ $0.0125 |
+| Haiku 5.5, full history at 150K (long-context rate $0.50/M) | ≈ $0.094 |
+| Haiku 5.5, **summary handoff** (Haiku reads history, writes ~5K summary, target loads it) | ≈ $0.013 at 100K, ≈ $0.088 at 150K |
+| Sonnet 5.5, **summary handoff** at 100K | ≈ $0.025 (vs $0.25 full) |
 
-Takeaways: going down to **Haiku is cheap even cold**, because Haiku is so inexpensive. Going down to **Sonnet from a warm Opus** rarely pays off on long sessions. Going **up** is driven by quality, not cost.
+Takeaways: going down to **Haiku is cheap even cold**, because Haiku is so inexpensive; up to 100K tokens the full history is as cheap as a summary, so the router only picks a summary for Haiku above that. A summary handoff saves the most when going down to **Sonnet**. Going down to **Sonnet from a warm Opus with full history** rarely pays off on long sessions. Going **up** is driven by quality, not cost.
 
 ## 5. Switching design
 
