@@ -98,6 +98,7 @@
     ["Force stop", "Stops Claude in the middle of an answer."],
     ["Switch…", "Move the session to another model now. It shows what that would cost before you confirm."],
     ["Sub-session…", "Hand one side task to a separate session, for example to Haiku for a quick lookup, without disturbing this one."],
+    ["Sign-in", "Live sessions run Claude Code, so they use Claude Code's own sign-in: your Claude account (subscription) or an API key. The badge at the top says which. If it says Not signed in, follow the steps in the red banner."],
     ["Project", "A folder on your computer. Sessions run inside it, so Claude can read and edit the files there."],
   ];
   function openHelp() {

@@ -11,6 +11,7 @@
   <header class="topbar">
     <div class="brand">claudeWrapper <span class="muted">command center</span></div>
     <span id="mode-badge" class="pill"></span>
+    <span id="auth-pill" class="pill hidden"></span>
     <div class="picker" id="picker">
       <button id="picker-btn" class="btn picker-btn" aria-haspopup="listbox" aria-expanded="false">
         <span class="muted small-text">Project</span> <strong id="picker-label">Choose a project</strong> <span aria-hidden="true">▾</span>
@@ -39,6 +40,7 @@
     <div id="total-spend" class="muted"></div>
     <button id="help-btn" class="btn" title="Tour and what each word means">? Help</button>
   </header>
+  <div id="auth-banner" class="auth-banner hidden" role="alert"></div>
 
   <div class="layout">
     <aside class="sidebar">

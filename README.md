@@ -52,6 +52,17 @@ What's in it:
 
 Live state is saved to `%USERPROFILE%\.claudewrapper\state.json` (chat text only for projects with "Save transcripts" on). Demo mode keeps nothing.
 
+### Sign-in (live mode)
+Live sessions run Claude Code (the copy bundled with the Agent SDK), so they use Claude Code's own sign-in: your Claude account (Pro/Max/Team subscription) or an API key. **An API key is not required.** The badge at the top of the app says which one is in use.
+
+If the app says **Not signed in**, open PowerShell in the claudeWrapper folder and run:
+
+```powershell
+npm run login
+```
+
+Sign in in the browser window that opens, then click **Check again** in the app. Signing in to the Claude website or the Claude desktop app alone doesn't sign in Claude Code. If `ANTHROPIC_API_KEY` is set, Claude Code uses it instead of your subscription; remove it (`Remove-Item Env:ANTHROPIC_API_KEY`, and from Windows "Environment Variables" if it's saved there) to use your subscription.
+
 ### Connectors (GitHub)
 Open the **Connectors** tab. Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
 
