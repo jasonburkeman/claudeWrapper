@@ -138,7 +138,7 @@ export function route(s: SessionState, c: Classification, cfg: RouterConfig = DE
 
   // 4. DOWN: cost-driven, with hysteresis.
   if (s.turnsSinceSwitch < cfg.minTurnsBetweenSwitches) {
-    return stay(`down to ${MODELS[target].label} held: switched ${s.turnsSinceSwitch} turn(s) ago`, s.effort);
+    return stay(`down to ${MODELS[target].label} held: last switch was ${s.turnsSinceSwitch + 1} turn(s) ago (min ${cfg.minTurnsBetweenSwitches})`, s.effort);
   }
   if (!s.atBoundary) {
     return stay(`down to ${MODELS[target].label} held: not at a natural boundary`, s.effort);

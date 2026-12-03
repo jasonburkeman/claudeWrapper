@@ -38,10 +38,18 @@ export interface TurnUsage {
   costUSD: number;
 }
 
+/** Main-thread token totals for one turn, summed over its API requests. */
+export interface TurnTokens {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+}
+
 export type SessionEvent =
   | { type: "message"; message: SDKMessage }
   /** `usage` is cumulative per model for the whole query, as the SDK reports it. */
-  | { type: "turn-end"; ok: boolean; text: string; costUSD: number; usage: TurnUsage[] }
+  | { type: "turn-end"; ok: boolean; text: string; costUSD: number; usage: TurnUsage[]; turn: TurnTokens }
   | { type: "model"; tier: Tier; effort: Effort; reason: string }
   | { type: "interrupted" }
   | { type: "closed" };
@@ -93,6 +101,7 @@ export class WrappedSession extends EventEmitter {
   totalCostUSD = 0;
   /** Prompt size of the latest main-thread request (input + cache read + cache write). */
   contextTokens = 0;
+  private turnTokens: TurnTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
   private input = new InputQueue();
   private q: Query;
@@ -132,6 +141,7 @@ export class WrappedSession extends EventEmitter {
       this.on("event", on);
     });
     this.running = true;
+    this.turnTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
     this.input.push(userMessage(text));
     return done;
   }
@@ -174,6 +184,10 @@ export class WrappedSession extends EventEmitter {
         const u = m.message.usage;
         const ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
         if (ctx > 0) this.contextTokens = ctx;
+        this.turnTokens.input += u.input_tokens ?? 0;
+        this.turnTokens.cacheRead += u.cache_read_input_tokens ?? 0;
+        this.turnTokens.cacheWrite += u.cache_creation_input_tokens ?? 0;
+        this.turnTokens.output += u.output_tokens ?? 0;
       }
       this.emitEvent({ type: "message", message: m });
       if (m.type === "result") {
@@ -196,6 +210,7 @@ export class WrappedSession extends EventEmitter {
           text: m.subtype === "success" ? m.result : m.subtype,
           costUSD: turnCost,
           usage,
+          turn: { ...this.turnTokens },
         });
       }
     }

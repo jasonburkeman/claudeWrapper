@@ -6,7 +6,56 @@ wrapper around claude to control model
 - [Design](docs/design.md): Agent SDK sessions, command center, two-way switching with hysteresis, force stop + switch, cost tracking
 - [Skill proposal](docs/skill-proposal.md): extending `model-effort-check`
 
-## Slice 1: CLI (no UI yet)
+## How to use (Windows PowerShell)
+
+**1. Try it with sample data (no API key, no cost)**
+```powershell
+cd C:\dev\claudeWrapper
+npm run demo
+```
+Demo mode shows two made-up projects and saves nothing. Press Ctrl+C to stop it.
+
+**2. Use it with your own projects (live)**
+```powershell
+cd C:\dev\claudeWrapper
+$env:ANTHROPIC_API_KEY = "sk-ant-..."     # or set it once with: setx ANTHROPIC_API_KEY "sk-ant-..."
+npm run live
+```
+Then in the browser:
+1. **Add a project.** Either click **Import** to pick a folder you've already used with Claude Code, or click **+ New** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist.
+2. **Start a session.** Click **+ New session**, type in the box at the bottom and press Enter. Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
+3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue with routing**. The wrapper works on a copy, so the original session in Claude Code is left unchanged.
+4. **Steer it** with the buttons above the chat: Force stop, Switch… (shows the cost first), Set pin, Sub-session…, Override floor.
+
+Projects, sessions and costs are saved in `%USERPROFILE%\.claudewrapper\state.json` and come back after a restart, including each session's conversation with Claude. Live mode uses your API key and costs real money; the Costs tab shows what you've spent.
+
+## Command center (web UI)
+
+One command starts it and opens your browser. Without an API key it runs in **demo mode**: simulated Claude, sample projects and sessions, no API calls, no cost.
+
+```powershell
+cd C:\dev\claudeWrapper
+git pull
+npm install
+npm run demo        # demo mode, always simulated
+npm start           # live if ANTHROPIC_API_KEY is set, otherwise demo
+npm run live        # live only (real API calls, real cost)
+```
+
+It serves on http://127.0.0.1:4317 (change with `--port` or `CW_PORT`). It only accepts connections from this computer, and every API call needs a token baked into the page, because live sessions can edit files and run commands in the project folder.
+
+What's in it:
+- **Projects:** working folder, spend vs budget, and a routing policy (highest auto model, down-switch margin, turns between switches, save transcripts).
+- **Sessions:** model, effort, status, cache hit rate, cost and the last routing decision for each session.
+- **Session view:** chat, per-turn table (tokens, cache hit, cost), and controls: **Force stop**, **Switch…** (shows the cost of full history vs a summary first), **Set pin**, **Sub-session…** (runs one task on another model and posts the result back), **Override floor** (lifts the security/schema rule for that session; logged).
+- **Costs:** spend per project and model, and the top sessions.
+
+Live state is saved to `%USERPROFILE%\.claudewrapper\state.json` (chat text only for projects with "Save transcripts" on). Demo mode keeps nothing.
+
+### Connectors (GitHub)
+Open the **Connectors** tab. Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
+
+## CLI
 
 Requires Node 22+ and an Anthropic API key in `ANTHROPIC_API_KEY` (create one in the Claude Console under API keys; usage is billed to that Console account, not a claude.ai plan).
 

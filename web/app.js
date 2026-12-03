@@ -1,0 +1,818 @@
+// claudeWrapper command center. Plain JS, no build step.
+// All dynamic text goes through textContent (via h()) so model output can't inject HTML.
+
+const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
+const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null, cc: {}, found: null, pickerFocus: 0 };
+const LAST_KEY = "cw.lastProjectId";
+function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
+const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
+
+// ---------- helpers ----------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+const $ = (id) => document.getElementById(id);
+const usd = (n) => "$" + (n ?? 0).toFixed(n >= 1 ? 2 : 4);
+const pct = (n) => Math.round((n ?? 0) * 100) + "%";
+const tierChip = (t) => h("span", { class: `tier t${t}` }, TIERS[t]);
+const num = (n) => (n ?? 0).toLocaleString();
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "content-type": "application/json", "x-cw-token": window.CW.token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), 4000);
+}
+async function guard(fn) {
+  try { await fn(); } catch (e) { toast(e.message); }
+}
+
+// ---------- data ----------
+async function refresh() {
+  S.state = await api("GET", "/api/state");
+  if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) {
+    const remembered = [S.state.ui?.lastProjectId, storedProject()].find((id) => id && S.state.projects.some((p) => p.id === id));
+    S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
+  }
+  if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
+  render();
+}
+
+function lastCacheHit(s) {
+  const t = s.turns[s.turns.length - 1];
+  return t ? t.cacheHit : null;
+}
+function sessionCacheHit(s) {
+  let read = 0, all = 0;
+  for (const t of s.turns) { read += t.tokens.cacheRead; all += t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite; }
+  return all ? read / all : null;
+}
+
+// ---------- render ----------
+function render() {
+  const st = S.state;
+  if (!st) return;
+  const mb = $("mode-badge");
+  mb.textContent = st.mode === "demo" ? "DEMO · simulated Claude, no API calls" : "LIVE · real API calls";
+  mb.className = `pill ${st.mode}`;
+  $("total-spend").textContent = `Total spend ${usd(st.spend.total)} · prices ${st.priceTable}`;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
+  $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
+  $("view-costs").classList.toggle("hidden", S.view !== "costs");
+  $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
+  renderProjects();
+  renderPolicy();
+  if (S.view === "sessions") { renderSessions(); renderSession(); }
+  else if (S.view === "costs") renderCosts();
+  else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
+}
+
+// ---------- connectors ----------
+// Built once per visit to the tab (not on every live update), so typing isn't interrupted.
+async function renderConnectors() {
+  const root = $("connectors");
+  root.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  let c;
+  try { c = await api("GET", "/api/connectors"); } catch (e) { root.replaceChildren(h("p", {}, e.message)); return; }
+  const gh = c.github;
+  const card = h("section", { class: "card conn" });
+  const head = h("div", { class: "row-head" },
+    h("div", {}, h("h3", {}, "GitHub"), h("div", { class: "muted small-text" }, "Read-only: lists your repos and clones one to this computer. No pushes, no pull requests.")),
+    h("span", { class: `pill ${gh.connected ? "live" : ""}` }, gh.connected ? `Connected as ${gh.login}` : "Not connected"));
+  card.append(head);
+
+  if (gh.connected) {
+    card.append(h("div", { class: "conn-row" },
+      h("span", { class: "muted small-text" }, "Token "), h("code", {}, gh.tokenHint), h("span", { class: "muted small-text" }, ` · saved ${ago(Date.parse(gh.savedAt))}`),
+      h("button", { class: "btn small danger", onclick: () => guard(async () => { await api("DELETE", "/api/connectors/github"); toast("GitHub token removed from this computer"); renderConnectors(); }) }, "Remove")));
+    const search = h("input", { type: "search", placeholder: "Search your repos" });
+    const list = h("ul", { class: "repo-list" }, h("li", { class: "muted" }, "Loading repos…"));
+    card.append(h("h4", {}, "Your repos"), search, list);
+    let repos = [];
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = repos.filter((r) => !q || r.fullName.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q));
+      list.replaceChildren(...shown.slice(0, 200).map((r) => h("li", {},
+        h("div", { class: "ip" },
+          h("div", {}, h("strong", {}, r.fullName), " ", r.private ? h("span", { class: "tag" }, "private") : ""),
+          r.description ? h("div", { class: "muted small-text" }, r.description) : "",
+          h("div", { class: "muted small-text" }, `${r.defaultBranch} · updated ${ago(Date.parse(r.updatedAt))}`)),
+        h("button", { class: "btn small primary", onclick: () => cloneDialog(r.fullName, c.defaultCloneDir) }, "Clone & add"))));
+      if (!shown.length) list.append(h("li", { class: "muted" }, repos.length ? "No match" : "No repos visible to this token"));
+    };
+    search.addEventListener("input", draw);
+    api("GET", "/api/connectors/github/repos").then((r) => { repos = r.repos; draw(); })
+      .catch((e) => list.replaceChildren(h("li", { class: "muted" }, e.message)));
+  } else {
+    const tokenInput = h("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: "github_pat_… or ghp_…" });
+    card.append(
+      h("ol", { class: "small-text steps" },
+        h("li", {}, "Open ", h("a", { href: "https://github.com/settings/personal-access-tokens/new", target: "_blank", rel: "noopener" }, "GitHub › New fine-grained token"), "."),
+        h("li", {}, "Repository access: All repositories (or pick some)."),
+        h("li", {}, "Permissions › Repository › Contents: Read-only. Metadata: Read-only is added for you."),
+        h("li", {}, "Generate, copy the token, and paste it here.")),
+      h("div", { class: "fb-row" }, tokenInput,
+        h("button", { class: "btn primary", onclick: () => guard(async () => {
+          const v = tokenInput.value;
+          tokenInput.value = "";
+          await api("POST", "/api/connectors/github", { token: v });
+          toast("GitHub connected");
+          renderConnectors();
+        }) }, "Connect")),
+      h("p", { class: "muted small-text" }, "The token is saved only on this computer (.claudewrapper\\secrets.json in your user folder), never shown again in full, and never written into a repo's settings."));
+  }
+
+  const urlInput = h("input", { type: "text", placeholder: "https://github.com/owner/repo or owner/repo" });
+  const pub = h("section", { class: "card conn" },
+    h("h3", {}, "Clone a public repo by URL"),
+    h("p", { class: "muted small-text" }, "No token needed for public repos."),
+    h("div", { class: "fb-row" }, urlInput, h("button", { class: "btn", onclick: () => { if (urlInput.value.trim()) cloneDialog(urlInput.value.trim(), c.defaultCloneDir); } }, "Clone & add")));
+  const more = h("p", { class: "muted small-text" }, "More connectors can be added here later.");
+  root.replaceChildren(card, pub, more);
+}
+
+function cloneDialog(repo, defaultDir) {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Clone and add as a project";
+  const repoName = repo.replace(/\.git$/, "").replace(/\/+$/, "").split("/").pop();
+  const parent = h("input", { type: "text", value: defaultDir });
+  const folder = h("input", { type: "text", value: repoName });
+  const { browser, browseBtn } = folderBrowser(() => parent.value.trim(), (p) => { parent.value = p; });
+  $("dlg-body").replaceChildren(
+    h("p", {}, h("strong", {}, repo)),
+    h("label", {}, "Clone into this folder", h("div", { class: "fb-row" }, parent, browseBtn)),
+    browser,
+    h("label", {}, "New folder name (must not exist yet)", folder),
+    h("p", { class: "muted small-text" }, "An existing folder is never overwritten."),
+  );
+  d.onclose = () => {
+    if (d.returnValue !== "ok") return;
+    guard(async () => {
+      toast("Cloning…");
+      const r = await api("POST", "/api/clone", { repo, parentDir: parent.value.trim(), folderName: folder.value.trim() });
+      await refresh();
+      chooseProject(r.project.id);
+      S.view = "sessions";
+      render();
+      toast(`Cloned to ${r.clonedTo} and added ${r.project.name}`);
+    });
+  };
+  d.showModal();
+}
+
+// ---------- project picker ----------
+function chooseProject(id) {
+  if (S.projectId !== id) { S.sessionId = null; S.session = null; S.preview = null; }
+  S.projectId = id;
+  try { localStorage.setItem(LAST_KEY, id); } catch { /* private window: server copy still works */ }
+  api("POST", "/api/ui", { lastProjectId: id }).catch(() => undefined);
+  closePicker();
+  render();
+}
+
+async function loadFound(force) {
+  if (S.found && !force) return;
+  S.found = { loading: true, projects: [] };
+  renderPickerList();
+  try {
+    const r = await api("GET", "/api/discover");
+    S.found = { loading: false, projects: r.projects, error: r.error, report: r.report };
+  } catch (e) {
+    S.found = { loading: false, projects: [], error: e.message };
+  }
+  renderPickerList();
+}
+
+function pickerItems() {
+  const q = $("picker-search").value.trim().toLowerCase();
+  const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
+  const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
+  const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false, sources: f.sources ?? [] }));
+  return { added, notAdded };
+}
+
+function renderPickerList() {
+  if ($("picker-panel").classList.contains("hidden")) return;
+  const { added, notAdded } = pickerItems();
+  const all = [...added, ...notAdded];
+  S.pickerFocus = Math.min(S.pickerFocus, Math.max(all.length - 1, 0));
+  const ul = $("picker-list");
+  ul.replaceChildren();
+  let i = 0;
+  const opt = (it) => {
+    const idx = i++;
+    return h("li", {
+      class: `opt ${idx === S.pickerFocus ? "focus" : ""} ${it.id === S.projectId ? "current" : ""}`, role: "option",
+      onmouseenter: () => { S.pickerFocus = idx; },
+      onclick: () => pick(it),
+    },
+      h("div", { class: "p-main" }, h("div", {}, it.name), h("div", { class: "p-path" }, it.path || "no folder")),
+      it.kind === "added"
+        ? h("span", { class: "tag" }, `${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
+        : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
+    );
+  };
+  ul.append(h("li", { class: "group" }, "Your projects"));
+  if (added.length) added.forEach((it) => ul.append(opt(it)));
+  else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
+  const addable = notAdded.filter((it) => it.exists || window.CW.mode !== "live");
+  ul.append(h("li", { class: "group group-row" }, h("span", {}, "Found on this computer"),
+    addable.length > 1 ? h("button", { class: "btn small", onclick: () => addAll(addable) }, `Add all ${addable.length}`) : ""));
+  if (S.found?.loading) ul.append(h("li", { class: "group" }, "Scanning…"));
+  else if (S.found?.error) ul.append(h("li", { class: "group" }, `Couldn't scan: ${S.found.error}`));
+  else if (notAdded.length) notAdded.forEach((it) => ul.append(opt(it)));
+  else ul.append(h("li", { class: "group" }, "Nothing else found"));
+  const rep = S.found?.report;
+  if (rep && !S.found.loading) ul.append(h("li", { class: "group" }, `${rep.foldersFound} folder${rep.foldersFound === 1 ? "" : "s"} and ${rep.sessionsFound} session${rep.sessionsFound === 1 ? "" : "s"} found · see Scan details`));
+}
+
+function foundTag(it) {
+  if (!it.exists) return "folder missing";
+  if (!it.sessions) return it.sources.includes("root") ? "not added · in projects folder" : "not added · no saved sessions";
+  return `not added · ${it.sessions} Claude Code session${it.sessions === 1 ? "" : "s"}`;
+}
+
+function addAll(items) {
+  guard(async () => {
+    let n = 0;
+    const failed = [];
+    for (const it of items) {
+      try { await api("POST", "/api/import", { path: it.path, name: it.name }); n++; } catch (e) { failed.push(`${it.name}: ${e.message}`); }
+    }
+    S.found = null;
+    await refresh();
+    await loadFound(true);
+    toast(`Added ${n} project${n === 1 ? "" : "s"}${failed.length ? `; ${failed.length} failed (${failed[0]})` : ""}`);
+  });
+}
+
+function pick(it) {
+  guard(async () => {
+    if (it.kind === "added") return chooseProject(it.id);
+    if (it.exists === false && window.CW.mode === "live") throw new Error(`${it.path} no longer exists on this computer, so it can't be added.`);
+    const r = await api("POST", "/api/import", { path: it.path, name: it.name });
+    const f = S.found?.projects.find((x) => x.path === it.path);
+    if (f) f.projectId = r.project.id;
+    await refresh();
+    chooseProject(r.project.id);
+    toast(`Added ${r.project.name}`);
+  });
+}
+
+function openPicker() {
+  $("picker-panel").classList.remove("hidden");
+  $("picker-btn").setAttribute("aria-expanded", "true");
+  $("picker-search").value = "";
+  S.pickerFocus = 0;
+  renderPickerList();
+  $("picker-search").focus();
+  loadFound(false);
+}
+function closePicker() {
+  $("picker-panel").classList.add("hidden");
+  $("picker-btn").setAttribute("aria-expanded", "false");
+}
+
+$("picker-btn").onclick = (e) => { e.stopPropagation(); $("picker-panel").classList.contains("hidden") ? openPicker() : closePicker(); };
+$("picker-panel").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", closePicker);
+$("picker-search").addEventListener("input", () => { S.pickerFocus = 0; renderPickerList(); });
+$("picker-search").addEventListener("keydown", (e) => {
+  const { added, notAdded } = pickerItems();
+  const all = [...added, ...notAdded];
+  if (e.key === "ArrowDown") { e.preventDefault(); S.pickerFocus = Math.min(S.pickerFocus + 1, all.length - 1); renderPickerList(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); S.pickerFocus = Math.max(S.pickerFocus - 1, 0); renderPickerList(); }
+  else if (e.key === "Enter") { e.preventDefault(); if (all[S.pickerFocus]) pick(all[S.pickerFocus]); }
+  else if (e.key === "Escape") { closePicker(); $("picker-btn").focus(); }
+});
+$("picker-rescan").onclick = () => loadFound(true);
+$("picker-details").onclick = () => guard(async () => {
+  closePicker();
+  if (!S.found?.report) await loadFound(true);
+  showScanDetails(S.found?.report, S.found?.error);
+});
+
+function showScanDetails(rep, error) {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Scan details";
+  $("dlg-ok").classList.add("hidden");
+  d.onclose = () => $("dlg-ok").classList.remove("hidden");
+  const body = [];
+  if (error) body.push(h("p", {}, `The scan failed: ${error}`));
+  if (!rep) {
+    body.push(h("p", { class: "muted" }, "No scan details available."));
+  } else {
+    const kv = (k, v) => h("tr", {}, h("th", {}, k), h("td", {}, String(v)));
+    body.push(h("table", { class: "scan" }, h("tbody", {},
+      kv("Folders found", rep.foldersFound),
+      kv("Sessions found", rep.sessionsFound),
+      kv("Folders known only from .claude.json (session history cleaned up)", rep.foldersOnlyInConfig),
+      kv("Folders that no longer exist on disk", rep.foldersMissingOnDisk),
+      kv("Scan time", `${rep.durationMs} ms`),
+    )));
+    body.push(h("h4", {}, "Session folders scanned"));
+    body.push(h("ul", { class: "scan-list" }, ...rep.configDirs.map((c) => h("li", {},
+      h("code", {}, c.path), " ", c.exists ? h("span", { class: "muted" }, `${c.projectDirs} project folders, ${c.sessionFiles} session files`) : h("span", { class: "muted" }, "not present")))));
+    body.push(h("h4", {}, "Claude Code settings files read"));
+    body.push(h("ul", { class: "scan-list" }, ...rep.globalConfigs.map((c) => h("li", {},
+      h("code", {}, c.path), " ", h("span", { class: "muted" }, !c.exists ? "not present" : c.error ? `couldn't read: ${c.error}` : `${c.folders} folders`)))));
+    body.push(h("h4", {}, "Projects folders"));
+    body.push((rep.projectRoots ?? []).length
+      ? h("ul", { class: "scan-list" }, ...rep.projectRoots.map((r) => h("li", {}, h("code", {}, r.path), " ", h("span", { class: "muted" }, r.error ? r.error : `${r.subfolders} subfolders, ${r.addedByRoot} not otherwise found`))))
+      : h("p", { class: "muted" }, "None set. Use \"Projects folders…\" to list every folder inside e.g. Documents\\projects."));
+    body.push(h("h4", {}, "Skipped"));
+    body.push(rep.skipped.length
+      ? h("ul", { class: "scan-list" }, ...rep.skipped.map((x) => h("li", {}, `${x.count} × ${x.reason}`, x.examples.length ? h("div", { class: "muted small-text" }, `e.g. ${x.examples.join(", ")}`) : "")))
+      : h("p", { class: "muted" }, "Nothing skipped."));
+    if (rep.listSessionsError) body.push(h("p", { class: "muted" }, `Session titles unavailable: ${rep.listSessionsError}`));
+  }
+  body.push(h("p", { class: "muted small-text" }, "Only Claude Code on this computer can be scanned. Projects and chats on claude.ai, and Claude Code on the web, are stored in your Claude account, not on this computer. Add those folders with + Add a folder…"));
+  $("dlg-body").replaceChildren(...body);
+  d.showModal();
+}
+
+$("picker-roots").onclick = () => { closePicker(); rootsDialog(); };
+$("picker-new").onclick = () => { closePicker(); $("new-project").click(); };
+
+function renderPickerLabel() {
+  const p = S.state.projects.find((x) => x.id === S.projectId);
+  $("picker-label").textContent = p ? p.name : "Choose a project";
+  $("picker-btn").title = p ? p.path : "";
+}
+
+function renderProjects() {
+  renderPickerLabel();
+  const ul = $("project-list");
+  ul.replaceChildren();
+  for (const p of S.state.projects) {
+    const sp = S.state.spend.byProject[p.id]?.total ?? 0;
+    const budget = p.policy.budgetUSD;
+    const ratio = budget ? Math.min(sp / budget, 1) : 0;
+    ul.append(h("li", { class: p.id === S.projectId ? "active" : "", onclick: () => chooseProject(p.id) },
+      h("div", { class: "pname" }, p.name),
+      h("div", { class: "muted small-text" }, `${usd(sp)}${budget ? ` of ${usd(budget)} budget` : ""} · ${p.path || "no path"}`),
+      budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
+    ));
+  }
+  if (!S.state.projects.length) ul.append(h("li", { class: "muted empty-help" }, "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
+}
+
+function renderPolicy() {
+  const box = $("policy");
+  const p = S.state.projects.find((x) => x.id === S.projectId);
+  if (!p) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const field = (label, input) => h("label", {}, label, input);
+  const marginIn = h("input", { type: "number", step: "0.1", min: "0", value: p.policy.margin });
+  const turnsIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.minTurnsBetweenSwitches });
+  const budgetIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.budgetUSD });
+  const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
+  const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
+  const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
+  box.replaceChildren(
+    h("h4", {}, `Policy · ${p.name}`),
+    field("Working folder", pathIn),
+    field("Highest auto model", maxSel),
+    field("Down-switch margin", marginIn),
+    field("Turns between switches", turnsIn),
+    field("Budget (USD)", budgetIn),
+    field("Save transcripts", logIn),
+    h("p", { class: "muted small-text" }, "Security and schema work always gets Opus or higher, even above the highest auto model."),
+    h("button", { class: "btn small", onclick: () => guard(async () => {
+      await api("PATCH", `/api/projects/${p.id}`, {
+        path: pathIn.value, logTranscripts: logIn.checked,
+        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value) },
+      });
+      toast("Policy saved");
+      await refresh();
+    }) }, "Save policy"),
+  );
+}
+
+function renderSessions() {
+  const p = S.state.projects.find((x) => x.id === S.projectId);
+  $("sessions-title").textContent = p ? `Sessions · ${p.name}` : "Sessions";
+  $("new-session").disabled = !p;
+  const tb = $("session-rows");
+  tb.replaceChildren();
+  const rows = S.state.sessions.filter((s) => s.projectId === S.projectId);
+  for (const s of rows) {
+    const hit = sessionCacheHit(s);
+    tb.append(h("tr", { class: s.id === S.sessionId ? "active" : "", onclick: () => openSession(s.id) },
+      h("td", {}, s.title),
+      h("td", {}, tierChip(s.router.tier), s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null),
+      h("td", {}, s.router.effort),
+      h("td", { class: `status-${s.status}` }, s.status),
+      h("td", {}, hit === null ? "–" : pct(hit)),
+      h("td", {}, usd(s.costUSD)),
+      h("td", { class: "reason" }, s.lastReason),
+    ));
+  }
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? "No sessions yet. Start one with + New session, or continue a Claude Code session below." : "Add a project first: Import or + New on the left.")));
+  renderClaudeCode(p);
+}
+
+function renderClaudeCode(p) {
+  const box = $("cc-sessions");
+  if (!p || !p.path) { box.classList.add("hidden"); return; }
+  const entry = S.cc[p.id];
+  if (!entry) {
+    S.cc[p.id] = { loading: true, sessions: [] };
+    api("GET", `/api/discover?dir=${encodeURIComponent(p.path)}`)
+      .then((d) => { S.cc[p.id] = { loading: false, sessions: d.projects.flatMap((x) => x.sessions), error: d.error }; renderClaudeCode(p); })
+      .catch((e) => { S.cc[p.id] = { loading: false, sessions: [], error: e.message }; renderClaudeCode(p); });
+    return;
+  }
+  box.classList.toggle("hidden", !entry.loading && entry.sessions.length === 0 && !entry.error);
+  $("cc-count").textContent = entry.loading ? "(looking…)" : `(${entry.sessions.length})`;
+  const tb = $("cc-rows");
+  tb.replaceChildren(...entry.sessions.map((x) => h("tr", {},
+    h("td", { class: "title" }, x.title),
+    h("td", { class: "muted" }, x.gitBranch ?? ""),
+    h("td", { class: "muted" }, ago(x.lastModified)),
+    h("td", {}, x.continued
+      ? h("span", { class: "muted" }, "continued here")
+      : h("button", { class: "btn small", onclick: () => guard(async () => {
+          const s = await api("POST", "/api/sessions", { projectId: p.id, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
+          x.continued = true;
+          await refresh();
+          await openSession(s.id);
+          $("msg").focus();
+        }) }, "Continue with routing")),
+  )));
+  if (entry.error) tb.append(h("tr", {}, h("td", { colspan: 4, class: "muted" }, `Couldn't read Claude Code sessions: ${entry.error}`)));
+}
+
+function renderSession() {
+  const box = $("session-view");
+  const s = S.session;
+  if (!s || s.projectId !== S.projectId) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  $("sv-title").textContent = s.title;
+  const r = s.router;
+  const floorActive = r.floor !== null && !r.floorOverride;
+  $("sv-badges").replaceChildren(...[
+    tierChip(r.tier),
+    h("span", { class: "pill" }, `effort ${r.effort}`),
+    h("span", { class: `pill status-${s.status}` }, s.status),
+    r.pinned !== null ? h("span", { class: "pill" }, `pinned ${TIERS[r.pinned]}`) : h("span", { class: "pill" }, "auto-routing"),
+    floorActive ? h("span", { class: "pill" }, `floor ${TIERS[r.floor]} (security/schema)`) : null,
+    r.floorOverride ? h("span", { class: "pill red" }, "FLOOR OVERRIDDEN") : null,
+    h("span", { class: "pill" }, `context ${num(r.contextTokens)} tok`),
+    h("span", { class: "pill" }, `cost ${usd(s.costUSD)}`),
+    s.parentId ? h("span", { class: "pill" }, "sub-session") : null,
+  ].filter(Boolean));
+  $("sv-reason").textContent = `Last decision: ${s.lastReason}`;
+  $("btn-stop").disabled = s.status !== "running";
+  $("btn-floor").textContent = r.floorOverride ? "Restore floor" : "Override floor";
+  $("btn-floor").disabled = r.floor === null;
+  fillTierSelect($("sel-switch"), r.tier, false);
+  fillTierSelect($("sel-pin"), r.pinned, true);
+  $("msg").disabled = s.status === "running";
+  renderPreview();
+  renderChat(s);
+  renderTurns(s);
+}
+
+function fillTierSelect(sel, current, withOff) {
+  const keep = sel.value;
+  sel.replaceChildren(
+    ...(withOff ? [h("option", { value: "off" }, "No pin")] : []),
+    ...TIERS.map((t, i) => h("option", { value: String(i) }, t)),
+  );
+  sel.value = keep && [...sel.options].some((o) => o.value === keep) ? keep : current === null ? "off" : String(current);
+}
+
+function renderChat(s) {
+  const chat = $("chat");
+  const atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 40;
+  chat.replaceChildren(...s.messages.map((m) => h("div", { class: `msg ${m.role}` },
+    m.role === "assistant" ? h("div", { class: "meta" }, m.tier !== undefined ? TIERS[m.tier] : "") : null,
+    m.text || (m.role === "assistant" ? "…" : ""),
+  )));
+  if (!s.messages.length) chat.append(h("div", { class: "muted" }, S.state.mode === "demo" ? "Demo mode: replies are simulated. Try a security question, then a simple rename, and watch the model badge." : "Send a message to start."));
+  if (atBottom) chat.scrollTop = chat.scrollHeight;
+}
+
+function renderTurns(s) {
+  const tb = $("turn-rows");
+  tb.replaceChildren(...s.turns.map((t, i) => h("tr", { title: t.reason },
+    h("td", {}, i + 1, t.switched ? (t.direction === "up" ? " ↑" : " ↓") : ""),
+    h("td", {}, tierChip(t.tier)),
+    h("td", {}, t.effort),
+    h("td", {}, num(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite)),
+    h("td", {}, pct(t.cacheHit)),
+    h("td", {}, num(t.tokens.output)),
+    h("td", {}, usd(t.costUSD)),
+  )));
+  if (!s.turns.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, "No turns yet.")));
+}
+
+function renderPreview() {
+  const box = $("switch-preview");
+  const pv = S.preview;
+  if (!pv || !S.session || pv.sessionId !== S.session.id) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const doSwitch = (mode) => guard(async () => {
+    await api("POST", `/api/sessions/${S.session.id}/switch`, { tier: pv.tier, mode });
+    S.preview = null;
+    toast(`Switched to ${TIERS[pv.tier]} (${mode})`);
+    await refresh();
+  });
+  box.replaceChildren(
+    h("strong", {}, `Switch to ${TIERS[pv.tier]}`),
+    h("div", { class: "small-text" },
+      `Context is ${num(pv.contextTokens)} tokens. The new model starts with a cold cache. `,
+      `Full history ≈ ${usd(pv.fullCost)}`,
+      pv.summaryCost !== null ? `; summary handoff ≈ ${usd(pv.summaryCost)} (cheaper, but drops detail)` : "",
+      S.session.status === "running" ? ". The running turn will be force stopped first." : ".",
+    ),
+    pv.blockedByFloor
+      ? h("div", { class: "small-text", style: "color:var(--danger)" }, `Blocked: this session has a ${TIERS[pv.floor]} floor for security/schema work. Override the floor first.`)
+      : h("div", { class: "opts" },
+          h("button", { class: `btn ${pv.recommended === "full" ? "primary" : ""}`, onclick: () => doSwitch("full") }, `Switch with full history (${usd(pv.fullCost)})`),
+          pv.summaryCost !== null ? h("button", { class: `btn ${pv.recommended === "summary" ? "primary" : ""}`, onclick: () => doSwitch("summary") }, `Switch with summary (${usd(pv.summaryCost)})`) : null,
+          h("button", { class: "btn", onclick: () => { S.preview = null; renderPreview(); } }, "Cancel"),
+        ),
+  );
+}
+
+function renderCosts() {
+  const box = $("costs");
+  const st = S.state;
+  const cards = st.projects.map((p) => {
+    const sp = st.spend.byProject[p.id] ?? { total: 0, sessions: 0, turns: 0, byModel: {} };
+    const sessions = st.sessions.filter((s) => s.projectId === p.id).sort((a, b) => b.costUSD - a.costUSD).slice(0, 5);
+    return h("div", { class: "card" },
+      h("h3", {}, p.name),
+      h("div", { class: "big" }, usd(sp.total)),
+      h("div", { class: "muted small-text" }, `${sp.sessions} sessions · ${sp.turns} turns${p.policy.budgetUSD ? ` · budget ${usd(p.policy.budgetUSD)}` : ""}`),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "Spend"))),
+        h("tbody", {}, Object.entries(sp.byModel).sort((a, b) => b[1] - a[1]).map(([m, v]) => h("tr", {}, h("td", {}, m), h("td", {}, usd(v)))))),
+      h("h4", { style: "margin-top:12px" }, "Top sessions"),
+      h("table", {}, h("tbody", {}, sessions.map((s) => h("tr", { onclick: () => { S.view = "sessions"; S.projectId = p.id; openSession(s.id); } }, h("td", {}, s.title), h("td", {}, usd(s.costUSD)))))),
+    );
+  });
+  box.replaceChildren(h("div", { class: "grid" }, cards.length ? cards : h("p", { class: "muted" }, "No projects yet.")));
+}
+
+// ---------- actions ----------
+async function openSession(id) {
+  S.sessionId = id;
+  S.preview = null;
+  S.session = await api("GET", `/api/sessions/${id}`);
+  render();
+}
+
+function dialog(title, fields) {
+  return new Promise((resolve) => {
+    const d = $("dlg");
+    $("dlg-title").textContent = title;
+    const inputs = {};
+    $("dlg-body").replaceChildren(...fields.map((f) => {
+      const input = f.type === "select"
+        ? h("select", {}, f.options.map(([v, l]) => h("option", { value: v, selected: v === f.value }, l)))
+        : f.type === "textarea" ? h("textarea", { rows: 4 }) : h("input", { type: "text", value: f.value ?? "", placeholder: f.placeholder ?? "" });
+      inputs[f.name] = input;
+      return h("label", {}, f.label, input);
+    }));
+    d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value])) : null);
+    d.showModal();
+  });
+}
+
+$("import-projects").onclick = () => guard(async () => {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Import from Claude Code";
+  $("dlg-ok").classList.add("hidden");
+  const list = h("ul", { class: "import-list" }, h("li", { class: "muted" }, "Looking for Claude Code projects on this computer…"));
+  $("dlg-body").replaceChildren(h("p", { class: "muted small-text" }, "Folders where you've used Claude Code. Adding one doesn't change anything in Claude Code."), list);
+  d.onclose = () => { $("dlg-ok").classList.remove("hidden"); refresh(); };
+  d.showModal();
+  const r = await api("GET", "/api/discover");
+  list.replaceChildren();
+  if (r.error) list.append(h("li", { class: "muted" }, `Couldn't read Claude Code sessions: ${r.error}`));
+  if (!r.projects.length && !r.error) list.append(h("li", { class: "muted" }, "No Claude Code sessions found in your user folder (.claude\\projects). Use + New to add a folder instead."));
+  list.after(h("p", { class: "small-text" }, h("button", { class: "btn small", onclick: () => { d.close(); showScanDetails(r.report, r.error); } }, "Scan details")));
+  for (const p of r.projects) {
+    const gone = p.exists === false;
+    const btn = p.projectId
+      ? h("button", { class: "btn small", onclick: () => { d.close(); chooseProject(p.projectId); } }, "Open")
+      : h("button", { class: "btn small primary", onclick: () => guard(async () => {
+          const res = await api("POST", "/api/import", { path: p.path, name: p.name });
+          p.projectId = res.project.id;
+          S.found = null;
+          chooseProject(res.project.id);
+          btn.textContent = "Added ✓";
+          btn.disabled = true;
+        }) }, "Add");
+    if (gone && !p.projectId && window.CW.mode === "live") { btn.disabled = true; btn.title = "Folder no longer exists"; }
+    list.append(h("li", {},
+      h("div", { class: "ip" }, h("div", { class: "pname" }, p.name), h("div", { class: "muted small-text" }, p.path), h("div", { class: "muted small-text" }, gone ? "Folder no longer exists on this computer" : p.sessionCount ? `${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"} · last used ${ago(p.lastModified)}` : "Opened in Claude Code; no saved sessions left")),
+      btn,
+    ));
+  }
+});
+
+$("new-project").onclick = () => guard(async () => {
+  const v = await projectDialog();
+  if (!v) return;
+  const p = await api("POST", "/api/projects", v);
+  await refresh();
+  chooseProject(p.id);
+});
+
+/** Inline folder browser (drives → subfolders) backed by /api/folders. */
+function folderBrowser(getStart, onPick) {
+  const browser = h("div", { class: "fb hidden" });
+  const browseBtn = h("button", { type: "button", class: "btn", onclick: () => {
+    browser.classList.remove("hidden");
+    browse(getStart() || null);
+  } }, "Browse…");
+  async function browse(target) {
+    browser.replaceChildren(h("div", { class: "muted small-text" }, "Loading…"));
+    let r;
+    try { r = await api("GET", `/api/folders${target ? `?path=${encodeURIComponent(target)}` : ""}`); }
+    catch (e) { browser.replaceChildren(h("div", { class: "muted" }, e.message)); return; }
+    if (r.error && target) { r = { ...(await api("GET", "/api/folders")), error: `${target}: ${r.error}` }; }
+    const head = h("div", { class: "fb-head" },
+      h("button", { type: "button", class: "btn small", disabled: !r.path, onclick: () => browse(r.parent) }, "↑ Up"),
+      h("code", { class: "fb-path" }, r.path ?? "This computer"),
+      r.path ? h("button", { type: "button", class: "btn small primary", onclick: () => { onPick(r.path); browser.classList.add("hidden"); } }, "Use this folder") : "",
+    );
+    const places = h("div", { class: "fb-places" }, ...r.places.map((p) => h("button", { type: "button", class: "btn small", title: p.path, onclick: () => browse(p.path) }, p.label)));
+    const list = h("ul", { class: "fb-list" },
+      ...(r.path ? r.folders : []).map((f) => h("li", { tabindex: 0, title: f.path, onclick: () => browse(f.path), onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); browse(f.path); } } }, "📁 ", f.name)),
+    );
+    if (r.path && !r.folders.length) list.append(h("li", { class: "muted" }, "No subfolders"));
+    if (!r.path) list.append(h("li", { class: "muted" }, "Pick a starting place above."));
+    if (r.truncated) list.append(h("li", { class: "muted" }, "Showing the first 500 folders. Type the path to go further."));
+    browser.replaceChildren(head, places, r.error ? h("div", { class: "muted small-text" }, r.error) : "", list);
+  }
+  return { browser, browseBtn };
+}
+
+/** Projects folders: every subfolder of each one is offered in the picker. */
+function rootsDialog() {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Projects folders";
+  $("dlg-ok").classList.add("hidden");
+  d.onclose = () => { $("dlg-ok").classList.remove("hidden"); };
+  let roots = [...(S.state.ui.projectRoots ?? [])];
+  const list = h("ul", { class: "scan-list" });
+  const save = (next) => guard(async () => {
+    const ui = await api("POST", "/api/ui", { projectRoots: next });
+    S.state.ui = ui;
+    roots = [...ui.projectRoots];
+    S.found = null;
+    draw();
+  });
+  const input = h("input", { type: "text", placeholder: "C:\\Users\\you\\Documents\\projects" });
+  const { browser, browseBtn } = folderBrowser(() => input.value.trim(), (p) => { input.value = p; });
+  const addBtn = h("button", { type: "button", class: "btn primary", onclick: () => { if (input.value.trim()) { save([...roots, input.value.trim()]); input.value = ""; } } }, "Add");
+  function draw() {
+    list.replaceChildren(...(roots.length ? roots.map((r) => h("li", {}, h("code", {}, r), " ",
+      h("button", { type: "button", class: "btn small", onclick: () => save(roots.filter((x) => x !== r)) }, "Remove")))
+      : [h("li", { class: "muted" }, "None yet.")]));
+  }
+  draw();
+  $("dlg-body").replaceChildren(
+    h("p", { class: "muted small-text" }, "Every folder inside a projects folder shows in the Project dropdown, even if you've never used Claude Code there."),
+    list,
+    h("label", {}, "Add a projects folder", h("div", { class: "fb-row" }, input, browseBtn, addBtn)),
+    browser,
+  );
+  d.showModal();
+}
+
+/** Add-project dialog: pick a folder Claude Code has used, browse for one, or type the path. */
+function projectDialog() {
+  return new Promise((resolve) => {
+    const d = $("dlg");
+    $("dlg-title").textContent = "Add a project";
+    let nameTouched = false;
+    const name = h("input", { type: "text", placeholder: "Defaults to the folder name", oninput: () => { nameTouched = true; } });
+    const path = h("input", { type: "text", placeholder: "C:\\dev\\my-project", oninput: () => autoName() });
+    const autoName = () => { if (!nameTouched) name.value = path.value.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || ""; };
+    const setPath = (p) => { path.value = p; autoName(); };
+
+    const found = h("select", { onchange: () => { if (found.value) setPath(found.value); } }, h("option", { value: "" }, "Looking for folders…"));
+    api("GET", "/api/discover").then((r) => {
+      const added = new Set(S.state.projects.map((p) => (p.path || "").toLowerCase()));
+      const opts = r.projects.filter((p) => p.exists !== false && !p.projectId && !added.has(p.path.toLowerCase()));
+      found.replaceChildren(
+        h("option", { value: "" }, opts.length ? `Choose one (${opts.length})…` : "None found that aren't already added"),
+        ...opts.map((p) => h("option", { value: p.path }, `${p.name} — ${p.path}`)),
+      );
+    }).catch(() => found.replaceChildren(h("option", { value: "" }, "Couldn't scan")));
+
+    const { browser, browseBtn } = folderBrowser(() => path.value.trim(), setPath);
+
+    $("dlg-body").replaceChildren(
+      h("label", {}, "Folder Claude Code has used", found),
+      h("label", {}, window.CW.mode === "live" ? "Working folder (must exist; sessions run here)" : "Working folder (sessions run here)",
+        h("div", { class: "fb-row" }, path, browseBtn)),
+      browser,
+      h("label", {}, "Name", name),
+    );
+    d.onclose = () => resolve(d.returnValue === "ok" ? { name: name.value.trim() || path.value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "", path: path.value.trim() } : null);
+    d.showModal();
+  });
+}
+
+$("new-session").onclick = () => guard(async () => {
+  const pin = $("new-session-pin").value;
+  const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" ? null : Number(pin) });
+  await refresh();
+  await openSession(s.id);
+  $("msg").focus();
+});
+
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("msg").value.trim();
+  if (!text || !S.session) return;
+  guard(async () => {
+    await api("POST", `/api/sessions/${S.session.id}/send`, { text });
+    $("msg").value = "";
+  });
+};
+$("msg").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); }
+});
+
+$("btn-stop").onclick = () => guard(async () => { await api("POST", `/api/sessions/${S.session.id}/stop`); await refresh(); });
+
+$("btn-switch").onclick = () => guard(async () => {
+  const tier = Number($("sel-switch").value);
+  const pv = await api("GET", `/api/sessions/${S.session.id}/preview?tier=${tier}`);
+  S.preview = { ...pv, sessionId: S.session.id };
+  renderPreview();
+});
+
+$("btn-pin").onclick = () => guard(async () => {
+  const v = $("sel-pin").value;
+  await api("POST", `/api/sessions/${S.session.id}/pin`, { tier: v === "off" ? null : Number(v) });
+  await refresh();
+});
+
+$("btn-floor").onclick = () => guard(async () => {
+  const on = !S.session.router.floorOverride;
+  if (on && !confirm("Lift the security/schema floor for this session? The router may then use cheaper models for security or schema work. This is logged.")) return;
+  await api("POST", `/api/sessions/${S.session.id}/override-floor`, { on });
+  await refresh();
+});
+
+$("btn-handoff").onclick = () => guard(async () => {
+  const v = await dialog("Sub-session", [
+    { name: "tier", label: "Model for the sub-task", type: "select", value: "0", options: TIERS.map((t, i) => [String(i), t]) },
+    { name: "task", label: "Task (runs separately; the result is posted back here)", type: "textarea" },
+  ]);
+  if (!v || !v.task.trim()) return;
+  await api("POST", `/api/sessions/${S.session.id}/handoff`, { tier: Number(v.tier), task: v.task });
+  toast("Sub-session started");
+  await refresh();
+});
+
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => { S.view = b.dataset.view; S.connShown = false; render(); }; });
+
+// ---------- live updates ----------
+let pending = false;
+function scheduleRefresh() {
+  if (pending) return;
+  pending = true;
+  setTimeout(() => { pending = false; refresh().catch((e) => toast(e.message)); }, 150);
+}
+function connect() {
+  const es = new EventSource(`/api/events?token=${encodeURIComponent(window.CW.token)}`);
+  es.addEventListener("update", scheduleRefresh);
+  es.addEventListener("delta", (e) => {
+    const d = JSON.parse(e.data);
+    if (S.session && d.sessionId === S.session.id) {
+      const last = [...S.session.messages].reverse().find((m) => m.role === "assistant");
+      if (last) { last.text += d.text; renderChat(S.session); }
+    }
+  });
+  es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+}
+
+refresh().then(connect).catch((e) => toast(e.message));

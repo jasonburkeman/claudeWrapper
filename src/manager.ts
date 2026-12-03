@@ -1,0 +1,529 @@
+// Session manager (design §2): project registry, per-project policy and spend, sessions,
+// turn log, and the control plane (pin, force stop, switch, handoff sub-session, floor override).
+
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { classify } from "./classify.js";
+import { MODELS, type Effort, type Tier } from "./models.js";
+import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
+import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
+import { pathKey } from "./discover.js";
+
+export interface Policy {
+  /** Down-switch margin (design §5.1). */
+  margin: number;
+  minTurnsBetweenSwitches: number;
+  /** Highest tier the router may pick on its own (a security/schema floor can still exceed it). */
+  maxTier: Tier;
+  /** Monthly budget in USD; 0 = none. Shown against spend. */
+  budgetUSD: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  policy: Policy;
+  /** Keep chat transcripts on disk (opt-in; design §10). */
+  logTranscripts: boolean;
+  createdAt: string;
+}
+
+export interface TurnRecord {
+  at: string;
+  tier: Tier;
+  effort: Effort;
+  reason: string;
+  switched: boolean;
+  direction: Decision["direction"];
+  handoff: HandoffMode | null;
+  tokens: TurnTokens;
+  costUSD: number;
+  /** cacheRead / all input tokens for the turn, 0–1. */
+  cacheHit: number;
+  ok: boolean;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant" | "system";
+  text: string;
+  at: string;
+  tier?: Tier;
+}
+
+export type SessionStatus = "idle" | "running" | "stopped";
+
+export interface SessionRecord {
+  id: string;
+  projectId: string;
+  parentId: string | null;
+  title: string;
+  createdAt: string;
+  status: SessionStatus;
+  router: SessionState;
+  costUSD: number;
+  turns: TurnRecord[];
+  messages: ChatMessage[];
+  lastReason: string;
+  floorOverrideAt: string | null;
+  /** Agent SDK session id of the live conversation, so it can be resumed after a restart. */
+  claudeSessionId: string | null;
+  /** Claude Code session this was continued from (forked; the original is never modified). */
+  importedFrom: string | null;
+}
+
+export interface UiState {
+  /** Project chosen in the picker last time, restored on the next start. */
+  lastProjectId: string | null;
+  /** Folders whose subfolders are all offered as projects (e.g. C:\\Users\\me\\Documents\\projects). */
+  projectRoots: string[];
+}
+
+interface Persisted {
+  version: 1;
+  projects: Project[];
+  sessions: SessionRecord[];
+  ui?: UiState;
+}
+
+export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0 };
+
+const PUSHBACK = /\b(that'?s wrong|still (failing|broken|wrong)|doesn'?t work|not working|same error|try again)\b/i;
+
+export class SessionManager extends EventEmitter {
+  private projects = new Map<string, Project>();
+  private sessions = new Map<string, SessionRecord>();
+  private live = new Map<string, WrappedSession>();
+  private saveTimer: NodeJS.Timeout | null = null;
+  private ui: UiState = { lastProjectId: null, projectRoots: [] };
+
+  constructor(
+    private readonly queryFn: QueryFn | undefined,
+    private readonly storePath: string | null,
+    private readonly opts: { validatePaths?: boolean } = {},
+  ) {
+    super();
+    this.load();
+  }
+
+  // ---------- persistence ----------
+
+  private load(): void {
+    if (!this.storePath || !existsSync(this.storePath)) return;
+    const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Persisted;
+    for (const p of data.projects) this.projects.set(p.id, p);
+    if (data.ui) this.ui = { lastProjectId: data.ui.lastProjectId ?? null, projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [] };
+    for (const s of data.sessions) {
+      s.status = s.status === "running" ? "stopped" : s.status; // a restart ends running turns
+      s.router.turnsSinceSwitch ??= Infinity;
+      s.claudeSessionId ??= null;
+      s.importedFrom ??= null;
+      this.sessions.set(s.id, s);
+    }
+  }
+
+  private save(): void {
+    if (!this.storePath || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.flush(), 200);
+  }
+
+  /** Write state now (also called on shutdown so the last change isn't lost). */
+  flush(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (!this.storePath) return;
+    const data: Persisted = {
+      version: 1,
+      ui: this.ui,
+      projects: [...this.projects.values()],
+      sessions: [...this.sessions.values()].map((s) => {
+        const p = this.projects.get(s.projectId);
+        return p?.logTranscripts ? s : { ...s, messages: [] };
+      }),
+    };
+    mkdirSync(dirname(this.storePath), { recursive: true });
+    const tmp = `${this.storePath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, (_k, v) => (v === Infinity ? null : v), 2));
+    renameSync(tmp, this.storePath);
+  }
+
+  private changed(sessionId?: string): void {
+    this.emit("update", { sessionId: sessionId ?? null });
+    this.save();
+  }
+
+  // ---------- UI state ----------
+
+  uiState(): UiState {
+    return { ...this.ui, projectRoots: [...this.ui.projectRoots] };
+  }
+
+  /** Replace the list of projects folders. In live mode each must exist. */
+  setProjectRoots(roots: string[]): UiState {
+    const clean: string[] = [];
+    for (const r of roots.map((x) => x.trim().replace(/[\\/]+$/, "")).filter(Boolean)) {
+      this.checkFolder(r);
+      if (!clean.some((c) => c.toLowerCase() === r.toLowerCase())) clean.push(r);
+    }
+    if (clean.length > 20) throw new HttpError(400, "at most 20 projects folders");
+    this.ui.projectRoots = clean;
+    this.save();
+    return this.uiState();
+  }
+
+  setLastProject(projectId: string | null): UiState {
+    if (projectId !== null) this.project(projectId);
+    this.ui.lastProjectId = projectId;
+    this.save();
+    return this.uiState();
+  }
+
+  // ---------- projects ----------
+
+  listProjects(): Project[] {
+    return [...this.projects.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  createProject(name: string, path: string, policy: Partial<Policy> = {}, logTranscripts = false): Project {
+    if (!name.trim()) throw new HttpError(400, "project name is required");
+    this.checkFolder(path);
+    const p: Project = { id: randomUUID(), name: name.trim(), path: path.trim(), policy: { ...DEFAULT_POLICY, ...policy }, logTranscripts, createdAt: new Date().toISOString() };
+    this.projects.set(p.id, p);
+    this.changed();
+    return p;
+  }
+
+  updateProject(id: string, patch: { name?: string; path?: string; policy?: Partial<Policy>; logTranscripts?: boolean }): Project {
+    const p = this.project(id);
+    if (patch.name !== undefined) p.name = patch.name.trim() || p.name;
+    if (patch.path !== undefined) {
+      this.checkFolder(patch.path);
+      p.path = patch.path.trim();
+    }
+    if (patch.logTranscripts !== undefined) p.logTranscripts = patch.logTranscripts;
+    if (patch.policy) p.policy = sanitizePolicy({ ...p.policy, ...patch.policy });
+    this.changed();
+    return p;
+  }
+
+  /** Add a folder found on this machine as a project, or return the existing one for it. */
+  importProject(path: string, name?: string): { project: Project; created: boolean } {
+    const existing = this.findProjectByPath(path);
+    if (existing) return { project: existing, created: false };
+    const fallback = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+    return { project: this.createProject(name?.trim() || fallback, path), created: true };
+  }
+
+  findProjectByPath(path: string): Project | undefined {
+    const key = pathKey(path);
+    return [...this.projects.values()].find((p) => p.path && pathKey(p.path) === key);
+  }
+
+  private checkFolder(path: string): void {
+    if (!this.opts.validatePaths) return;
+    const p = path.trim();
+    if (!p) throw new HttpError(400, "a working folder is required in live mode (sessions run there)");
+    let ok = false;
+    try { ok = statSync(p).isDirectory(); } catch { ok = false; }
+    if (!ok) throw new HttpError(400, `folder not found: ${p}`);
+  }
+
+  project(id: string): Project {
+    const p = this.projects.get(id);
+    if (!p) throw new HttpError(404, "project not found");
+    return p;
+  }
+
+  // ---------- sessions ----------
+
+  listSessions(projectId?: string): SessionRecord[] {
+    return [...this.sessions.values()]
+      .filter((s) => !projectId || s.projectId === projectId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  session(id: string): SessionRecord {
+    const s = this.sessions.get(id);
+    if (!s) throw new HttpError(404, "session not found");
+    return s;
+  }
+
+  createSession(projectId: string, opts: { title?: string; pin?: Tier | null; parentId?: string | null; resumeFrom?: string | null } = {}): SessionRecord {
+    this.project(projectId);
+    const s: SessionRecord = {
+      id: randomUUID(),
+      projectId,
+      parentId: opts.parentId ?? null,
+      title: opts.title?.trim() || "New session",
+      createdAt: new Date().toISOString(),
+      status: "idle",
+      router: {
+        tier: opts.pin ?? 1, effort: "medium", floor: null, floorOverride: false, pinned: opts.pin ?? null,
+        contextTokens: 0, turnsSinceSwitch: Infinity, atBoundary: true, escalationSignal: false,
+      },
+      costUSD: 0,
+      turns: [],
+      messages: [],
+      lastReason: "not started",
+      floorOverrideAt: null,
+      claudeSessionId: null,
+      importedFrom: opts.resumeFrom ?? null,
+    };
+    if (s.importedFrom) {
+      s.messages.push({ role: "system", text: "Continuing an existing Claude Code session. The wrapper works on a copy (fork), so the original session is left unchanged. Its earlier messages aren't shown here.", at: s.createdAt });
+      s.lastReason = "continued from Claude Code";
+      s.router.contextTokens = 20_000; // unknown until the first turn; a moderate guess keeps switch previews honest
+    }
+    this.sessions.set(s.id, s);
+    this.changed(s.id);
+    return s;
+  }
+
+  routerConfig(projectId: string): RouterConfig {
+    const p = this.project(projectId).policy;
+    return { ...DEFAULT_CONFIG, margin: p.margin, minTurnsBetweenSwitches: p.minTurnsBetweenSwitches };
+  }
+
+  /** Classify, route, apply the decision, and run one turn. Resolves when the turn ends. */
+  async send(sessionId: string, text: string): Promise<TurnRecord> {
+    const s = this.session(sessionId);
+    if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
+    if (!text.trim()) throw new HttpError(400, "message is empty");
+    const project = this.project(s.projectId);
+    if (s.title === "New session") s.title = text.trim().slice(0, 60);
+
+    const c = classify(text);
+    const r = s.router;
+    if (c.sessionFloor !== null) r.floor = (r.floor === null ? c.sessionFloor : Math.max(r.floor, c.sessionFloor)) as Tier;
+    r.escalationSignal = PUSHBACK.test(text) || r.escalationSignal;
+
+    let d = route(r, c, this.routerConfig(s.projectId));
+    const floor = r.floorOverride ? null : r.floor;
+    if (d.tier > project.policy.maxTier && (floor === null || floor <= project.policy.maxTier) && r.pinned === null) {
+      const cap = project.policy.maxTier;
+      d = cap === r.tier
+        ? { ...d, tier: cap, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` }
+        : { ...d, tier: cap, switched: true, direction: cap > r.tier ? "up" : "down", handoff: "full", rebuildCost: coldLoadCost(cap, r.contextTokens), reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` };
+    }
+
+    // The first turn of a session isn't a switch: there's no cache to lose yet.
+    if (s.turns.length === 0 && !this.live.has(s.id) && d.switched) {
+      d = { ...d, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason: `start on ${MODELS[d.tier].label}: ${d.reason.replace(/^up: |^down: /, "")}` };
+    }
+
+    let ws = this.live.get(s.id);
+    let outgoing = text;
+    if (!ws) {
+      ws = this.spawn(s, d.tier, d.effort);
+    } else if (d.switched && d.handoff === "summary") {
+      ws = await this.replace(s, ws, d.tier, "summary", d.reason);
+    } else {
+      await ws.setTier(d.tier, d.reason);
+      await ws.setEffort(d.effort, d.reason);
+    }
+    if (ws.pendingSeed) {
+      outgoing = seedMessage(ws.pendingSeed, text);
+      ws.pendingSeed = null;
+    }
+
+    r.tier = d.tier;
+    r.effort = d.effort;
+    r.turnsSinceSwitch = d.switched ? 0 : r.turnsSinceSwitch + 1;
+    r.escalationSignal = false;
+    s.lastReason = d.reason;
+    s.status = "running";
+    s.messages.push({ role: "user", text, at: new Date().toISOString() });
+    if (d.switched) s.messages.push({ role: "system", text: `Switched ${d.direction} to ${MODELS[d.tier].label} (${d.handoff ?? "full"} handoff): ${d.reason}`, at: new Date().toISOString() });
+    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier: d.tier };
+    s.messages.push(reply);
+    this.changed(s.id);
+
+    const onEvent = (e: Parameters<typeof ws.emit>[1]) => {
+      const ev = e as { type: string; message?: { type: string; parent_tool_use_id?: string | null; message?: { content?: { type: string; text?: string }[] } } };
+      if (ev.type === "message" && ev.message?.type === "assistant" && ev.message.parent_tool_use_id === null) {
+        for (const b of ev.message.message?.content ?? []) {
+          if (b.type === "text" && b.text) {
+            reply.text += b.text;
+            this.emit("delta", { sessionId: s.id, text: b.text });
+          }
+        }
+      }
+    };
+    ws.on("event", onEvent);
+    try {
+      const end = await ws.send(outgoing);
+      const t = end.turn;
+      const allInput = t.input + t.cacheRead + t.cacheWrite;
+      const rec: TurnRecord = {
+        at: new Date().toISOString(), tier: d.tier, effort: d.effort, reason: d.reason, switched: d.switched,
+        direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD,
+        cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
+      };
+      s.turns.push(rec);
+      s.costUSD += end.costUSD;
+      if (ws.sessionId) s.claudeSessionId = ws.sessionId;
+      r.contextTokens = ws.contextTokens || r.contextTokens;
+      r.atBoundary = end.ok;
+      if (s.status === "running") s.status = "idle";
+      if (!end.ok && !reply.text) reply.text = `(turn ended: ${end.text})`;
+      return rec;
+    } finally {
+      ws.off("event", onEvent);
+      this.changed(s.id);
+    }
+  }
+
+  async stop(sessionId: string): Promise<void> {
+    const s = this.session(sessionId);
+    const ws = this.live.get(s.id);
+    if (ws && s.status === "running") await ws.interrupt();
+    s.status = "stopped";
+    s.messages.push({ role: "system", text: "Force stopped by user. If a file edit or command was running, check its result before continuing.", at: new Date().toISOString() });
+    this.changed(s.id);
+  }
+
+  /** Cost preview for a manual switch (design §3). */
+  preview(sessionId: string, tier: Tier): { tier: Tier; model: string; contextTokens: number; fullCost: number; summaryCost: number | null; recommended: HandoffMode; blockedByFloor: boolean; floor: Tier | null } {
+    const s = this.session(sessionId);
+    const r = s.router;
+    const cfg = this.routerConfig(s.projectId);
+    const full = coldLoadCost(tier, r.contextTokens);
+    const h = handoffCost(tier, r.contextTokens, cfg, true);
+    const floor = r.floorOverride ? null : r.floor;
+    return {
+      tier, model: MODELS[tier].id, contextTokens: r.contextTokens, fullCost: full,
+      summaryCost: h.mode === "summary" ? h.cost : r.contextTokens > cfg.summaryHandoffAbove ? h.cost : null,
+      recommended: h.mode, blockedByFloor: floor !== null && tier < floor, floor,
+    };
+  }
+
+  /** Force stop (if running) and switch model (design §5.4). */
+  async forceSwitch(sessionId: string, tier: Tier, mode: HandoffMode): Promise<SessionRecord> {
+    const s = this.session(sessionId);
+    const r = s.router;
+    const floor = r.floorOverride ? null : r.floor;
+    if (floor !== null && tier < floor) throw new HttpError(409, `below the ${MODELS[floor].label} floor for this session; override the floor first`);
+    const ws = this.live.get(s.id);
+    if (ws) {
+      if (mode === "summary" && !ws.sessionId) mode = "full";
+      await this.replace(s, ws, tier, mode, "manual switch");
+    }
+    if (mode === "summary") r.contextTokens = DEFAULT_CONFIG.summaryTokens;
+    r.tier = tier;
+    r.turnsSinceSwitch = 0;
+    if (r.pinned !== null) r.pinned = tier; // a manual switch on a pinned session moves the pin
+    s.status = "idle";
+    s.lastReason = `manual switch to ${MODELS[tier].label} (${mode})`;
+    s.messages.push({ role: "system", text: `Switched to ${MODELS[tier].label} by user (${mode} handoff).`, at: new Date().toISOString() });
+    this.changed(s.id);
+    return s;
+  }
+
+  pin(sessionId: string, tier: Tier | null): SessionRecord {
+    const s = this.session(sessionId);
+    s.router.pinned = tier;
+    s.messages.push({ role: "system", text: tier === null ? "Pin removed; automatic routing is on." : `Pinned to ${MODELS[tier].label}. Automatic routing is off (the security/schema floor still applies).`, at: new Date().toISOString() });
+    this.changed(s.id);
+    return s;
+  }
+
+  overrideFloor(sessionId: string, on: boolean): SessionRecord {
+    const s = this.session(sessionId);
+    s.router.floorOverride = on;
+    s.floorOverrideAt = on ? new Date().toISOString() : null;
+    const msg = on ? "Security/schema floor lifted for this session by user. This is logged." : "Security/schema floor restored.";
+    s.messages.push({ role: "system", text: msg, at: new Date().toISOString() });
+    console.warn(`[audit] ${new Date().toISOString()} session ${s.id}: ${msg}`);
+    this.changed(s.id);
+    return s;
+  }
+
+  /** Handoff sub-session (design §5.3): run one task on another model; post the result back. */
+  async handoff(sessionId: string, tier: Tier, task: string): Promise<SessionRecord> {
+    const parent = this.session(sessionId);
+    const floor = parent.router.floorOverride ? null : parent.router.floor;
+    if (floor !== null && tier < floor) throw new HttpError(409, `sub-sessions can't go below the ${MODELS[floor].label} floor of this session`);
+    const child = this.createSession(parent.projectId, { title: `↳ ${task.slice(0, 50)}`, pin: tier, parentId: parent.id });
+    child.router.floor = parent.router.floor;
+    parent.messages.push({ role: "system", text: `Started sub-session on ${MODELS[tier].label}: ${task}`, at: new Date().toISOString() });
+    this.changed(parent.id);
+    void this.send(child.id, task)
+      .then(() => {
+        const last = [...child.messages].reverse().find((m) => m.role === "assistant");
+        parent.messages.push({ role: "system", text: `Sub-session result (${MODELS[tier].label}, $${child.costUSD.toFixed(4)}):\n${last?.text ?? "(no text)"}`, at: new Date().toISOString() });
+        this.changed(parent.id);
+      })
+      .catch((e: unknown) => {
+        parent.messages.push({ role: "system", text: `Sub-session failed: ${e instanceof Error ? e.message : String(e)}`, at: new Date().toISOString() });
+        this.changed(parent.id);
+      });
+    return child;
+  }
+
+  // ---------- spend ----------
+
+  spend(): { byProject: Record<string, { total: number; sessions: number; turns: number; byModel: Record<string, number> }>; total: number } {
+    const byProject: Record<string, { total: number; sessions: number; turns: number; byModel: Record<string, number> }> = {};
+    let total = 0;
+    for (const s of this.sessions.values()) {
+      const p = (byProject[s.projectId] ??= { total: 0, sessions: 0, turns: 0, byModel: {} });
+      p.sessions += 1;
+      for (const t of s.turns) {
+        p.total += t.costUSD;
+        p.turns += 1;
+        const label = MODELS[t.tier].label;
+        p.byModel[label] = (p.byModel[label] ?? 0) + t.costUSD;
+        total += t.costUSD;
+      }
+    }
+    return { byProject, total };
+  }
+
+  async closeAll(): Promise<void> {
+    if (this.saveTimer) this.flush();
+    await Promise.all([...this.live.values()].map((w) => w.close().catch(() => undefined)));
+    this.live.clear();
+  }
+
+  // ---------- internals ----------
+
+  private spawn(s: SessionRecord, tier: Tier, effort: Effort): WrappedSession {
+    const p = this.project(s.projectId);
+    // Resume our own conversation after a restart; fork an imported Claude Code session.
+    const resumeFrom = s.claudeSessionId
+      ? { sessionId: s.claudeSessionId, fork: false }
+      : s.importedFrom
+        ? { sessionId: s.importedFrom, fork: true }
+        : undefined;
+    const ws = new WrappedSession({ cwd: p.path || process.cwd(), tier, effort, ...(this.queryFn ? { queryFn: this.queryFn } : {}) }, resumeFrom);
+    this.live.set(s.id, ws);
+    return ws;
+  }
+
+  private async replace(s: SessionRecord, ws: WrappedSession, tier: Tier, mode: HandoffMode, reason: string): Promise<WrappedSession> {
+    const next = await ws.forceStopAndSwitch(tier, mode, reason);
+    this.live.set(s.id, next);
+    return next;
+  }
+}
+
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function sanitizePolicy(p: Policy): Policy {
+  const num = (v: unknown, lo: number, hi: number, d: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+  };
+  return {
+    margin: num(p.margin, 0, 10, DEFAULT_POLICY.margin),
+    minTurnsBetweenSwitches: Math.round(num(p.minTurnsBetweenSwitches, 0, 50, DEFAULT_POLICY.minTurnsBetweenSwitches)),
+    maxTier: Math.round(num(p.maxTier, 0, 3, 3)) as Tier,
+    budgetUSD: num(p.budgetUSD, 0, 1e6, 0),
+  };
+}
