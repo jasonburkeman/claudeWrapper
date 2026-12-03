@@ -3,9 +3,9 @@
 // because the sessions it drives can edit files and run commands.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { explainFailure, HttpError, SessionManager } from "./manager.js";
@@ -14,7 +14,8 @@ import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
 import { authStatus, type AuthInfo } from "./auth.js";
-import { DemoGitHub, GitHubConnector, defaultCloneDir, defaultSecretsPath } from "./github.js";
+import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
+import { insideWorkspace, pushWork, recapFromMessages, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -30,10 +31,27 @@ export interface ServerOptions {
   auth?: () => Promise<AuthInfo>;
   /** GitHub connector (tests). Default: demo sample data in demo mode, else the local secrets file. */
   github?: GitHubConnector;
+  /** Hosted mode (Cloudflare container): see src/hosted.ts. */
+  hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
 }
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
-  const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, { validatePaths: !opts.demo });
+  const hosted = opts.hosted ?? null;
+  const github = opts.github ?? (hosted ? new ManagedGitHub() : opts.demo ? new DemoGitHub() : new GitHubConnector(opts.storePath ? defaultSecretsPath() : null));
+  if (hosted) mkdirSync(hosted.workspace, { recursive: true });
+  const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, {
+    validatePaths: !opts.demo,
+    ...(hosted ? {
+      hosted: {
+        workspace: hosted.workspace,
+        monthlyBudgetUSD: hosted.monthlyBudgetUSD,
+        ...(hosted.onFlush ? { onFlush: hosted.onFlush } : {}),
+        reclone: async (p) => { await github.clone(p.repo!, dirname(p.path), basename(p.path)); },
+        afterTurn: (dir, sessionId, turn) => pushWork(dir, sessionId, turn, hosted.git),
+        recap: (messages) => recapFromMessages(messages),
+      },
+    } : {}),
+  });
   const discover = async (dir?: string): Promise<ScanResult> => {
     if (opts.discover) {
       const r = await opts.discover(dir);
@@ -47,7 +65,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   };
   if (opts.demo && manager.listProjects().length === 0) await seedDemo(manager);
 
-  const github = opts.github ?? (opts.demo ? new DemoGitHub() : new GitHubConnector(opts.storePath ? defaultSecretsPath() : null));
   const token = randomBytes(24).toString("hex");
   const clients = new Set<ServerResponse>();
   const broadcast = (event: string, data: unknown) => {
@@ -75,14 +92,20 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
-    if (host !== "127.0.0.1" && host !== "localhost") throw new HttpError(403, "local access only");
+    if (hosted) {
+      // The Worker checks the Cloudflare Access login, then forwards with this secret. Nothing else gets in.
+      if (req.url === "/healthz") { res.writeHead(200, { "content-type": "text/plain" }); res.end("ok"); return; }
+      if (hosted.upstreamSecret && req.headers["x-cw-upstream"] !== hosted.upstreamSecret) throw new HttpError(403, "requests must come through the dashboard's Cloudflare Worker");
+    } else {
+      const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+      if (host !== "127.0.0.1" && host !== "localhost") throw new HttpError(403, "local access only");
+    }
     const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
     const path = url.pathname;
 
     // Static UI. The token is injected into the page so only this page can call the API.
     if (req.method === "GET" && (path === "/" || path === "/index.html")) {
-      const html = readFileSync(join(WEB, "index.html"), "utf8").replace("__CW_TOKEN__", token).replace("__CW_MODE__", opts.demo ? "demo" : "live");
+      const html = readFileSync(join(WEB, "index.html"), "utf8").replace("__CW_TOKEN__", token).replace("__CW_MODE__", hosted ? "hosted" : opts.demo ? "demo" : "live");
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(html);
       return;
@@ -111,6 +134,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     // GET /api/auth[?fresh=1] : which credentials live sessions will use, and how to fix them
     if (req.method === "GET" && path === "/api/auth") {
       if (opts.demo) return send(res, 200, { demo: true });
+      if (hosted) return send(res, 200, { hosted: true, loggedIn: true, using: "the Anthropic API key stored in Cloudflare" });
       return send(res, 200, await checkAuth(url.searchParams.get("fresh") === "1"));
     }
 
@@ -118,7 +142,9 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "POST" && path === "/api/selfcheck") {
       const steps: { name: string; ok: boolean; detail: string }[] = [];
       const projectId = str(body.projectId) || undefined;
-      if (!opts.demo) {
+      if (hosted) {
+        steps.push({ name: "Running on the hosted dashboard", ok: true, detail: `projects live in ${hosted.workspace}; the API key and GitHub token are added by the Cloudflare Worker` });
+      } else if (!opts.demo) {
         const a = await checkAuth(true);
         steps.push({ name: "Claude Code is installed", ok: a.checked, detail: a.checked ? "found the copy bundled with the app" : (a.error ?? "not found") });
         steps.push({ name: "Signed in", ok: a.loggedIn, detail: a.loggedIn ? `using ${a.using}` : `not signed in: run ${a.loginCommand}` });
@@ -137,7 +163,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
     // Connectors. The GitHub token goes in once and never comes back out: only a masked hint does.
     if (req.method === "GET" && path === "/api/connectors") {
-      return send(res, 200, { github: github.status(), defaultCloneDir: defaultCloneDir() });
+      return send(res, 200, { github: github.status(), defaultCloneDir: hosted ? hosted.workspace : defaultCloneDir(), hosted: Boolean(hosted) });
     }
     if (path === "/api/connectors/github") {
       if (req.method === "POST") return send(res, 200, await github.connect(str(body.token)));
@@ -148,15 +174,19 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
     // POST /api/clone {repo, parentDir, folderName?, name?} : clone, then add as a project
     if (req.method === "POST" && path === "/api/clone") {
-      const r = await github.clone(str(body.repo), str(body.parentDir), str(body.folderName) || undefined);
+      const parentDir = hosted ? (str(body.parentDir) || hosted.workspace) : str(body.parentDir);
+      if (hosted && !insideWorkspace(hosted.workspace, parentDir)) throw new HttpError(400, `On the hosted dashboard repos are cloned into ${hosted.workspace}`);
+      const r = await github.clone(str(body.repo), parentDir, str(body.folderName) || undefined);
       const imp = manager.importProject(r.path, str(body.name) || undefined);
+      manager.setProjectRepo(imp.project.id, parseRepo(r.fullName));
       return send(res, 201, { ...imp, clonedTo: r.path, fullName: r.fullName });
     }
 
     // GET /api/state
     if (req.method === "GET" && path === "/api/state") {
       return send(res, 200, {
-        mode: opts.demo ? "demo" : "live",
+        mode: hosted ? "hosted" : opts.demo ? "demo" : "live",
+        hosted: hosted ? { workspace: hosted.workspace, monthlyBudgetUSD: hosted.monthlyBudgetUSD, monthSpend: manager.monthSpend() } : null,
         priceTable: PRICE_TABLE_VERSION,
         models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
         ui: manager.uiState(),
@@ -167,6 +197,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
     // GET /api/discover[?dir=] : Claude Code projects/sessions on this machine (read-only)
     if (req.method === "GET" && path === "/api/discover") {
+      // Hosted: there are no Claude Code sessions or project folders to find; projects come from GitHub.
+      if (hosted) return send(res, 200, { error: null, report: null, projects: [] });
       const dir = url.searchParams.get("dir") ?? undefined;
       let found: DiscoveredProject[] = [];
       let report: ScanResult["report"] | null = null;
@@ -205,6 +237,12 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
     // GET /api/folders[?path=] : subfolder names for the add-project folder browser (read-only)
     if (req.method === "GET" && path === "/api/folders") {
+      if (hosted) {
+        const want = url.searchParams.get("path") || hosted.workspace;
+        if (!insideWorkspace(hosted.workspace, want)) throw new HttpError(403, `the hosted dashboard can only browse ${hosted.workspace}`);
+        const l = listFolders(want);
+        return send(res, 200, { ...l, places: [{ label: "Workspace", path: hosted.workspace }], parent: l.parent && insideWorkspace(hosted.workspace, l.parent) ? l.parent : null });
+      }
       return send(res, 200, listFolders(url.searchParams.get("path")));
     }
     // POST /api/ui {lastProjectId}
@@ -253,7 +291,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     throw new HttpError(404, "not found");
   }
 
-  await new Promise<void>((resolve) => server.listen(opts.port, "127.0.0.1", resolve));
+  // Hosted: listen on all interfaces inside the container; only the Worker can reach it, with the secret.
+  await new Promise<void>((resolve) => server.listen(opts.port, hosted ? "0.0.0.0" : "127.0.0.1", resolve));
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   return {

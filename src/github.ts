@@ -141,7 +141,7 @@ export class GitHubConnector {
     return { path: target, fullName };
   }
 
-  private token(): string | null {
+  protected token(): string | null {
     return this.read().github?.token ?? null;
   }
 
@@ -251,5 +251,28 @@ export class DemoGitHub extends GitHubConnector {
     clonePath(parentDir.replace(/^[A-Za-z]:\\/, "/demo/"), name); // same validation rules
     const winSep = /^[A-Za-z]:\\/.test(parentDir) ? "\\" : "/";
     return { path: `${parentDir.replace(/[\\/]+$/, "")}${winSep}${name}`, fullName };
+  }
+}
+
+/**
+ * Hosted mode: the GitHub token is a Cloudflare secret that the Worker adds to outbound requests, so
+ * the app inside the container never holds it. The connector always reports "connected" and uses a
+ * placeholder that the Worker replaces; connecting or removing a token here isn't possible.
+ */
+export class ManagedGitHub extends GitHubConnector {
+  constructor(fetchFn?: FetchFn, git?: GitRunner) {
+    super(null, fetchFn, git);
+  }
+  override status(): ConnectorStatus {
+    return { id: "github", connected: true, login: "token set on the server", tokenHint: null, savedAt: null };
+  }
+  override async connect(): Promise<ConnectorStatus> {
+    throw new HttpError(400, "On the hosted dashboard the GitHub token is a Cloudflare secret (GITHUB_TOKEN). Change it with: npx wrangler secret put GITHUB_TOKEN");
+  }
+  override disconnect(): ConnectorStatus {
+    throw new HttpError(400, "On the hosted dashboard the GitHub token is a Cloudflare secret. Remove it with: npx wrangler secret delete GITHUB_TOKEN");
+  }
+  protected override token(): string {
+    return "managed-by-worker";
   }
 }

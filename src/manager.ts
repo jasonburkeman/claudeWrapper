@@ -12,6 +12,7 @@ import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
 import { pathKey } from "./discover.js";
+import { insideWorkspace } from "./hosted.js";
 
 export interface Policy {
   /** Down-switch margin (design §5.1). */
@@ -28,9 +29,27 @@ export interface Project {
   name: string;
   path: string;
   policy: Policy;
-  /** Keep chat transcripts on disk (opt-in; design §10). */
+  /** Keep chat transcripts on disk (opt-in; design §10). Always on in hosted mode. */
   logTranscripts: boolean;
   createdAt: string;
+  /** GitHub repo (owner/name) this folder was cloned from. Hosted mode clones it again after a restart. */
+  repo?: string | null;
+}
+
+/** Hosted mode (src/hosted.ts): what the manager does differently in a Cloudflare container. */
+export interface HostedOptions {
+  /** Projects must live inside this folder. */
+  workspace: string;
+  /** Hard cap on spend per calendar month, all projects together, USD. */
+  monthlyBudgetUSD: number;
+  /** Called after each save (uploads the state). */
+  onFlush?: () => void;
+  /** Clone a project's repo again when its folder is gone (container disk wiped). */
+  reclone?: (project: Project) => Promise<void>;
+  /** Commit and push Claude's changes after a turn. Returns a note for the chat, or null. */
+  afterTurn?: (dir: string, sessionId: string, turn: number) => Promise<{ ok: boolean; note: string } | null>;
+  /** Text that rebuilds context from the saved chat after a restart. */
+  recap?: (messages: ChatMessage[]) => string;
 }
 
 export interface TurnRecord {
@@ -102,11 +121,13 @@ export class SessionManager extends EventEmitter {
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
   private ui: UiState = { lastProjectId: null, projectRoots: [] };
+  /** Hosted: sessions whose Claude Code conversation was lost in a restart; the next turn starts from a recap. */
+  private needsRecap = new Set<string>();
 
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean } = {},
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions } = {},
   ) {
     super();
     this.load();
@@ -125,6 +146,11 @@ export class SessionManager extends EventEmitter {
       s.claudeSessionId ??= null;
       s.importedFrom ??= null;
       s.progress = null;
+      if (this.opts.hosted && s.claudeSessionId && s.messages.length) {
+        // Claude Code's own conversation file lived on the wiped disk; continue from the saved chat instead.
+        s.claudeSessionId = null;
+        this.needsRecap.add(s.id);
+      }
       this.sessions.set(s.id, s);
     }
   }
@@ -145,13 +171,14 @@ export class SessionManager extends EventEmitter {
       projects: [...this.projects.values()],
       sessions: [...this.sessions.values()].map((s) => {
         const p = this.projects.get(s.projectId);
-        return p?.logTranscripts ? s : { ...s, messages: [] };
+        return p?.logTranscripts || this.opts.hosted ? s : { ...s, messages: [] };
       }),
     };
     mkdirSync(dirname(this.storePath), { recursive: true });
     const tmp = `${this.storePath}.tmp`;
     writeFileSync(tmp, JSON.stringify(data, (_k, v) => (v === Infinity ? null : v), 2));
     renameSync(tmp, this.storePath);
+    this.opts.hosted?.onFlush?.();
   }
 
   private changed(sessionId?: string): void {
@@ -221,12 +248,22 @@ export class SessionManager extends EventEmitter {
     return { project: this.createProject(name?.trim() || fallback, path), created: true };
   }
 
+  /** Remember which GitHub repo a project folder came from (hosted mode clones it again after a restart). */
+  setProjectRepo(id: string, fullName: string | null): Project {
+    const p = this.project(id);
+    p.repo = fullName;
+    this.changed();
+    return p;
+  }
+
   findProjectByPath(path: string): Project | undefined {
     const key = pathKey(path);
     return [...this.projects.values()].find((p) => p.path && pathKey(p.path) === key);
   }
 
   private checkFolder(path: string): void {
+    const h = this.opts.hosted;
+    if (h && !insideWorkspace(h.workspace, path)) throw new HttpError(400, `On the hosted dashboard projects live in ${h.workspace}. Clone a repo from the Connectors tab to add one.`);
     if (!this.opts.validatePaths) return;
     const p = path.trim();
     if (!p) throw new HttpError(400, "a working folder is required in live mode (sessions run there)");
@@ -298,6 +335,12 @@ export class SessionManager extends EventEmitter {
     if (!text.trim()) throw new HttpError(400, "message is empty");
     this.precheck(sessionId);
     const project = this.project(s.projectId);
+    const hosted = this.opts.hosted;
+    if (hosted && project.path && !isDir(project.path) && project.repo && hosted.reclone) {
+      s.messages.push({ role: "system", text: `Cloning ${project.repo} again (the server restarted, so its copy was cleared). Earlier work is on this session's cw/ branch on GitHub.`, at: new Date().toISOString() });
+      this.changed(s.id);
+      await hosted.reclone(project);
+    }
     if (s.title === "New session") s.title = text.trim().slice(0, 60);
 
     const c = classify(text);
@@ -323,6 +366,11 @@ export class SessionManager extends EventEmitter {
     let outgoing = text;
     if (!ws) {
       ws = this.spawn(s, d.tier, d.effort);
+      if (this.needsRecap.has(s.id)) {
+        this.needsRecap.delete(s.id);
+        const recap = hosted?.recap?.(s.messages) ?? "";
+        if (recap) ws.pendingSeed = recap;
+      }
     } else if (d.switched && d.handoff === "summary") {
       ws = await this.replace(s, ws, d.tier, "summary", d.reason);
     } else {
@@ -425,6 +473,14 @@ export class SessionManager extends EventEmitter {
           sys(explainFailure(why, project.path));
         }
       }
+      if (hosted?.afterTurn && project.path) {
+        try {
+          const pushed = await hosted.afterTurn(project.path, s.id, s.turns.length);
+          if (pushed) sys(pushed.note);
+        } catch (e) {
+          sys(`Couldn't save Claude's changes to GitHub: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
       return rec;
     } catch (e) {
       this.live.delete(s.id);
@@ -473,6 +529,14 @@ export class SessionManager extends EventEmitter {
     const s = this.session(sessionId);
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     const p = this.project(s.projectId);
+    const h = this.opts.hosted;
+    if (h) {
+      const month = this.monthSpend();
+      if (month >= h.monthlyBudgetUSD) throw new HttpError(402, `This month's spend ($${month.toFixed(2)}) has reached the dashboard's monthly cap of $${h.monthlyBudgetUSD.toFixed(2)}. Raise CW_MONTHLY_BUDGET_USD in wrangler.jsonc and deploy again to continue.`);
+      const pm = this.monthSpend(p.id);
+      if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget in the Policy box to continue.`);
+      if (p.path && !isDir(p.path) && p.repo && h.reclone) return; // cloned again when the message is sent
+    }
     if (this.opts.validatePaths && p.path && !isDir(p.path)) {
       throw new HttpError(400, `The project folder ${p.path} doesn't exist any more (moved or renamed?). Update "Working folder" in the Policy box on the left, then send again.`);
     }
@@ -582,6 +646,17 @@ export class SessionManager extends EventEmitter {
       }
     }
     return { byProject, total };
+  }
+
+  /** USD spent in the current calendar month (UTC), for one project or all. */
+  monthSpend(projectId?: string): number {
+    const month = new Date().toISOString().slice(0, 7);
+    let total = 0;
+    for (const s of this.sessions.values()) {
+      if (projectId && s.projectId !== projectId) continue;
+      for (const t of s.turns) if (t.at.startsWith(month)) total += t.costUSD;
+    }
+    return total;
   }
 
   async closeAll(): Promise<void> {

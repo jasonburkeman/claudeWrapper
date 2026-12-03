@@ -75,8 +75,13 @@ function render() {
   const st = S.state;
   if (!st) return;
   const mb = $("mode-badge");
-  mb.textContent = st.mode === "demo" ? "DEMO · simulated Claude, no API calls" : "LIVE · real API calls";
-  mb.className = `pill ${st.mode}`;
+  mb.textContent = st.mode === "demo" ? "DEMO · simulated Claude, no API calls" : st.mode === "hosted" ? "HOSTED · cloned repos, real API calls" : "LIVE · real API calls";
+  mb.className = `pill ${st.mode === "hosted" ? "live" : st.mode}`;
+  const hn = $("hosted-note");
+  hn.classList.toggle("hidden", st.mode !== "hosted");
+  if (st.mode === "hosted" && st.hosted) {
+    hn.textContent = `Hosted dashboard: Claude works on copies of your GitHub repos, cloned from the Connectors tab. After every answer its changes are pushed to a cw/… branch on GitHub; review and merge them there. Chats, sessions and costs are saved privately in your Cloudflare account. This month: ${usd(st.hosted.monthSpend)} of the ${usd(st.hosted.monthlyBudgetUSD)} cap.`;
+  }
   $("total-spend").textContent = `Total spend ${usd(st.spend.total)} · prices ${st.priceTable}`;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
@@ -99,12 +104,17 @@ async function renderConnectors() {
   const gh = c.github;
   const card = h("section", { class: "card conn" });
   const head = h("div", { class: "row-head" },
-    h("div", {}, h("h3", {}, "GitHub"), h("div", { class: "muted small-text" }, "Read-only: lists your repos and clones one to this computer. No pushes, no pull requests.")),
-    h("span", { class: `pill ${gh.connected ? "live" : ""}` }, gh.connected ? `Connected as ${gh.login}` : "Not connected"));
+    h("div", {}, h("h3", {}, "GitHub"), h("div", { class: "muted small-text" }, c.hosted
+      ? "Lists your repos and clones one into the dashboard's workspace. Claude's changes are pushed to cw/… branches; you merge them on GitHub."
+      : "Read-only: lists your repos and clones one to this computer. No pushes, no pull requests.")),
+    h("span", { class: `pill ${gh.connected ? "live" : ""}` }, c.hosted ? "Token set in Cloudflare" : gh.connected ? `Connected as ${gh.login}` : "Not connected"));
   card.append(head);
 
+  if (gh.connected && c.hosted) {
+    card.append(h("div", { class: "muted small-text" }, "To change the token, run  npx wrangler secret put GITHUB_TOKEN  and deploy again."));
+  }
   if (gh.connected) {
-    card.append(h("div", { class: "conn-row" },
+    if (!c.hosted) card.append(h("div", { class: "conn-row" },
       h("span", { class: "muted small-text" }, "Token "), h("code", {}, gh.tokenHint), h("span", { class: "muted small-text" }, ` · saved ${ago(Date.parse(gh.savedAt))}`),
       h("button", { class: "btn small danger", onclick: () => guard(async () => { await api("DELETE", "/api/connectors/github"); toast("GitHub token removed from this computer"); renderConnectors(); }) }, "Remove")));
     const search = h("input", { type: "search", placeholder: "Search your repos" });
@@ -237,7 +247,7 @@ function renderPickerList() {
   ul.append(h("li", { class: "group" }, "Your projects"));
   if (added.length) added.forEach((it) => ul.append(opt(it)));
   else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
-  const addable = notAdded.filter((it) => it.exists || window.CW.mode !== "live");
+  const addable = notAdded.filter((it) => it.exists || window.CW.mode === "demo");
   ul.append(h("li", { class: "group group-row" }, h("span", {}, "Found on this computer"),
     addable.length > 1 ? h("button", { class: "btn small", onclick: () => addAll(addable) }, `Add all ${addable.length}`) : ""));
   if (S.found?.loading) ul.append(h("li", { class: "group" }, "Scanning…"));
@@ -271,7 +281,7 @@ function addAll(items) {
 function pick(it) {
   guard(async () => {
     if (it.kind === "added") return chooseProject(it.id);
-    if (it.exists === false && window.CW.mode === "live") throw new Error(`${it.path} no longer exists on this computer, so it can't be added.`);
+    if (it.exists === false && window.CW.mode !== "demo") throw new Error(`${it.path} no longer exists on this computer, so it can't be added.`);
     const r = await api("POST", "/api/import", { path: it.path, name: it.name });
     const f = S.found?.projects.find((x) => x.path === it.path);
     if (f) f.projectId = r.project.id;
@@ -650,7 +660,7 @@ $("import-projects").onclick = () => guard(async () => {
           btn.textContent = "Added ✓";
           btn.disabled = true;
         }) }, "Add");
-    if (gone && !p.projectId && window.CW.mode === "live") { btn.disabled = true; btn.title = "Folder no longer exists"; }
+    if (gone && !p.projectId && window.CW.mode !== "demo") { btn.disabled = true; btn.title = "Folder no longer exists"; }
     list.append(h("li", {},
       h("div", { class: "ip" }, h("div", { class: "pname" }, p.name), h("div", { class: "muted small-text" }, p.path), h("div", { class: "muted small-text" }, gone ? "Folder no longer exists on this computer" : p.sessionCount ? `${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"} · last used ${ago(p.lastModified)}` : "Opened in Claude Code; no saved sessions left")),
       btn,
@@ -754,7 +764,7 @@ function projectDialog() {
 
     $("dlg-body").replaceChildren(
       h("label", {}, "Folder Claude Code has used", found),
-      h("label", {}, window.CW.mode === "live" ? "Working folder (must exist; sessions run here)" : "Working folder (sessions run here)",
+      h("label", {}, window.CW.mode !== "demo" ? "Working folder (must exist; sessions run here)" : "Working folder (sessions run here)",
         h("div", { class: "fb-row" }, path, browseBtn)),
       browser,
       h("label", {}, "Name", name),
