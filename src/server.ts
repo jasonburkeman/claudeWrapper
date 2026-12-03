@@ -89,6 +89,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         mode: opts.demo ? "demo" : "live",
         priceTable: PRICE_TABLE_VERSION,
         models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
+        ui: manager.uiState(),
         projects: manager.listProjects(),
         sessions: manager.listSessions().map(({ messages: _m, ...rest }) => rest),
         spend: manager.spend(),
@@ -109,6 +110,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
           sessions: p.sessions.slice(0, 50).map((x) => ({ ...x, continued: continued.has(x.sessionId) })),
         })),
       });
+    }
+    // POST /api/ui {lastProjectId}
+    if (req.method === "POST" && path === "/api/ui") {
+      return send(res, 200, manager.setLastProject(body.lastProjectId ? str(body.lastProjectId) : null));
     }
     // POST /api/import {path, name?}
     if (req.method === "POST" && path === "/api/import") {

@@ -146,3 +146,19 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .import-list .ip { min-width: 0; }
 .import-list .ip div { overflow: hidden; text-overflow: ellipsis; }
 .empty-help { padding: 8px 10px; font-size: 13px; }
+
+.picker { position: relative; }
+.picker-btn { display: inline-flex; gap: 6px; align-items: baseline; max-width: 420px; }
+.picker-btn strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.picker-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(520px, 92vw); padding: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.picker-panel input { width: 100%; }
+.picker-list { list-style: none; margin: 8px 0; padding: 0; max-height: 55vh; overflow-y: auto; }
+.picker-list .group { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 8px 8px 4px; cursor: default; }
+.picker-list .opt { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+.picker-list .opt:hover, .picker-list .opt.focus { background: var(--chip); }
+.picker-list .opt.current { outline: 1px solid var(--accent); }
+.picker-list .opt .p-main { min-width: 0; }
+.picker-list .opt .p-path { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-list .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.picker-list .tag.new { color: var(--accent); border-color: var(--accent); }
+.picker-foot { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-top: 8px; }

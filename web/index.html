@@ -11,6 +11,19 @@
   <header class="topbar">
     <div class="brand">claudeWrapper <span class="muted">command center</span></div>
     <span id="mode-badge" class="pill"></span>
+    <div class="picker" id="picker">
+      <button id="picker-btn" class="btn picker-btn" aria-haspopup="listbox" aria-expanded="false">
+        <span class="muted small-text">Project</span> <strong id="picker-label">Choose a project</strong> <span aria-hidden="true">▾</span>
+      </button>
+      <div id="picker-panel" class="picker-panel card hidden">
+        <input id="picker-search" type="search" placeholder="Search projects by name or folder" autocomplete="off">
+        <ul id="picker-list" class="picker-list" role="listbox"></ul>
+        <div class="picker-foot">
+          <button id="picker-new" class="btn small">+ Add a folder…</button>
+          <button id="picker-rescan" class="btn small">Rescan this computer</button>
+        </div>
+      </div>
+    </div>
     <nav class="tabs">
       <button data-view="sessions" class="tab active">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>

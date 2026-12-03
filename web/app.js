@@ -2,7 +2,9 @@
 // All dynamic text goes through textContent (via h()) so model output can't inject HTML.
 
 const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
-const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null, cc: {} };
+const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null, cc: {}, found: null, pickerFocus: 0 };
+const LAST_KEY = "cw.lastProjectId";
+function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
 const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
 // ---------- helpers ----------
@@ -47,7 +49,10 @@ async function guard(fn) {
 // ---------- data ----------
 async function refresh() {
   S.state = await api("GET", "/api/state");
-  if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) S.projectId = S.state.projects[0]?.id ?? null;
+  if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) {
+    const remembered = [S.state.ui?.lastProjectId, storedProject()].find((id) => id && S.state.projects.some((p) => p.id === id));
+    S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
+  }
   if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
   render();
 }
@@ -78,14 +83,124 @@ function render() {
   if (S.view === "sessions") { renderSessions(); renderSession(); } else renderCosts();
 }
 
+// ---------- project picker ----------
+function chooseProject(id) {
+  if (S.projectId !== id) { S.sessionId = null; S.session = null; S.preview = null; }
+  S.projectId = id;
+  try { localStorage.setItem(LAST_KEY, id); } catch { /* private window: server copy still works */ }
+  api("POST", "/api/ui", { lastProjectId: id }).catch(() => undefined);
+  closePicker();
+  render();
+}
+
+async function loadFound(force) {
+  if (S.found && !force) return;
+  S.found = { loading: true, projects: [] };
+  renderPickerList();
+  try {
+    const r = await api("GET", "/api/discover");
+    S.found = { loading: false, projects: r.projects, error: r.error };
+  } catch (e) {
+    S.found = { loading: false, projects: [], error: e.message };
+  }
+  renderPickerList();
+}
+
+function pickerItems() {
+  const q = $("picker-search").value.trim().toLowerCase();
+  const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
+  const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
+  const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified }));
+  return { added, notAdded };
+}
+
+function renderPickerList() {
+  if ($("picker-panel").classList.contains("hidden")) return;
+  const { added, notAdded } = pickerItems();
+  const all = [...added, ...notAdded];
+  S.pickerFocus = Math.min(S.pickerFocus, Math.max(all.length - 1, 0));
+  const ul = $("picker-list");
+  ul.replaceChildren();
+  let i = 0;
+  const opt = (it) => {
+    const idx = i++;
+    return h("li", {
+      class: `opt ${idx === S.pickerFocus ? "focus" : ""} ${it.id === S.projectId ? "current" : ""}`, role: "option",
+      onmouseenter: () => { S.pickerFocus = idx; },
+      onclick: () => pick(it),
+    },
+      h("div", { class: "p-main" }, h("div", {}, it.name), h("div", { class: "p-path" }, it.path || "no folder")),
+      it.kind === "added"
+        ? h("span", { class: "tag" }, `${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
+        : h("span", { class: "tag new" }, `not added · ${it.sessions} Claude Code session${it.sessions === 1 ? "" : "s"}`),
+    );
+  };
+  ul.append(h("li", { class: "group" }, "Your projects"));
+  if (added.length) added.forEach((it) => ul.append(opt(it)));
+  else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
+  ul.append(h("li", { class: "group" }, "Found on this computer (Claude Code)"));
+  if (S.found?.loading) ul.append(h("li", { class: "group" }, "Scanning…"));
+  else if (S.found?.error) ul.append(h("li", { class: "group" }, `Couldn't scan: ${S.found.error}`));
+  else if (notAdded.length) notAdded.forEach((it) => ul.append(opt(it)));
+  else ul.append(h("li", { class: "group" }, "Nothing else found"));
+}
+
+function pick(it) {
+  guard(async () => {
+    if (it.kind === "added") return chooseProject(it.id);
+    const r = await api("POST", "/api/import", { path: it.path, name: it.name });
+    const f = S.found?.projects.find((x) => x.path === it.path);
+    if (f) f.projectId = r.project.id;
+    await refresh();
+    chooseProject(r.project.id);
+    toast(`Added ${r.project.name}`);
+  });
+}
+
+function openPicker() {
+  $("picker-panel").classList.remove("hidden");
+  $("picker-btn").setAttribute("aria-expanded", "true");
+  $("picker-search").value = "";
+  S.pickerFocus = 0;
+  renderPickerList();
+  $("picker-search").focus();
+  loadFound(false);
+}
+function closePicker() {
+  $("picker-panel").classList.add("hidden");
+  $("picker-btn").setAttribute("aria-expanded", "false");
+}
+
+$("picker-btn").onclick = (e) => { e.stopPropagation(); $("picker-panel").classList.contains("hidden") ? openPicker() : closePicker(); };
+$("picker-panel").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", closePicker);
+$("picker-search").addEventListener("input", () => { S.pickerFocus = 0; renderPickerList(); });
+$("picker-search").addEventListener("keydown", (e) => {
+  const { added, notAdded } = pickerItems();
+  const all = [...added, ...notAdded];
+  if (e.key === "ArrowDown") { e.preventDefault(); S.pickerFocus = Math.min(S.pickerFocus + 1, all.length - 1); renderPickerList(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); S.pickerFocus = Math.max(S.pickerFocus - 1, 0); renderPickerList(); }
+  else if (e.key === "Enter") { e.preventDefault(); if (all[S.pickerFocus]) pick(all[S.pickerFocus]); }
+  else if (e.key === "Escape") { closePicker(); $("picker-btn").focus(); }
+});
+$("picker-rescan").onclick = () => loadFound(true);
+$("picker-new").onclick = () => { closePicker(); $("new-project").click(); };
+
+function renderPickerLabel() {
+  const p = S.state.projects.find((x) => x.id === S.projectId);
+  $("picker-label").textContent = p ? p.name : "Choose a project";
+  $("picker-btn").title = p ? p.path : "";
+}
+
 function renderProjects() {
+  renderPickerLabel();
   const ul = $("project-list");
   ul.replaceChildren();
   for (const p of S.state.projects) {
     const sp = S.state.spend.byProject[p.id]?.total ?? 0;
     const budget = p.policy.budgetUSD;
     const ratio = budget ? Math.min(sp / budget, 1) : 0;
-    ul.append(h("li", { class: p.id === S.projectId ? "active" : "", onclick: () => { S.projectId = p.id; S.sessionId = null; S.session = null; render(); } },
+    ul.append(h("li", { class: p.id === S.projectId ? "active" : "", onclick: () => chooseProject(p.id) },
       h("div", { class: "pname" }, p.name),
       h("div", { class: "muted small-text" }, `${usd(sp)}${budget ? ` of ${usd(budget)} budget` : ""} · ${p.path || "no path"}`),
       budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
@@ -332,11 +447,12 @@ $("import-projects").onclick = () => guard(async () => {
   if (!r.projects.length && !r.error) list.append(h("li", { class: "muted" }, "No Claude Code sessions found in your user folder (.claude\\projects). Use + New to add a folder instead."));
   for (const p of r.projects) {
     const btn = p.projectId
-      ? h("button", { class: "btn small", onclick: () => { S.projectId = p.projectId; d.close(); } }, "Open")
+      ? h("button", { class: "btn small", onclick: () => { d.close(); chooseProject(p.projectId); } }, "Open")
       : h("button", { class: "btn small primary", onclick: () => guard(async () => {
           const res = await api("POST", "/api/import", { path: p.path, name: p.name });
           p.projectId = res.project.id;
-          S.projectId = res.project.id;
+          S.found = null;
+          chooseProject(res.project.id);
           btn.textContent = "Added ✓";
           btn.disabled = true;
         }) }, "Add");
@@ -354,8 +470,8 @@ $("new-project").onclick = () => guard(async () => {
   ]);
   if (!v) return;
   const p = await api("POST", "/api/projects", v);
-  S.projectId = p.id;
   await refresh();
+  chooseProject(p.id);
 });
 
 $("new-session").onclick = () => guard(async () => {

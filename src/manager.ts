@@ -74,10 +74,16 @@ export interface SessionRecord {
   importedFrom: string | null;
 }
 
+export interface UiState {
+  /** Project chosen in the picker last time, restored on the next start. */
+  lastProjectId: string | null;
+}
+
 interface Persisted {
   version: 1;
   projects: Project[];
   sessions: SessionRecord[];
+  ui?: UiState;
 }
 
 export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0 };
@@ -89,6 +95,7 @@ export class SessionManager extends EventEmitter {
   private sessions = new Map<string, SessionRecord>();
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
+  private ui: UiState = { lastProjectId: null };
 
   constructor(
     private readonly queryFn: QueryFn | undefined,
@@ -105,6 +112,7 @@ export class SessionManager extends EventEmitter {
     if (!this.storePath || !existsSync(this.storePath)) return;
     const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Persisted;
     for (const p of data.projects) this.projects.set(p.id, p);
+    if (data.ui) this.ui = { lastProjectId: data.ui.lastProjectId ?? null };
     for (const s of data.sessions) {
       s.status = s.status === "running" ? "stopped" : s.status; // a restart ends running turns
       s.router.turnsSinceSwitch ??= Infinity;
@@ -126,6 +134,7 @@ export class SessionManager extends EventEmitter {
     if (!this.storePath) return;
     const data: Persisted = {
       version: 1,
+      ui: this.ui,
       projects: [...this.projects.values()],
       sessions: [...this.sessions.values()].map((s) => {
         const p = this.projects.get(s.projectId);
@@ -141,6 +150,19 @@ export class SessionManager extends EventEmitter {
   private changed(sessionId?: string): void {
     this.emit("update", { sessionId: sessionId ?? null });
     this.save();
+  }
+
+  // ---------- UI state ----------
+
+  uiState(): UiState {
+    return { ...this.ui };
+  }
+
+  setLastProject(projectId: string | null): UiState {
+    if (projectId !== null) this.project(projectId);
+    this.ui.lastProjectId = projectId;
+    this.save();
+    return this.uiState();
   }
 
   // ---------- projects ----------

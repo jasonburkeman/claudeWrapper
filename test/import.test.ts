@@ -110,3 +110,33 @@ test("API: discover, import and continue", async () => {
     await srv.close();
   }
 });
+
+test("the last chosen project is remembered across restarts", async () => {
+  const store = join(mkdtempSync(join(tmpdir(), "cw-ui-")), "state.json");
+  const a = new SessionManager(mockQuery(), store);
+  const p1 = a.createProject("one", "");
+  const p2 = a.createProject("two", "");
+  a.setLastProject(p2.id);
+  assert.throws(() => a.setLastProject("nope"), /not found/);
+  await a.closeAll();
+  const b = new SessionManager(mockQuery(), store);
+  assert.equal(b.uiState().lastProjectId, p2.id);
+  assert.notEqual(p1.id, p2.id);
+});
+
+test("API: /api/ui stores the picker choice and /api/state returns it", async () => {
+  const srv = await startServer({ port: 0, demo: true, storePath: null });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(new URL(path, srv.url), { method, headers: { "content-type": "application/json", "x-cw-token": srv.token }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, data: (await res.json()) as any };
+  };
+  try {
+    const st = (await call("GET", "/api/state")).data;
+    const target = st.projects[1].id;
+    assert.equal((await call("POST", "/api/ui", { lastProjectId: target })).status, 200);
+    assert.equal((await call("GET", "/api/state")).data.ui.lastProjectId, target);
+    assert.equal((await call("POST", "/api/ui", { lastProjectId: "missing" })).status, 404);
+  } finally {
+    await srv.close();
+  }
+});
