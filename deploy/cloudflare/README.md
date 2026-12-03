@@ -58,8 +58,10 @@ You need: a Cloudflare account with **claudecommandcenter.com** on Cloudflare DN
 Run these in your claudeWrapper folder. `wrangler secret put` asks for each value; paste it and press Enter.
 
 ```powershell
-cd <your claudeWrapper folder>
+cd C:\dev\claudeWrapper          # your claudeWrapper folder
+git checkout main
 git pull
+Test-Path .\wrangler.jsonc        # must say True. If False, stop: you're in the wrong folder or branch
 npm install
 npx wrangler login
 npx wrangler r2 bucket create claudewrapper-state
@@ -71,6 +73,8 @@ npx wrangler secret put ACCESS_AUD
 npx wrangler secret put ALLOWED_EMAIL
 ```
 
+- Run every command from the folder that holds `wrangler.jsonc` (the top of the repo). The Worker is named **claudewrapper** there.
+- If wrangler shows "Detected Project Settings" or asks "What framework is your application using?", press **Ctrl+C**. It means wrangler didn't find `wrangler.jsonc`, so it's trying to make a different, static site. Go back to the first lines above.
 - `npx wrangler login` opens your browser once to sign in to Cloudflare.
 - `npx wrangler deploy` builds the container with Docker. The first build takes several minutes.
 - For `ACCESS_TEAM_DOMAIN`, paste only the domain, for example `yourteam.cloudflareaccess.com`.

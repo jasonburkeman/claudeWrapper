@@ -93,7 +93,7 @@ New-Item -ItemType Directory -Force C:\dev | Out-Null
 cd C:\dev
 git clone https://github.com/jasonburkeman/claudeWrapper.git
 cd claudeWrapper
-git checkout claude/project-thread-0faczo  # until PR #2 is merged; then use main
+git checkout main
 npm install
 npm test
 
