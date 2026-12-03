@@ -951,3 +951,10 @@ $("toggle-turns").onclick = () => {
   applyTurnsPanel();
 };
 applyTurnsPanel();
+
+// Remember whether the "Claude Code sessions in this folder" list is open (it sits under the chat).
+(function () {
+  const box = $("cc-sessions");
+  try { const v = localStorage.getItem("cw.ccOpen"); if (v !== null) box.open = v === "1"; } catch { /* ignore */ }
+  box.addEventListener("toggle", () => { try { localStorage.setItem("cw.ccOpen", box.open ? "1" : "0"); } catch { /* ignore */ } });
+})();
