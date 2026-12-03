@@ -1,0 +1,176 @@
+// Command-center web server (design §3). Local only: binds 127.0.0.1, checks the Host header
+// (DNS rebinding) and requires a per-run token on every API call (cross-site requests),
+// because the sessions it drives can edit files and run commands.
+
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
+import { HttpError, SessionManager } from "./manager.js";
+import { mockQuery } from "./mock.js";
+import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
+import { seedDemo } from "./demo.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const WEB = join(here, "..", "web");
+
+export interface ServerOptions {
+  port: number;
+  demo: boolean;
+  storePath: string | null;
+}
+
+export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
+  const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath);
+  if (opts.demo && manager.listProjects().length === 0) await seedDemo(manager);
+
+  const token = randomBytes(24).toString("hex");
+  const clients = new Set<ServerResponse>();
+  const broadcast = (event: string, data: unknown) => {
+    const line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const c of clients) c.write(line);
+  };
+  manager.on("update", (d) => broadcast("update", d));
+  manager.on("delta", (d) => broadcast("delta", d));
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e: unknown) => {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error(e);
+      send(res, status, { error: e instanceof Error ? e.message : String(e) });
+    });
+  });
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+    if (host !== "127.0.0.1" && host !== "localhost") throw new HttpError(403, "local access only");
+    const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+    const path = url.pathname;
+
+    // Static UI. The token is injected into the page so only this page can call the API.
+    if (req.method === "GET" && (path === "/" || path === "/index.html")) {
+      const html = readFileSync(join(WEB, "index.html"), "utf8").replace("__CW_TOKEN__", token).replace("__CW_MODE__", opts.demo ? "demo" : "live");
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(html);
+      return;
+    }
+    if (req.method === "GET" && (path === "/app.js" || path === "/style.css")) {
+      res.writeHead(200, { "content-type": path.endsWith(".js") ? "text/javascript" : "text/css", "cache-control": "no-store" });
+      res.end(readFileSync(join(WEB, path.slice(1))));
+      return;
+    }
+
+    if (!path.startsWith("/api/")) throw new HttpError(404, "not found");
+    const given = req.headers["x-cw-token"] ?? url.searchParams.get("token");
+    if (given !== token) throw new HttpError(401, "missing or wrong token; reload the page");
+
+    if (req.method === "GET" && path === "/api/events") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      res.write(": connected\n\n");
+      clients.add(res);
+      req.on("close", () => clients.delete(res));
+      return;
+    }
+
+    const parts = path.split("/").filter(Boolean); // ["api", ...]
+    const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : {};
+
+    // GET /api/state
+    if (req.method === "GET" && path === "/api/state") {
+      return send(res, 200, {
+        mode: opts.demo ? "demo" : "live",
+        priceTable: PRICE_TABLE_VERSION,
+        models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
+        projects: manager.listProjects(),
+        sessions: manager.listSessions().map(({ messages: _m, ...rest }) => rest),
+        spend: manager.spend(),
+      });
+    }
+    // POST /api/projects
+    if (req.method === "POST" && path === "/api/projects") {
+      return send(res, 201, manager.createProject(str(body.name), str(body.path), {}, Boolean(body.logTranscripts)));
+    }
+    // PATCH /api/projects/:id
+    if (req.method === "PATCH" && parts[1] === "projects" && parts[2] && parts.length === 3) {
+      return send(res, 200, manager.updateProject(parts[2], body as never));
+    }
+    // POST /api/sessions
+    if (req.method === "POST" && path === "/api/sessions") {
+      return send(res, 201, manager.createSession(str(body.projectId), { title: str(body.title), pin: tierOrNull(body.pin) }));
+    }
+    if (parts[1] === "sessions" && parts[2]) {
+      const id = parts[2];
+      const action = parts[3];
+      if (req.method === "GET" && !action) return send(res, 200, manager.session(id));
+      if (req.method === "GET" && action === "preview") return send(res, 200, manager.preview(id, tier(url.searchParams.get("tier"))));
+      if (req.method === "POST" && action === "send") {
+        const text = str(body.text);
+        const s = manager.session(id);
+        if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
+        void manager.send(id, text).catch((e: unknown) => console.error(`[send ${id}]`, e instanceof Error ? e.message : e));
+        return send(res, 202, { accepted: true });
+      }
+      if (req.method === "POST" && action === "stop") { await manager.stop(id); return send(res, 200, manager.session(id)); }
+      if (req.method === "POST" && action === "switch") return send(res, 200, await manager.forceSwitch(id, tier(body.tier), body.mode === "summary" ? "summary" : "full"));
+      if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
+      if (req.method === "POST" && action === "override-floor") return send(res, 200, manager.overrideFloor(id, body.on !== false));
+      if (req.method === "POST" && action === "handoff") return send(res, 201, await manager.handoff(id, tier(body.tier), str(body.task)));
+    }
+    throw new HttpError(404, "not found");
+  }
+
+  await new Promise<void>((resolve) => server.listen(opts.port, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : opts.port;
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    manager,
+    token,
+    close: async () => {
+      for (const c of clients) c.end();
+      await manager.closeAll();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  };
+}
+
+function send(res: ServerResponse, status: number, data: unknown): void {
+  if (res.headersSent) return;
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(data, (_k, v) => (v === Infinity ? null : v)));
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 1_000_000) throw new HttpError(413, "request too large");
+  }
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  } catch {
+    throw new HttpError(400, "invalid JSON");
+  }
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function tier(v: unknown): Tier {
+  const t = typeof v === "string" ? parseTier(v) : typeof v === "number" ? parseTier(String(v)) : undefined;
+  if (t === undefined) throw new HttpError(400, "tier must be haiku, sonnet, opus, fable or 0-3");
+  return t;
+}
+
+function tierOrNull(v: unknown): Tier | null {
+  return v === null || v === undefined || v === "" || v === "off" ? null : tier(v);
+}
+
+export function defaultStorePath(demo: boolean): string | null {
+  return demo ? null : join(homedir(), ".claudewrapper", "state.json");
+}

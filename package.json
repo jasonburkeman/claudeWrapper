@@ -4,20 +4,27 @@
   "private": true,
   "description": "Routes Claude sessions across Haiku, Sonnet, Opus and Fable with per-turn effort control",
   "type": "module",
-  "bin": { "cw": "dist/cli.js" },
-  "engines": { "node": ">=22" },
+  "bin": {
+    "cw": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
+    "start": "tsx src/cli.ts serve",
+    "demo": "tsx src/cli.ts serve --demo",
+    "live": "tsx src/cli.ts serve --live",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "cw": "tsx src/cli.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.335"
+    "@anthropic-ai/claude-agent-sdk": "0.3.335",
+    "tsx": "^4.19.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "tsx": "^4.19.0",
     "typescript": "^5.7.0"
   }
 }

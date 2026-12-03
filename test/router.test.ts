@@ -66,7 +66,7 @@ test("up: escalation signal forces the switch", () => {
 test("down: held within K turns of the last switch (anti-thrash)", () => {
   const d = route(base({ tier: 2, turnsSinceSwitch: 1 }), classify("rename x"));
   assert.equal(d.switched, false);
-  assert.match(d.reason, /switched 1 turn/);
+  assert.match(d.reason, /last switch was 2 turn/);
 });
 
 test("down: held when not at a natural boundary", () => {

@@ -1,0 +1,375 @@
+// claudeWrapper command center. Plain JS, no build step.
+// All dynamic text goes through textContent (via h()) so model output can't inject HTML.
+
+const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
+const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null };
+
+// ---------- helpers ----------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+const $ = (id) => document.getElementById(id);
+const usd = (n) => "$" + (n ?? 0).toFixed(n >= 1 ? 2 : 4);
+const pct = (n) => Math.round((n ?? 0) * 100) + "%";
+const tierChip = (t) => h("span", { class: `tier t${t}` }, TIERS[t]);
+const num = (n) => (n ?? 0).toLocaleString();
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "content-type": "application/json", "x-cw-token": window.CW.token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), 4000);
+}
+async function guard(fn) {
+  try { await fn(); } catch (e) { toast(e.message); }
+}
+
+// ---------- data ----------
+async function refresh() {
+  S.state = await api("GET", "/api/state");
+  if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) S.projectId = S.state.projects[0]?.id ?? null;
+  if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
+  render();
+}
+
+function lastCacheHit(s) {
+  const t = s.turns[s.turns.length - 1];
+  return t ? t.cacheHit : null;
+}
+function sessionCacheHit(s) {
+  let read = 0, all = 0;
+  for (const t of s.turns) { read += t.tokens.cacheRead; all += t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite; }
+  return all ? read / all : null;
+}
+
+// ---------- render ----------
+function render() {
+  const st = S.state;
+  if (!st) return;
+  const mb = $("mode-badge");
+  mb.textContent = st.mode === "demo" ? "DEMO · simulated Claude, no API calls" : "LIVE · real API calls";
+  mb.className = `pill ${st.mode}`;
+  $("total-spend").textContent = `Total spend ${usd(st.spend.total)} · prices ${st.priceTable}`;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
+  $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
+  $("view-costs").classList.toggle("hidden", S.view !== "costs");
+  renderProjects();
+  renderPolicy();
+  if (S.view === "sessions") { renderSessions(); renderSession(); } else renderCosts();
+}
+
+function renderProjects() {
+  const ul = $("project-list");
+  ul.replaceChildren();
+  for (const p of S.state.projects) {
+    const sp = S.state.spend.byProject[p.id]?.total ?? 0;
+    const budget = p.policy.budgetUSD;
+    const ratio = budget ? Math.min(sp / budget, 1) : 0;
+    ul.append(h("li", { class: p.id === S.projectId ? "active" : "", onclick: () => { S.projectId = p.id; S.sessionId = null; S.session = null; render(); } },
+      h("div", { class: "pname" }, p.name),
+      h("div", { class: "muted small-text" }, `${usd(sp)}${budget ? ` of ${usd(budget)} budget` : ""} · ${p.path || "no path"}`),
+      budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
+    ));
+  }
+  if (!S.state.projects.length) ul.append(h("li", { class: "muted" }, "No projects yet."));
+}
+
+function renderPolicy() {
+  const box = $("policy");
+  const p = S.state.projects.find((x) => x.id === S.projectId);
+  if (!p) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const field = (label, input) => h("label", {}, label, input);
+  const marginIn = h("input", { type: "number", step: "0.1", min: "0", value: p.policy.margin });
+  const turnsIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.minTurnsBetweenSwitches });
+  const budgetIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.budgetUSD });
+  const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
+  const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
+  const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
+  box.replaceChildren(
+    h("h4", {}, `Policy · ${p.name}`),
+    field("Working folder", pathIn),
+    field("Highest auto model", maxSel),
+    field("Down-switch margin", marginIn),
+    field("Turns between switches", turnsIn),
+    field("Budget (USD)", budgetIn),
+    field("Save transcripts", logIn),
+    h("p", { class: "muted small-text" }, "Security and schema work always gets Opus or higher, even above the highest auto model."),
+    h("button", { class: "btn small", onclick: () => guard(async () => {
+      await api("PATCH", `/api/projects/${p.id}`, {
+        path: pathIn.value, logTranscripts: logIn.checked,
+        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value) },
+      });
+      toast("Policy saved");
+      await refresh();
+    }) }, "Save policy"),
+  );
+}
+
+function renderSessions() {
+  const p = S.state.projects.find((x) => x.id === S.projectId);
+  $("sessions-title").textContent = p ? `Sessions · ${p.name}` : "Sessions";
+  $("new-session").disabled = !p;
+  const tb = $("session-rows");
+  tb.replaceChildren();
+  const rows = S.state.sessions.filter((s) => s.projectId === S.projectId);
+  for (const s of rows) {
+    const hit = sessionCacheHit(s);
+    tb.append(h("tr", { class: s.id === S.sessionId ? "active" : "", onclick: () => openSession(s.id) },
+      h("td", {}, s.title),
+      h("td", {}, tierChip(s.router.tier), s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null),
+      h("td", {}, s.router.effort),
+      h("td", { class: `status-${s.status}` }, s.status),
+      h("td", {}, hit === null ? "–" : pct(hit)),
+      h("td", {}, usd(s.costUSD)),
+      h("td", { class: "reason" }, s.lastReason),
+    ));
+  }
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? "No sessions yet. Start one with + New session." : "Create a project first.")));
+}
+
+function renderSession() {
+  const box = $("session-view");
+  const s = S.session;
+  if (!s || s.projectId !== S.projectId) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  $("sv-title").textContent = s.title;
+  const r = s.router;
+  const floorActive = r.floor !== null && !r.floorOverride;
+  $("sv-badges").replaceChildren(...[
+    tierChip(r.tier),
+    h("span", { class: "pill" }, `effort ${r.effort}`),
+    h("span", { class: `pill status-${s.status}` }, s.status),
+    r.pinned !== null ? h("span", { class: "pill" }, `pinned ${TIERS[r.pinned]}`) : h("span", { class: "pill" }, "auto-routing"),
+    floorActive ? h("span", { class: "pill" }, `floor ${TIERS[r.floor]} (security/schema)`) : null,
+    r.floorOverride ? h("span", { class: "pill red" }, "FLOOR OVERRIDDEN") : null,
+    h("span", { class: "pill" }, `context ${num(r.contextTokens)} tok`),
+    h("span", { class: "pill" }, `cost ${usd(s.costUSD)}`),
+    s.parentId ? h("span", { class: "pill" }, "sub-session") : null,
+  ].filter(Boolean));
+  $("sv-reason").textContent = `Last decision: ${s.lastReason}`;
+  $("btn-stop").disabled = s.status !== "running";
+  $("btn-floor").textContent = r.floorOverride ? "Restore floor" : "Override floor";
+  $("btn-floor").disabled = r.floor === null;
+  fillTierSelect($("sel-switch"), r.tier, false);
+  fillTierSelect($("sel-pin"), r.pinned, true);
+  $("msg").disabled = s.status === "running";
+  renderPreview();
+  renderChat(s);
+  renderTurns(s);
+}
+
+function fillTierSelect(sel, current, withOff) {
+  const keep = sel.value;
+  sel.replaceChildren(
+    ...(withOff ? [h("option", { value: "off" }, "No pin")] : []),
+    ...TIERS.map((t, i) => h("option", { value: String(i) }, t)),
+  );
+  sel.value = keep && [...sel.options].some((o) => o.value === keep) ? keep : current === null ? "off" : String(current);
+}
+
+function renderChat(s) {
+  const chat = $("chat");
+  const atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 40;
+  chat.replaceChildren(...s.messages.map((m) => h("div", { class: `msg ${m.role}` },
+    m.role === "assistant" ? h("div", { class: "meta" }, m.tier !== undefined ? TIERS[m.tier] : "") : null,
+    m.text || (m.role === "assistant" ? "…" : ""),
+  )));
+  if (!s.messages.length) chat.append(h("div", { class: "muted" }, S.state.mode === "demo" ? "Demo mode: replies are simulated. Try a security question, then a simple rename, and watch the model badge." : "Send a message to start."));
+  if (atBottom) chat.scrollTop = chat.scrollHeight;
+}
+
+function renderTurns(s) {
+  const tb = $("turn-rows");
+  tb.replaceChildren(...s.turns.map((t, i) => h("tr", { title: t.reason },
+    h("td", {}, i + 1, t.switched ? (t.direction === "up" ? " ↑" : " ↓") : ""),
+    h("td", {}, tierChip(t.tier)),
+    h("td", {}, t.effort),
+    h("td", {}, num(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite)),
+    h("td", {}, pct(t.cacheHit)),
+    h("td", {}, num(t.tokens.output)),
+    h("td", {}, usd(t.costUSD)),
+  )));
+  if (!s.turns.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, "No turns yet.")));
+}
+
+function renderPreview() {
+  const box = $("switch-preview");
+  const pv = S.preview;
+  if (!pv || !S.session || pv.sessionId !== S.session.id) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const doSwitch = (mode) => guard(async () => {
+    await api("POST", `/api/sessions/${S.session.id}/switch`, { tier: pv.tier, mode });
+    S.preview = null;
+    toast(`Switched to ${TIERS[pv.tier]} (${mode})`);
+    await refresh();
+  });
+  box.replaceChildren(
+    h("strong", {}, `Switch to ${TIERS[pv.tier]}`),
+    h("div", { class: "small-text" },
+      `Context is ${num(pv.contextTokens)} tokens. The new model starts with a cold cache. `,
+      `Full history ≈ ${usd(pv.fullCost)}`,
+      pv.summaryCost !== null ? `; summary handoff ≈ ${usd(pv.summaryCost)} (cheaper, but drops detail)` : "",
+      S.session.status === "running" ? ". The running turn will be force stopped first." : ".",
+    ),
+    pv.blockedByFloor
+      ? h("div", { class: "small-text", style: "color:var(--danger)" }, `Blocked: this session has a ${TIERS[pv.floor]} floor for security/schema work. Override the floor first.`)
+      : h("div", { class: "opts" },
+          h("button", { class: `btn ${pv.recommended === "full" ? "primary" : ""}`, onclick: () => doSwitch("full") }, `Switch with full history (${usd(pv.fullCost)})`),
+          pv.summaryCost !== null ? h("button", { class: `btn ${pv.recommended === "summary" ? "primary" : ""}`, onclick: () => doSwitch("summary") }, `Switch with summary (${usd(pv.summaryCost)})`) : null,
+          h("button", { class: "btn", onclick: () => { S.preview = null; renderPreview(); } }, "Cancel"),
+        ),
+  );
+}
+
+function renderCosts() {
+  const box = $("costs");
+  const st = S.state;
+  const cards = st.projects.map((p) => {
+    const sp = st.spend.byProject[p.id] ?? { total: 0, sessions: 0, turns: 0, byModel: {} };
+    const sessions = st.sessions.filter((s) => s.projectId === p.id).sort((a, b) => b.costUSD - a.costUSD).slice(0, 5);
+    return h("div", { class: "card" },
+      h("h3", {}, p.name),
+      h("div", { class: "big" }, usd(sp.total)),
+      h("div", { class: "muted small-text" }, `${sp.sessions} sessions · ${sp.turns} turns${p.policy.budgetUSD ? ` · budget ${usd(p.policy.budgetUSD)}` : ""}`),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "Spend"))),
+        h("tbody", {}, Object.entries(sp.byModel).sort((a, b) => b[1] - a[1]).map(([m, v]) => h("tr", {}, h("td", {}, m), h("td", {}, usd(v)))))),
+      h("h4", { style: "margin-top:12px" }, "Top sessions"),
+      h("table", {}, h("tbody", {}, sessions.map((s) => h("tr", { onclick: () => { S.view = "sessions"; S.projectId = p.id; openSession(s.id); } }, h("td", {}, s.title), h("td", {}, usd(s.costUSD)))))),
+    );
+  });
+  box.replaceChildren(h("div", { class: "grid" }, cards.length ? cards : h("p", { class: "muted" }, "No projects yet.")));
+}
+
+// ---------- actions ----------
+async function openSession(id) {
+  S.sessionId = id;
+  S.preview = null;
+  S.session = await api("GET", `/api/sessions/${id}`);
+  render();
+}
+
+function dialog(title, fields) {
+  return new Promise((resolve) => {
+    const d = $("dlg");
+    $("dlg-title").textContent = title;
+    const inputs = {};
+    $("dlg-body").replaceChildren(...fields.map((f) => {
+      const input = f.type === "select"
+        ? h("select", {}, f.options.map(([v, l]) => h("option", { value: v, selected: v === f.value }, l)))
+        : f.type === "textarea" ? h("textarea", { rows: 4 }) : h("input", { type: "text", value: f.value ?? "", placeholder: f.placeholder ?? "" });
+      inputs[f.name] = input;
+      return h("label", {}, f.label, input);
+    }));
+    d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value])) : null);
+    d.showModal();
+  });
+}
+
+$("new-project").onclick = () => guard(async () => {
+  const v = await dialog("New project", [
+    { name: "name", label: "Name" },
+    { name: "path", label: "Working folder (sessions run here)", placeholder: "C:\\dev\\my-project" },
+  ]);
+  if (!v) return;
+  const p = await api("POST", "/api/projects", v);
+  S.projectId = p.id;
+  await refresh();
+});
+
+$("new-session").onclick = () => guard(async () => {
+  const pin = $("new-session-pin").value;
+  const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" ? null : Number(pin) });
+  await refresh();
+  await openSession(s.id);
+  $("msg").focus();
+});
+
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("msg").value.trim();
+  if (!text || !S.session) return;
+  guard(async () => {
+    await api("POST", `/api/sessions/${S.session.id}/send`, { text });
+    $("msg").value = "";
+  });
+};
+$("msg").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); }
+});
+
+$("btn-stop").onclick = () => guard(async () => { await api("POST", `/api/sessions/${S.session.id}/stop`); await refresh(); });
+
+$("btn-switch").onclick = () => guard(async () => {
+  const tier = Number($("sel-switch").value);
+  const pv = await api("GET", `/api/sessions/${S.session.id}/preview?tier=${tier}`);
+  S.preview = { ...pv, sessionId: S.session.id };
+  renderPreview();
+});
+
+$("btn-pin").onclick = () => guard(async () => {
+  const v = $("sel-pin").value;
+  await api("POST", `/api/sessions/${S.session.id}/pin`, { tier: v === "off" ? null : Number(v) });
+  await refresh();
+});
+
+$("btn-floor").onclick = () => guard(async () => {
+  const on = !S.session.router.floorOverride;
+  if (on && !confirm("Lift the security/schema floor for this session? The router may then use cheaper models for security or schema work. This is logged.")) return;
+  await api("POST", `/api/sessions/${S.session.id}/override-floor`, { on });
+  await refresh();
+});
+
+$("btn-handoff").onclick = () => guard(async () => {
+  const v = await dialog("Sub-session", [
+    { name: "tier", label: "Model for the sub-task", type: "select", value: "0", options: TIERS.map((t, i) => [String(i), t]) },
+    { name: "task", label: "Task (runs separately; the result is posted back here)", type: "textarea" },
+  ]);
+  if (!v || !v.task.trim()) return;
+  await api("POST", `/api/sessions/${S.session.id}/handoff`, { tier: Number(v.tier), task: v.task });
+  toast("Sub-session started");
+  await refresh();
+});
+
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => { S.view = b.dataset.view; render(); }; });
+
+// ---------- live updates ----------
+let pending = false;
+function scheduleRefresh() {
+  if (pending) return;
+  pending = true;
+  setTimeout(() => { pending = false; refresh().catch((e) => toast(e.message)); }, 150);
+}
+function connect() {
+  const es = new EventSource(`/api/events?token=${encodeURIComponent(window.CW.token)}`);
+  es.addEventListener("update", scheduleRefresh);
+  es.addEventListener("delta", (e) => {
+    const d = JSON.parse(e.data);
+    if (S.session && d.sessionId === S.session.id) {
+      const last = [...S.session.messages].reverse().find((m) => m.role === "assistant");
+      if (last) { last.text += d.text; renderChat(S.session); }
+    }
+  });
+  es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+}
+
+refresh().then(connect).catch((e) => toast(e.message));

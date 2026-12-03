@@ -175,9 +175,9 @@ The price table is a versioned JSON file.
 | Language | TypeScript (Node 22) |
 | Agent runtime | Claude Agent SDK (TypeScript) |
 | Side-calls | Anthropic TypeScript SDK (Messages API) |
-| Server | Fastify with SSE for streaming |
-| UI | React + Vite |
-| Store | SQLite (better-sqlite3) |
+| Server | Node `http` with SSE for streaming (no framework needed yet) |
+| UI | Plain HTML/JS, no build step (React + Vite later if the UI outgrows it) |
+| Store | JSON file in the user's home folder (SQLite later; `better-sqlite3` needs native build tools on Windows) |
 | Auth | `ant auth login` profile or `ANTHROPIC_API_KEY` |
 
 ## 9. Phases

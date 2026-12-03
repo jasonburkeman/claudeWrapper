@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>claudeWrapper</title>
+  <link rel="stylesheet" href="/style.css">
+  <script>window.CW = { token: "__CW_TOKEN__", mode: "__CW_MODE__" };</script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">claudeWrapper <span class="muted">command center</span></div>
+    <span id="mode-badge" class="pill"></span>
+    <nav class="tabs">
+      <button data-view="sessions" class="tab active">Sessions</button>
+      <button data-view="costs" class="tab">Costs</button>
+    </nav>
+    <div id="total-spend" class="muted"></div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="side-head">
+        <h2>Projects</h2>
+        <button id="new-project" class="btn small">+ New</button>
+      </div>
+      <ul id="project-list" class="project-list"></ul>
+      <section id="policy" class="policy card hidden"></section>
+    </aside>
+
+    <main id="main">
+      <section id="view-sessions">
+        <div class="row-head">
+          <h2 id="sessions-title">Sessions</h2>
+          <div class="row-actions">
+            <select id="new-session-pin" title="Start pinned to a model (optional)">
+              <option value="">Auto-route</option>
+              <option value="0">Pin Haiku</option>
+              <option value="1">Pin Sonnet</option>
+              <option value="2">Pin Opus</option>
+              <option value="3">Pin Fable</option>
+            </select>
+            <button id="new-session" class="btn">+ New session</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="sessions">
+            <thead><tr><th>Session</th><th>Model</th><th>Effort</th><th>Status</th><th>Cache hit</th><th>Cost</th><th>Last decision</th></tr></thead>
+            <tbody id="session-rows"></tbody>
+          </table>
+        </div>
+
+        <section id="session-view" class="card hidden">
+          <div class="sv-head">
+            <div>
+              <h3 id="sv-title"></h3>
+              <div id="sv-badges" class="badges"></div>
+              <div id="sv-reason" class="muted small-text"></div>
+            </div>
+            <div class="controls">
+              <button id="btn-stop" class="btn danger">Force stop</button>
+              <div class="ctl-group">
+                <select id="sel-switch"></select>
+                <button id="btn-switch" class="btn">Switch…</button>
+              </div>
+              <div class="ctl-group">
+                <select id="sel-pin"></select>
+                <button id="btn-pin" class="btn">Set pin</button>
+              </div>
+              <button id="btn-handoff" class="btn">Sub-session…</button>
+              <button id="btn-floor" class="btn warn"></button>
+            </div>
+          </div>
+
+          <div id="switch-preview" class="preview hidden"></div>
+
+          <div class="sv-body">
+            <div class="chat-col">
+              <div id="chat" class="chat" aria-live="polite"></div>
+              <form id="composer" class="composer">
+                <textarea id="msg" rows="2" placeholder="Message. The router picks the model and effort for each turn."></textarea>
+                <button class="btn primary" type="submit">Send</button>
+              </form>
+            </div>
+            <div class="timeline-col">
+              <h4>Turns</h4>
+              <div class="table-wrap">
+                <table class="turns">
+                  <thead><tr><th>#</th><th>Model</th><th>Effort</th><th>Tokens in</th><th>Cache</th><th>Out</th><th>$</th></tr></thead>
+                  <tbody id="turn-rows"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-costs" class="hidden">
+        <h2>Costs</h2>
+        <div id="costs"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="dlg">
+    <form method="dialog" id="dlg-form">
+      <h3 id="dlg-title"></h3>
+      <div id="dlg-body"></div>
+      <div class="dlg-actions">
+        <button value="cancel" class="btn">Cancel</button>
+        <button value="ok" id="dlg-ok" class="btn primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

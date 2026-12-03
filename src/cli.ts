@@ -12,6 +12,8 @@ import { classify } from "./classify.js";
 import { MODELS, parseTier, type Tier } from "./models.js";
 import { route, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession } from "./session.js";
+import { spawn } from "node:child_process";
+import { defaultStorePath, startServer } from "./server.js";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -131,11 +133,35 @@ async function cmdChat(args: string[]): Promise<void> {
   await session?.close();
 }
 
+async function cmdServe(args: string[]): Promise<void> {
+  const hasKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+  const demo = args.includes("--demo") || (!args.includes("--live") && !hasKey);
+  const port = Number(flag(args, "--port") ?? process.env.CW_PORT ?? 4317);
+  const srv = await startServer({ port, demo, storePath: defaultStorePath(demo) });
+  stdout.write(`claudeWrapper command center (${demo ? "DEMO mode: simulated Claude, no API calls" : "LIVE mode: real API calls, real cost"})\n`);
+  if (demo && !args.includes("--demo")) stdout.write("No ANTHROPIC_API_KEY found, so starting in demo mode. Set the key and use --live for real sessions.\n");
+  stdout.write(`Open ${srv.url}  (Ctrl+C to stop)\n`);
+  if (!args.includes("--no-open")) openBrowser(srv.url);
+  const shutdown = () => { void srv.close().then(() => exit(0)); };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+function openBrowser(url: string): void {
+  try {
+    const [cmd, cmdArgs] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+    spawn(cmd as string, cmdArgs as string[], { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
+  } catch {
+    // Opening a browser is a convenience; the URL is printed either way.
+  }
+}
+
 async function main(): Promise<void> {
   const [cmd, ...rest] = argv.slice(2);
   if (cmd === "route") return cmdRoute(rest);
   if (cmd === "chat") return cmdChat(rest);
-  stdout.write('usage:\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n');
+  if (cmd === "serve") return cmdServe(rest);
+  stdout.write('usage:\n  cw serve [--demo | --live] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n');
   exit(cmd ? 1 : 0);
 }
 
