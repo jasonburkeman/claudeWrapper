@@ -136,3 +136,13 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--panel); padding: 8px 14px; border-radius: 8px; max-width: 90vw; }
+
+.cc { margin-top: 16px; }
+.cc summary { cursor: pointer; font-weight: 600; }
+.cc table { margin-top: 8px; }
+.cc td.title { white-space: normal; }
+.import-list { list-style: none; padding: 0; margin: 0; max-height: 60vh; overflow-y: auto; min-width: min(560px, 80vw); }
+.import-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.import-list .ip { min-width: 0; }
+.import-list .ip div { overflow: hidden; text-overflow: ellipsis; }
+.empty-help { padding: 8px 10px; font-size: 13px; }

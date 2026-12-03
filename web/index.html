@@ -22,7 +22,10 @@
     <aside class="sidebar">
       <div class="side-head">
         <h2>Projects</h2>
-        <button id="new-project" class="btn small">+ New</button>
+        <div class="row-actions">
+          <button id="import-projects" class="btn small" title="Find projects you've used with Claude Code on this computer">Import</button>
+          <button id="new-project" class="btn small">+ New</button>
+        </div>
       </div>
       <ul id="project-list" class="project-list"></ul>
       <section id="policy" class="policy card hidden"></section>
@@ -49,6 +52,12 @@
             <tbody id="session-rows"></tbody>
           </table>
         </div>
+
+        <details id="cc-sessions" class="card cc hidden" open>
+          <summary>Claude Code sessions in this folder <span id="cc-count" class="muted"></span></summary>
+          <p class="muted small-text">Sessions you ran in Claude Code itself. "Continue with routing" picks one up here on a copy; the original stays as it was.</p>
+          <div class="table-wrap"><table class="cc-table"><tbody id="cc-rows"></tbody></table></div>
+        </details>
 
         <section id="session-view" class="card hidden">
           <div class="sv-head">

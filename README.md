@@ -6,6 +6,29 @@ wrapper around claude to control model
 - [Design](docs/design.md): Agent SDK sessions, command center, two-way switching with hysteresis, force stop + switch, cost tracking
 - [Skill proposal](docs/skill-proposal.md): extending `model-effort-check`
 
+## How to use (Windows PowerShell)
+
+**1. Try it with sample data (no API key, no cost)**
+```powershell
+cd C:\dev\claudeWrapper
+npm run demo
+```
+Demo mode shows two made-up projects and saves nothing. Press Ctrl+C to stop it.
+
+**2. Use it with your own projects (live)**
+```powershell
+cd C:\dev\claudeWrapper
+$env:ANTHROPIC_API_KEY = "sk-ant-..."     # or set it once with: setx ANTHROPIC_API_KEY "sk-ant-..."
+npm run live
+```
+Then in the browser:
+1. **Add a project.** Either click **Import** to pick a folder you've already used with Claude Code, or click **+ New** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist.
+2. **Start a session.** Click **+ New session**, type in the box at the bottom and press Enter. Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
+3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue with routing**. The wrapper works on a copy, so the original session in Claude Code is left unchanged.
+4. **Steer it** with the buttons above the chat: Force stop, Switch… (shows the cost first), Set pin, Sub-session…, Override floor.
+
+Projects, sessions and costs are saved in `%USERPROFILE%\.claudewrapper\state.json` and come back after a restart, including each session's conversation with Claude. Live mode uses your API key and costs real money; the Costs tab shows what you've spent.
+
 ## Command center (web UI)
 
 One command starts it and opens your browser. Without an API key it runs in **demo mode**: simulated Claude, sample projects and sessions, no API calls, no cost.

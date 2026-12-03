@@ -2,13 +2,14 @@
 // turn log, and the control plane (pin, force stop, switch, handoff sub-session, floor override).
 
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { classify } from "./classify.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
+import { pathKey } from "./discover.js";
 
 export interface Policy {
   /** Down-switch margin (design §5.1). */
@@ -67,6 +68,10 @@ export interface SessionRecord {
   messages: ChatMessage[];
   lastReason: string;
   floorOverrideAt: string | null;
+  /** Agent SDK session id of the live conversation, so it can be resumed after a restart. */
+  claudeSessionId: string | null;
+  /** Claude Code session this was continued from (forked; the original is never modified). */
+  importedFrom: string | null;
 }
 
 interface Persisted {
@@ -88,6 +93,7 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
+    private readonly opts: { validatePaths?: boolean } = {},
   ) {
     super();
     this.load();
@@ -102,28 +108,34 @@ export class SessionManager extends EventEmitter {
     for (const s of data.sessions) {
       s.status = s.status === "running" ? "stopped" : s.status; // a restart ends running turns
       s.router.turnsSinceSwitch ??= Infinity;
+      s.claudeSessionId ??= null;
+      s.importedFrom ??= null;
       this.sessions.set(s.id, s);
     }
   }
 
   private save(): void {
+    if (!this.storePath || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.flush(), 200);
+  }
+
+  /** Write state now (also called on shutdown so the last change isn't lost). */
+  flush(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     if (!this.storePath) return;
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      const data: Persisted = {
-        version: 1,
-        projects: [...this.projects.values()],
-        sessions: [...this.sessions.values()].map((s) => {
-          const p = this.projects.get(s.projectId);
-          return p?.logTranscripts ? s : { ...s, messages: [] };
-        }),
-      };
-      mkdirSync(dirname(this.storePath!), { recursive: true });
-      const tmp = `${this.storePath}.tmp`;
-      writeFileSync(tmp, JSON.stringify(data, (_k, v) => (v === Infinity ? null : v), 2));
-      renameSync(tmp, this.storePath!);
-    }, 200);
+    const data: Persisted = {
+      version: 1,
+      projects: [...this.projects.values()],
+      sessions: [...this.sessions.values()].map((s) => {
+        const p = this.projects.get(s.projectId);
+        return p?.logTranscripts ? s : { ...s, messages: [] };
+      }),
+    };
+    mkdirSync(dirname(this.storePath), { recursive: true });
+    const tmp = `${this.storePath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, (_k, v) => (v === Infinity ? null : v), 2));
+    renameSync(tmp, this.storePath);
   }
 
   private changed(sessionId?: string): void {
@@ -139,6 +151,7 @@ export class SessionManager extends EventEmitter {
 
   createProject(name: string, path: string, policy: Partial<Policy> = {}, logTranscripts = false): Project {
     if (!name.trim()) throw new HttpError(400, "project name is required");
+    this.checkFolder(path);
     const p: Project = { id: randomUUID(), name: name.trim(), path: path.trim(), policy: { ...DEFAULT_POLICY, ...policy }, logTranscripts, createdAt: new Date().toISOString() };
     this.projects.set(p.id, p);
     this.changed();
@@ -148,11 +161,36 @@ export class SessionManager extends EventEmitter {
   updateProject(id: string, patch: { name?: string; path?: string; policy?: Partial<Policy>; logTranscripts?: boolean }): Project {
     const p = this.project(id);
     if (patch.name !== undefined) p.name = patch.name.trim() || p.name;
-    if (patch.path !== undefined) p.path = patch.path.trim();
+    if (patch.path !== undefined) {
+      this.checkFolder(patch.path);
+      p.path = patch.path.trim();
+    }
     if (patch.logTranscripts !== undefined) p.logTranscripts = patch.logTranscripts;
     if (patch.policy) p.policy = sanitizePolicy({ ...p.policy, ...patch.policy });
     this.changed();
     return p;
+  }
+
+  /** Add a folder found on this machine as a project, or return the existing one for it. */
+  importProject(path: string, name?: string): { project: Project; created: boolean } {
+    const existing = this.findProjectByPath(path);
+    if (existing) return { project: existing, created: false };
+    const fallback = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+    return { project: this.createProject(name?.trim() || fallback, path), created: true };
+  }
+
+  findProjectByPath(path: string): Project | undefined {
+    const key = pathKey(path);
+    return [...this.projects.values()].find((p) => p.path && pathKey(p.path) === key);
+  }
+
+  private checkFolder(path: string): void {
+    if (!this.opts.validatePaths) return;
+    const p = path.trim();
+    if (!p) throw new HttpError(400, "a working folder is required in live mode (sessions run there)");
+    let ok = false;
+    try { ok = statSync(p).isDirectory(); } catch { ok = false; }
+    if (!ok) throw new HttpError(400, `folder not found: ${p}`);
   }
 
   project(id: string): Project {
@@ -175,7 +213,7 @@ export class SessionManager extends EventEmitter {
     return s;
   }
 
-  createSession(projectId: string, opts: { title?: string; pin?: Tier | null; parentId?: string | null } = {}): SessionRecord {
+  createSession(projectId: string, opts: { title?: string; pin?: Tier | null; parentId?: string | null; resumeFrom?: string | null } = {}): SessionRecord {
     this.project(projectId);
     const s: SessionRecord = {
       id: randomUUID(),
@@ -193,7 +231,14 @@ export class SessionManager extends EventEmitter {
       messages: [],
       lastReason: "not started",
       floorOverrideAt: null,
+      claudeSessionId: null,
+      importedFrom: opts.resumeFrom ?? null,
     };
+    if (s.importedFrom) {
+      s.messages.push({ role: "system", text: "Continuing an existing Claude Code session. The wrapper works on a copy (fork), so the original session is left unchanged. Its earlier messages aren't shown here.", at: s.createdAt });
+      s.lastReason = "continued from Claude Code";
+      s.router.contextTokens = 20_000; // unknown until the first turn; a moderate guess keeps switch previews honest
+    }
     this.sessions.set(s.id, s);
     this.changed(s.id);
     return s;
@@ -281,6 +326,7 @@ export class SessionManager extends EventEmitter {
       };
       s.turns.push(rec);
       s.costUSD += end.costUSD;
+      if (ws.sessionId) s.claudeSessionId = ws.sessionId;
       r.contextTokens = ws.contextTokens || r.contextTokens;
       r.atBoundary = end.ok;
       if (s.status === "running") s.status = "idle";
@@ -399,6 +445,7 @@ export class SessionManager extends EventEmitter {
   }
 
   async closeAll(): Promise<void> {
+    if (this.saveTimer) this.flush();
     await Promise.all([...this.live.values()].map((w) => w.close().catch(() => undefined)));
     this.live.clear();
   }
@@ -407,7 +454,13 @@ export class SessionManager extends EventEmitter {
 
   private spawn(s: SessionRecord, tier: Tier, effort: Effort): WrappedSession {
     const p = this.project(s.projectId);
-    const ws = new WrappedSession({ cwd: p.path || process.cwd(), tier, effort, ...(this.queryFn ? { queryFn: this.queryFn } : {}) });
+    // Resume our own conversation after a restart; fork an imported Claude Code session.
+    const resumeFrom = s.claudeSessionId
+      ? { sessionId: s.claudeSessionId, fork: false }
+      : s.importedFrom
+        ? { sessionId: s.importedFrom, fork: true }
+        : undefined;
+    const ws = new WrappedSession({ cwd: p.path || process.cwd(), tier, effort, ...(this.queryFn ? { queryFn: this.queryFn } : {}) }, resumeFrom);
     this.live.set(s.id, ws);
     return ws;
   }

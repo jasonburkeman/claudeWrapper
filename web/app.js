@@ -2,7 +2,8 @@
 // All dynamic text goes through textContent (via h()) so model output can't inject HTML.
 
 const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
-const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null };
+const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null, cc: {} };
+const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
 // ---------- helpers ----------
 function h(tag, attrs = {}, ...kids) {
@@ -90,7 +91,7 @@ function renderProjects() {
       budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
     ));
   }
-  if (!S.state.projects.length) ul.append(h("li", { class: "muted" }, "No projects yet."));
+  if (!S.state.projects.length) ul.append(h("li", { class: "muted empty-help" }, "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
 }
 
 function renderPolicy() {
@@ -144,7 +145,39 @@ function renderSessions() {
       h("td", { class: "reason" }, s.lastReason),
     ));
   }
-  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? "No sessions yet. Start one with + New session." : "Create a project first.")));
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? "No sessions yet. Start one with + New session, or continue a Claude Code session below." : "Add a project first: Import or + New on the left.")));
+  renderClaudeCode(p);
+}
+
+function renderClaudeCode(p) {
+  const box = $("cc-sessions");
+  if (!p || !p.path) { box.classList.add("hidden"); return; }
+  const entry = S.cc[p.id];
+  if (!entry) {
+    S.cc[p.id] = { loading: true, sessions: [] };
+    api("GET", `/api/discover?dir=${encodeURIComponent(p.path)}`)
+      .then((d) => { S.cc[p.id] = { loading: false, sessions: d.projects.flatMap((x) => x.sessions), error: d.error }; renderClaudeCode(p); })
+      .catch((e) => { S.cc[p.id] = { loading: false, sessions: [], error: e.message }; renderClaudeCode(p); });
+    return;
+  }
+  box.classList.toggle("hidden", !entry.loading && entry.sessions.length === 0 && !entry.error);
+  $("cc-count").textContent = entry.loading ? "(looking…)" : `(${entry.sessions.length})`;
+  const tb = $("cc-rows");
+  tb.replaceChildren(...entry.sessions.map((x) => h("tr", {},
+    h("td", { class: "title" }, x.title),
+    h("td", { class: "muted" }, x.gitBranch ?? ""),
+    h("td", { class: "muted" }, ago(x.lastModified)),
+    h("td", {}, x.continued
+      ? h("span", { class: "muted" }, "continued here")
+      : h("button", { class: "btn small", onclick: () => guard(async () => {
+          const s = await api("POST", "/api/sessions", { projectId: p.id, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
+          x.continued = true;
+          await refresh();
+          await openSession(s.id);
+          $("msg").focus();
+        }) }, "Continue with routing")),
+  )));
+  if (entry.error) tb.append(h("tr", {}, h("td", { colspan: 4, class: "muted" }, `Couldn't read Claude Code sessions: ${entry.error}`)));
 }
 
 function renderSession() {
@@ -285,10 +318,39 @@ function dialog(title, fields) {
   });
 }
 
+$("import-projects").onclick = () => guard(async () => {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Import from Claude Code";
+  $("dlg-ok").classList.add("hidden");
+  const list = h("ul", { class: "import-list" }, h("li", { class: "muted" }, "Looking for Claude Code projects on this computer…"));
+  $("dlg-body").replaceChildren(h("p", { class: "muted small-text" }, "Folders where you've used Claude Code. Adding one doesn't change anything in Claude Code."), list);
+  d.onclose = () => { $("dlg-ok").classList.remove("hidden"); refresh(); };
+  d.showModal();
+  const r = await api("GET", "/api/discover");
+  list.replaceChildren();
+  if (r.error) list.append(h("li", { class: "muted" }, `Couldn't read Claude Code sessions: ${r.error}`));
+  if (!r.projects.length && !r.error) list.append(h("li", { class: "muted" }, "No Claude Code sessions found in your user folder (.claude\\projects). Use + New to add a folder instead."));
+  for (const p of r.projects) {
+    const btn = p.projectId
+      ? h("button", { class: "btn small", onclick: () => { S.projectId = p.projectId; d.close(); } }, "Open")
+      : h("button", { class: "btn small primary", onclick: () => guard(async () => {
+          const res = await api("POST", "/api/import", { path: p.path, name: p.name });
+          p.projectId = res.project.id;
+          S.projectId = res.project.id;
+          btn.textContent = "Added ✓";
+          btn.disabled = true;
+        }) }, "Add");
+    list.append(h("li", {},
+      h("div", { class: "ip" }, h("div", { class: "pname" }, p.name), h("div", { class: "muted small-text" }, p.path), h("div", { class: "muted small-text" }, `${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"} · last used ${ago(p.lastModified)}`)),
+      btn,
+    ));
+  }
+});
+
 $("new-project").onclick = () => guard(async () => {
   const v = await dialog("New project", [
     { name: "name", label: "Name" },
-    { name: "path", label: "Working folder (sessions run here)", placeholder: "C:\\dev\\my-project" },
+    { name: "path", label: window.CW.mode === "live" ? "Working folder (must exist; sessions run here)" : "Working folder (sessions run here)", placeholder: "C:\\dev\\my-project" },
   ]);
   if (!v) return;
   const p = await api("POST", "/api/projects", v);
