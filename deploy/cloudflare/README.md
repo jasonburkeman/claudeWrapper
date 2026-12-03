@@ -104,7 +104,7 @@ Until all five secrets are set, the dashboard refuses every request, so it is ne
 
 ## If something goes wrong
 
-- **"Access denied: the dashboard isn't configured yet"**: a secret is missing. Run the `secret put` lines again.
+- **"Access denied: the dashboard isn't configured yet"**: the message names the secret(s) the Worker doesn't have. Check with `npx wrangler secret list` (run from the folder with `wrangler.jsonc`). It must list all five: `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN`, `ALLOWED_EMAIL`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`. Run `npx wrangler secret put <NAME>` for any that's missing. When pasting into the hidden prompt, right-click to paste, then press Enter. Nothing shows on screen while you type or paste, which is normal. Secrets take effect within a few seconds, with no redeploy needed.
 - **"Access denied: this account isn't allowed"**: the email you signed in with isn't in `ALLOWED_EMAIL`. Run `npx wrangler secret put ALLOWED_EMAIL` again with every address, comma separated.
 - **"The dashboard is starting…"**: the container is waking up. Reload after a few seconds.
 - **Chat shows TLS or certificate errors calling Anthropic or GitHub**: the container didn't trust Cloudflare's network certificate. Run `npx wrangler tail` and look for `cloudflare-containers-ca.crt not found`, then tell Claude in the project thread.

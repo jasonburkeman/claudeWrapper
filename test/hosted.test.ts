@@ -181,6 +181,9 @@ test("Access check: accepts only a current, correctly signed login for the allow
   const good = { iss: "https://team.cloudflareaccess.com", aud: ["aud123"], email: "owner@example.com", exp: Math.floor(now / 1000) + 600 };
   assert.deepEqual(await verifyAccessJwt(await sign(good), cfg, certs, now), { email: "owner@example.com" });
   await assert.rejects(verifyAccessJwt(await sign({ ...good, email: "someone@example.com" }), cfg, certs, now), /isn't allowed/);
+  // A missing secret is named in the error, so the owner knows which one to set.
+  await assert.rejects(verifyAccessJwt(await sign(good), { ...cfg, aud: "" }, certs, now), /no value for ACCESS_AUD\./);
+  await assert.rejects(verifyAccessJwt(await sign(good), { ...cfg, allowedEmail: " " }, certs, now), /no value for ALLOWED_EMAIL\./);
   // Two allowed emails, comma separated: both get in, anyone else doesn't.
   const two = { ...cfg, allowedEmail: "owner@example.com, Second@Example.org" };
   assert.equal((await verifyAccessJwt(await sign({ ...good, email: "second@example.org" }), two, certs, now)).email, "second@example.org");

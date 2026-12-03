@@ -45,7 +45,9 @@ async function keys(cfg: AccessConfig, fetchFn: CertsFetch, refresh: boolean): P
 /** Throws AccessError unless the token is a valid, current Access login for the allowed email. */
 export async function verifyAccessJwt(token: string, cfg: AccessConfig, fetchFn: CertsFetch = fetch as unknown as CertsFetch, now = Date.now()): Promise<{ email: string }> {
   const allowed = allowedEmails(cfg.allowedEmail);
-  if (!cfg.teamDomain || !cfg.aud || !allowed.length) throw new AccessError("the dashboard isn't configured yet (ACCESS_TEAM_DOMAIN, ACCESS_AUD and ALLOWED_EMAIL secrets are required)");
+  // Name only the missing secrets (never their values), so the fix is obvious.
+  const missing = [!cfg.teamDomain?.trim() && "ACCESS_TEAM_DOMAIN", !cfg.aud?.trim() && "ACCESS_AUD", !allowed.length && "ALLOWED_EMAIL"].filter(Boolean);
+  if (missing.length) throw new AccessError(`the dashboard isn't configured yet: the Worker has no value for ${missing.join(", ")}. Run npx wrangler secret put for each, from the folder with wrangler.jsonc`);
   const parts = token.split(".");
   if (parts.length !== 3) throw new AccessError("malformed login token");
   const [h, p, sig] = parts as [string, string, string];
