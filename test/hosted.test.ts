@@ -181,6 +181,11 @@ test("Access check: accepts only a current, correctly signed login for the allow
   const good = { iss: "https://team.cloudflareaccess.com", aud: ["aud123"], email: "owner@example.com", exp: Math.floor(now / 1000) + 600 };
   assert.deepEqual(await verifyAccessJwt(await sign(good), cfg, certs, now), { email: "owner@example.com" });
   await assert.rejects(verifyAccessJwt(await sign({ ...good, email: "someone@example.com" }), cfg, certs, now), /isn't allowed/);
+  // Two allowed emails, comma separated: both get in, anyone else doesn't.
+  const two = { ...cfg, allowedEmail: "owner@example.com, Second@Example.org" };
+  assert.equal((await verifyAccessJwt(await sign({ ...good, email: "second@example.org" }), two, certs, now)).email, "second@example.org");
+  assert.equal((await verifyAccessJwt(await sign(good), two, certs, now)).email, good.email);
+  await assert.rejects(verifyAccessJwt(await sign({ ...good, email: "someone@example.com" }), two, certs, now), /isn't allowed/);
   await assert.rejects(verifyAccessJwt(await sign({ ...good, exp: Math.floor(now / 1000) - 600 }), cfg, certs, now), /expired/);
   await assert.rejects(verifyAccessJwt(await sign({ ...good, aud: ["other"] }), cfg, certs, now), /different Access application/);
   await assert.rejects(verifyAccessJwt(await sign({ ...good, iss: "https://evil.cloudflareaccess.com" }), cfg, certs, now), /wrong Access team/);

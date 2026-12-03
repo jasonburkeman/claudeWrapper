@@ -49,7 +49,7 @@ You need: a Cloudflare account with **claudecommandcenter.com** on Cloudflare DN
    - *Access* → *Applications* → *Add an application* → **Self-hosted**.
      - Domain: `dash.claudecommandcenter.com`
      - Session duration: **8 hours**
-   - Add a policy: Action **Allow**, Include **Emails** = your email address.
+   - Add a policy: Action **Allow**, Include **Emails** = your email address. To allow a second address, add it as another entry in the same Emails box.
    - Optional, recommended: sign in with Google or GitHub (with 2-step verification on) instead of email codes. Then add a **Require** rule for multi-factor authentication.
    - Save. Open the application and copy its **Application Audience (AUD) Tag**.
 
@@ -74,7 +74,7 @@ npx wrangler secret put ALLOWED_EMAIL
 - `npx wrangler login` opens your browser once to sign in to Cloudflare.
 - `npx wrangler deploy` builds the container with Docker. The first build takes several minutes.
 - For `ACCESS_TEAM_DOMAIN`, paste only the domain, for example `yourteam.cloudflareaccess.com`.
-- For `ALLOWED_EMAIL`, use the same email as in the Access policy.
+- For `ALLOWED_EMAIL`, use the same email(s) as in the Access policy. For two emails, type both on one line with a comma between them, for example `me@example.com,me@work.example`. Spaces and capital letters don't matter; no quotes.
 
 Until all five secrets are set, the dashboard refuses every request, so it is never open in the meantime.
 
@@ -101,7 +101,7 @@ Until all five secrets are set, the dashboard refuses every request, so it is ne
 ## If something goes wrong
 
 - **"Access denied: the dashboard isn't configured yet"**: a secret is missing. Run the `secret put` lines again.
-- **"Access denied: this account isn't allowed"**: `ALLOWED_EMAIL` doesn't match the email you signed in with.
+- **"Access denied: this account isn't allowed"**: the email you signed in with isn't in `ALLOWED_EMAIL`. Run `npx wrangler secret put ALLOWED_EMAIL` again with every address, comma separated.
 - **"The dashboard is starting…"**: the container is waking up. Reload after a few seconds.
 - **Chat shows TLS or certificate errors calling Anthropic or GitHub**: the container didn't trust Cloudflare's network certificate. Run `npx wrangler tail` and look for `cloudflare-containers-ca.crt not found`, then tell Claude in the project thread.
 - **"blocked by the dashboard's network policy"**: Claude tried to reach a site other than Anthropic or GitHub. That is blocked on purpose.
