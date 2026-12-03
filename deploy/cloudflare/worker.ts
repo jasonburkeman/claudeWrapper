@@ -60,7 +60,14 @@ export default {
       console.warn(`[access] denied: ${why} | version ${env.CF_VERSION_METADATA?.id ?? "?"} | secrets seen ${JSON.stringify(configCheck(env).secretsSet)}`);
       return deny(`${why}\n(Worker version ${env.CF_VERSION_METADATA?.id ?? "unknown"}. Details: /cw-config-check)`);
     }
-    return env.DASH.getByName("main").fetch(request);
+    try {
+      return await env.DASH.getByName("main").fetch(request);
+    } catch (e) {
+      // Without this, any error shows as Cloudflare's "Error 1101 Worker threw exception".
+      const msg = errText(e);
+      console.error(`[dashboard] request failed: ${msg}`);
+      return new Response(`The dashboard hit an error: ${msg}\n\nReload in a few seconds. If it keeps happening, run  npx wrangler tail  and reload, then send the [dashboard] lines.\n`, { status: 502, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
   },
 } satisfies ExportedHandler<Env>;
 
@@ -80,6 +87,11 @@ export function configCheck(env: Env) {
   };
 }
 
+/** An error's message without stack traces. Runtime errors here don't contain secret values. */
+function errText(e: unknown): string {
+  return (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 500);
+}
+
 function deny(why: string): Response {
   return new Response(`Access denied: ${why}\n`, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 }
@@ -96,8 +108,9 @@ export class Dashboard extends DurableObject<Env> {
       try {
         await this.booting;
       } catch (e) {
-        console.error(`[dashboard] container failed to start: ${e instanceof Error ? e.message : String(e)}`);
-        return new Response("The dashboard is starting but didn't come up in time. Reload in a few seconds.", { status: 503, headers: { "retry-after": "5" } });
+        const msg = errText(e);
+        console.error(`[dashboard] container failed to start: ${msg}`);
+        return new Response(`The dashboard is starting but didn't come up: ${msg}\nReload in a few seconds.\n`, { status: 503, headers: { "retry-after": "5", "content-type": "text/plain; charset=utf-8" } });
       }
     }
     const headers = new Headers(request.headers);
