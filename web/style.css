@@ -245,3 +245,7 @@ th[title] { cursor: help; text-decoration: underline dotted; text-underline-offs
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
 .hosted-note { margin: 8px 16px 0; padding: 8px 12px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; font-size: 13px; color: var(--muted); }
+
+.account { display: inline-flex; align-items: center; gap: 8px; }
+.account { white-space: nowrap; }
+.account a.btn { text-decoration: none; }

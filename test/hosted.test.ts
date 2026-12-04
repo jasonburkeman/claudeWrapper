@@ -149,6 +149,9 @@ test("hosted server: only requests carrying the Worker's secret get in; browsing
     const st = await (await fetch(url("/api/state"), { headers: h })).json() as { mode: string; hosted: { monthlyBudgetUSD: number } };
     assert.equal(st.mode, "hosted");
     assert.equal(st.hosted.monthlyBudgetUSD, 10);
+    // The Worker passes the signed-in email; the app shows it next to Sign out.
+    const who = await (await fetch(url("/api/state"), { headers: { ...h, "x-cw-user": "owner@example.com" } })).json() as { hosted: { user: string | null } };
+    assert.equal(who.hosted.user, "owner@example.com");
     const c = await (await fetch(url("/api/connectors/github"), { method: "POST", headers: { ...h, "content-type": "application/json" }, body: JSON.stringify({ token: "x".repeat(30) }) })).json() as { error: string };
     assert.match(c.error, /Cloudflare secret/);
   } finally {

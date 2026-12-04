@@ -54,15 +54,20 @@ export default {
     if (url.pathname === "/cw-config-check") {
       return new Response(JSON.stringify(configCheck(env), null, 2) + "\n", { headers: { "content-type": "application/json", "cache-control": "no-store" } });
     }
+    let email: string;
     try {
-      await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL });
+      ({ email } = await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL }));
     } catch (e) {
       const why = e instanceof AccessError ? e.message : "login check failed";
       console.warn(`[access] denied: ${why} | version ${env.CF_VERSION_METADATA?.id ?? "?"} | secrets seen ${JSON.stringify(configCheck(env).secretsSet)}`);
       return deny(`${why}\n(Worker version ${env.CF_VERSION_METADATA?.id ?? "unknown"}. Details: /cw-config-check)`);
     }
     try {
-      return await env.DASH.getByName("main").fetch(request);
+      // Tell the app who is signed in (shown top right). Set here only, after the login check; any
+      // value the browser sent is replaced.
+      const headers = new Headers(request.headers);
+      headers.set("x-cw-user", email);
+      return await env.DASH.getByName("main").fetch(new Request(request, { headers }));
     } catch (e) {
       // Without this, any error shows as Cloudflare's "Error 1101 Worker threw exception".
       const msg = errText(e);
