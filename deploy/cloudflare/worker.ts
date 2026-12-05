@@ -109,6 +109,14 @@ export class Dashboard extends DurableObject<Env> {
     const secret = await this.secret();
     const container = this.ctx.container;
     if (!container) return new Response("Container not configured", { status: 500 });
+    // After a deploy, a container that is still awake runs the old image. Restart it once so the new
+    // version (UI and app) is served right away. Saved state is in R2 and work is pushed after every
+    // turn, so a restart loses nothing but the current clone, which is re-made on the next message.
+    const version = this.env.CF_VERSION_METADATA?.id;
+    if (container.running && version && (await this.ctx.storage.get<string>("bootedVersion")) !== version && !this.booting) {
+      console.log(`[dashboard] new version ${version}: restarting the container`);
+      try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
+    }
     if (!container.running) {
       this.booting ??= this.boot(container, secret).finally(() => { this.booting = null; });
       try {
@@ -158,6 +166,7 @@ export class Dashboard extends DurableObject<Env> {
         DISABLE_AUTOUPDATER: "1",
       },
     });
+    if (this.env.CF_VERSION_METADATA?.id) await this.ctx.storage.put("bootedVersion", this.env.CF_VERSION_METADATA.id);
     const minutes = Number(this.env.SLEEP_AFTER_MINUTES || 60);
     await container.setInactivityTimeout(Math.min(Math.max(minutes, 5), 360) * 60_000);
     // Wait until the app answers (cold start plus Node start-up).
