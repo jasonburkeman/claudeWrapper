@@ -45,7 +45,7 @@ export interface HostedOptions {
   /** Called after each save (uploads the state). */
   onFlush?: () => void;
   /** Clone a project's repo again when its folder is gone (container disk wiped). */
-  reclone?: (project: Project) => Promise<void>;
+  reclone?: (project: Project, sessionId: string) => Promise<void>;
   /** Commit and push Claude's changes after a turn. Returns a note for the chat, or null. */
   afterTurn?: (dir: string, sessionId: string, turn: number) => Promise<{ ok: boolean; note: string } | null>;
   /** Text that rebuilds context from the saved chat after a restart. */
@@ -360,12 +360,12 @@ export class SessionManager extends EventEmitter {
     const project = this.project(s.projectId);
     const hosted = this.opts.hosted;
     if (hosted && project.path && !isDir(project.path) && project.repo && hosted.reclone) {
-      s.messages.push({ role: "system", text: `Cloning ${project.repo} again (the server restarted, so its copy was cleared). Earlier work is on this session's cw/ branch on GitHub.`, at: new Date().toISOString() });
+      s.messages.push({ role: "system", text: `Cloning ${project.repo} again (the server restarted, so its copy was cleared). This session's earlier work is picked up from its cw/ branch on GitHub.`, at: new Date().toISOString() });
       s.progress = { phase: "cloning", detail: project.repo, since: new Date().toISOString() };
       this.emit("progress", { sessionId: s.id, ...s.progress });
       this.changed(s.id);
       try {
-        await hosted.reclone(project);
+        await hosted.reclone(project, s.id);
       } catch (e) {
         // Say it in the chat: this runs after the send was accepted, so nobody else would see it.
         s.progress = null;
