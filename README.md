@@ -49,6 +49,7 @@ npm run live        # live only (real API calls, real cost)
 It serves on http://127.0.0.1:4317 (change with `--port` or `CW_PORT`). It only accepts connections from this computer, and every API call needs a token baked into the page, because live sessions can edit files and run commands in the project folder.
 
 What's in it:
+- **Chat (main screen):** one chat for every project. Type `@orchaestra fix the printer timeout` and the message goes to that project; messages without an `@` stay on the last project. Type `@` for a list of projects, or press **Ctrl+K** to switch. Each reply shows project, model, effort and cost; the header shows this chat, this project and all projects. **Model** and **Effort** stay on Auto unless you pick one for that project's chat. **New chat** starts a fresh conversation (older ones stay under Sessions). Each project keeps its own Claude conversation, so context doesn't mix between projects.
 - **Projects:** working folder, spend vs budget, and a routing policy (highest auto model, down-switch margin, turns between switches, save transcripts).
 - **Sessions:** model, effort, status, cache hit rate, cost and the last routing decision for each session.
 - **Session view:** chat, per-turn table (tokens, cache hit, cost), and controls: **Force stop**, **Switch…** (shows the cost of full history vs a summary first), **Set pin**, **Sub-session…** (runs one task on another model and posts the result back), **Override floor** (lifts the security/schema rule for that session; logged).

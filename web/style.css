@@ -254,3 +254,41 @@ th[title] { cursor: help; text-decoration: underline dotted; text-underline-offs
 .msg .steps summary { cursor: pointer; }
 .msg .steps ol { margin: 4px 0 0; padding-left: 18px; }
 .msg .steps li { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+
+/* ---------- unified chat ---------- */
+body.in-chat main { display: flex; flex-direction: column; height: calc(100vh - 60px); }
+body.in-chat .layout { min-height: 0; }
+.chat-view { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
+.cv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 12px; }
+.cv-target { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.cv-controls { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.cv-costs { flex-basis: 100%; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.cv-costs strong { color: var(--text); }
+.proj-btn { font-weight: 600; }
+.feed { flex: 1; height: auto; min-height: 200px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.feed .msg .meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.feed .msg .meta .tier { font-size: 11px; padding: 0 6px; }
+.ptag { --h: 220; display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px;
+  color: hsl(var(--h) 55% 32%); background: hsl(var(--h) 70% 92%); border: 1px solid hsl(var(--h) 45% 80%); }
+@media (prefers-color-scheme: dark) { .ptag { color: hsl(var(--h) 70% 80%); background: hsl(var(--h) 35% 20%); border-color: hsl(var(--h) 30% 32%); } }
+.proj-divider { align-self: stretch; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin: 6px 0; }
+.proj-divider::before, .proj-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
+.cv-composer { margin-top: 0; align-items: stretch; }
+.cv-input { position: relative; flex: 1; display: flex; }
+.cv-input textarea { flex: 1; resize: vertical; min-height: 52px; }
+.mention-pop { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 20; list-style: none; margin: 0; padding: 4px; min-width: 260px; box-shadow: 0 6px 24px rgba(0,0,0,.15); }
+.mention-pop li { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+.mention-pop li.focus, .mention-pop li:hover { background: var(--chip); }
+.cv-hint { padding: 0 2px; }
+.pdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: transparent; vertical-align: middle; }
+.pdot.running { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+.policy summary { cursor: pointer; list-style-position: inside; }
+.policy h4.inline { display: inline; }
+@media (max-width: 800px) {
+  body.in-chat main { height: auto; }
+  .feed { min-height: 60vh; }
+  .cv-controls { margin-left: 0; }
+}
+/* In the Chat tab the header above the chat has its own project switch and New chat. */
+body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }

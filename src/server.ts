@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { explainFailure, HttpError, SessionManager } from "./manager.js";
 import { mockQuery } from "./mock.js";
-import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
+import { EFFORTS, MODELS, parseTier, PRICE_TABLE_VERSION, type Effort, type Tier } from "./models.js";
+import { resolveMention } from "./mention.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
 import { authStatus, type AuthInfo } from "./auth.js";
@@ -276,6 +277,28 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "DELETE" && parts[1] === "projects" && parts[2] && parts.length === 3) {
       return send(res, 200, manager.removeProject(parts[2]));
     }
+    // ---------- unified chat ----------
+    // GET /api/feed : every project's chat session, merged in time order
+    if (req.method === "GET" && path === "/api/feed") {
+      return send(res, 200, { messages: manager.feed(), chatSessions: manager.uiState().chatSessions });
+    }
+    // POST /api/chat/send {text, projectId?} : "@project" in the text picks the project; else projectId (the last one used)
+    if (req.method === "POST" && path === "/api/chat/send") {
+      const r = resolveMention(str(body.text), manager.listProjects(), str(body.projectId) || null);
+      if (!r.ok) return send(res, 400, { error: r.error, candidates: r.candidates });
+      if (!r.projectId) throw new HttpError(400, "Which project? Start the message with @ and the project name, e.g. @orchaestra");
+      if (!r.text) throw new HttpError(400, "message is empty");
+      const s = manager.chatSession(r.projectId);
+      manager.precheck(s.id);
+      manager.setLastProject(r.projectId);
+      void manager.send(s.id, r.text).catch((e: unknown) => console.error(`[send ${s.id}]`, e instanceof Error ? e.message : e));
+      return send(res, 202, { accepted: true, projectId: r.projectId, sessionId: s.id, text: r.text });
+    }
+    // POST /api/chat/session {projectId, fresh?} : the session the chat uses for a project (fresh: start a new one)
+    if (req.method === "POST" && path === "/api/chat/session") {
+      const s = manager.chatSession(str(body.projectId), { fresh: body.fresh === true });
+      return send(res, 200, { ...s, messages: undefined });
+    }
     // POST /api/sessions
     if (req.method === "POST" && path === "/api/sessions") {
       const resumeFrom = str(body.resumeFrom);
@@ -297,6 +320,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "stop") { await manager.stop(id); return send(res, 200, manager.session(id)); }
       if (req.method === "POST" && action === "switch") return send(res, 200, await manager.forceSwitch(id, tier(body.tier), body.mode === "summary" ? "summary" : "full"));
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
+      if (req.method === "POST" && action === "effort") return send(res, 200, manager.setEffort(id, effortOrNull(body.effort)));
+      if (req.method === "POST" && action === "chat") return send(res, 200, manager.setChatSession(id));
       if (req.method === "POST" && action === "override-floor") return send(res, 200, manager.overrideFloor(id, body.on !== false));
       if (req.method === "POST" && action === "handoff") return send(res, 201, await manager.handoff(id, tier(body.tier), str(body.task)));
     }
@@ -348,6 +373,12 @@ function tier(v: unknown): Tier {
   const t = typeof v === "string" ? parseTier(v) : typeof v === "number" ? parseTier(String(v)) : undefined;
   if (t === undefined) throw new HttpError(400, "tier must be haiku, sonnet, opus, fable or 0-3");
   return t;
+}
+
+function effortOrNull(v: unknown): Effort | null {
+  if (v === null || v === undefined || v === "" || v === "auto") return null;
+  if (typeof v === "string" && (EFFORTS as readonly string[]).includes(v)) return v as Effort;
+  throw new HttpError(400, `effort must be auto or one of ${EFFORTS.join(", ")}`);
 }
 
 function tierOrNull(v: unknown): Tier | null {

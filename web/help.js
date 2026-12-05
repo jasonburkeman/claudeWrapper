@@ -23,16 +23,16 @@
   const STEPS = [
     { at: [".brand"], title: "What this app does",
       text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
-    { at: ["#picker-btn"], title: "1. Pick a project",
-      text: "Click Project ▾ and choose the folder you want to work on. Folders you've used with Claude Code are listed. You can also add any folder, or a GitHub repo from the Connectors tab." },
-    { at: ["#top-new-session", "#new-session"], title: "2. Start a session",
-      text: "Click + New session. Leave the model on Auto and the app chooses for you. A session is one conversation; start a new one for each separate task." },
-    { at: ["#msg", "#session-rows"], title: "3. Say what you want",
-      text: "Type the task in plain words, for example \"fix the failing login test\" or \"explain what this folder does\", then press Send. Claude works in the project folder and replies in the chat." },
-    { at: ["#sv-badges", "table.sessions thead"], title: "4. See who answered and what it cost",
-      text: "Each session shows the model that answered (Haiku, Sonnet, Opus or Fable), how hard it thought (effort), and the cost so far. \"Why this model\" says in one line why the app chose it." },
-    { at: ["#toggle-turns", "#turn-rows", ".tab[data-view=costs]"], title: "5. Keep an eye on spend",
-      text: "\"Show model & cost per message\" opens a table of every message with its model and cost. The Costs tab adds it up per project. You can set a budget per project on the left." },
+    { at: ["#cv-msg", "#picker-btn"], title: "1. One chat for every project",
+      text: "Type @ and a project name, then your task, for example \"@orchaestra fix the printer timeout\". Your next messages stay on that project until you @ another one. Each project keeps its own conversation with Claude underneath." },
+    { at: ["#cv-project", "#picker-btn"], title: "2. Or switch by hand",
+      text: "Click the project name here, a project on the left, or press Ctrl+K. New chat starts a fresh conversation in that project; older ones stay under the Sessions tab." },
+    { at: ["#cv-model", "#sv-badges"], title: "3. Model and effort",
+      text: "Leave both on Auto and the app picks the cheapest model that can do the job. Pick a model or effort to keep this project's chat on it until you set Auto again." },
+    { at: ["#cv-costs", ".tab[data-view=costs]"], title: "4. See what it costs",
+      text: "Every reply shows the project, the model, the effort and its cost. The line at the top adds up this chat, this project and all projects. The Costs tab has the breakdown." },
+    { at: [".tab[data-view=sessions]"], title: "5. The full controls",
+      text: "The Sessions tab has every conversation per project, with Force stop, Switch (shows the cost first), Sub-session and the security floor override." },
     { at: ["#help-btn"], title: "Help is always here",
       text: "Click Help at any time for this tour again and for what each word on screen means." },
   ];
@@ -99,6 +99,8 @@
     ["Switch…", "Move the session to another model now. It shows what that would cost before you confirm."],
     ["Sub-session…", "Hand one side task to a separate session, for example to Haiku for a quick lookup, without disturbing this one."],
     ["Sign-in", "Live sessions run Claude Code, so they use Claude Code's own sign-in: your Claude account (subscription) or an API key. The badge at the top says which. If it says Not signed in, follow the steps in the red banner."],
+    ["@project", "In the Chat tab, type @ and a project name anywhere in a message to send it to that project, e.g. @orchaestra. Messages without an @ go to the last project you used. Ctrl+K also switches."],
+    ["New chat", "Starts a fresh conversation in the current project. Claude won't remember the old one; it stays under Sessions."],
     ["Project", "A folder on your computer. Sessions run inside it, so Claude can read and edit the files there."],
   ];
   function openHelp() {
@@ -107,7 +109,7 @@
     document.getElementById("dlg-ok").classList.add("hidden");
     d.onclose = () => document.getElementById("dlg-ok").classList.remove("hidden");
     document.getElementById("dlg-body").replaceChildren(
-      el("p", {}, "Pick a project, click + New session, type what you want done, press Send. The app chooses the Claude model for each message and shows what it cost."),
+      el("p", {}, "In the Chat tab, type @ and a project name, then what you want done, and press Enter. The app chooses the Claude model for each message and shows what each reply cost."),
       el("p", { class: "row-actions" },
         el("button", { class: "btn primary", type: "button", onclick: () => { d.close(); startTour(); } }, "Take the 1-minute tour"),
         el("button", { class: "btn", type: "button", onclick: () => { d.close(); document.getElementById("test-conn").click(); } }, "Test connection")),

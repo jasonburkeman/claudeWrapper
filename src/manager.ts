@@ -72,6 +72,9 @@ export interface ChatMessage {
   text: string;
   at: string;
   tier?: Tier;
+  /** Assistant replies: effort and cost of the turn, filled in when it finishes. */
+  effort?: Effort;
+  costUSD?: number;
   /** Assistant replies: what Claude did along the way ("Read README.md", "Ran npm test"), in order. */
   steps?: string[];
 }
@@ -95,6 +98,8 @@ export interface SessionRecord {
   claudeSessionId: string | null;
   /** Claude Code session this was continued from (forked; the original is never modified). */
   importedFrom: string | null;
+  /** Effort chosen by the user for every turn of this session; null = the router decides. */
+  effortPin?: Effort | null;
   /** While a turn runs: what Claude is doing now, for the "thinking…" indicator. Not saved. */
   progress?: { phase: string; detail: string; since: string } | null;
 }
@@ -104,6 +109,8 @@ export interface UiState {
   lastProjectId: string | null;
   /** Folders whose subfolders are all offered as projects (e.g. C:\\Users\\me\\Documents\\projects). */
   projectRoots: string[];
+  /** Unified chat: the session each project's messages go to (projectId -> sessionId). */
+  chatSessions: Record<string, string>;
 }
 
 interface Persisted {
@@ -122,7 +129,7 @@ export class SessionManager extends EventEmitter {
   private sessions = new Map<string, SessionRecord>();
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
-  private ui: UiState = { lastProjectId: null, projectRoots: [] };
+  private ui: UiState = { lastProjectId: null, projectRoots: [], chatSessions: {} };
   /** Hosted: sessions whose Claude Code conversation was lost in a restart; the next turn starts from a recap. */
   private needsRecap = new Set<string>();
 
@@ -141,7 +148,11 @@ export class SessionManager extends EventEmitter {
     if (!this.storePath || !existsSync(this.storePath)) return;
     const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Persisted;
     for (const p of data.projects) this.projects.set(p.id, p);
-    if (data.ui) this.ui = { lastProjectId: data.ui.lastProjectId ?? null, projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [] };
+    if (data.ui) this.ui = {
+      lastProjectId: data.ui.lastProjectId ?? null,
+      projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [],
+      chatSessions: data.ui.chatSessions && typeof data.ui.chatSessions === "object" ? { ...data.ui.chatSessions } : {},
+    };
     for (const s of data.sessions) {
       s.status = s.status === "running" ? "stopped" : s.status; // a restart ends running turns
       s.router.turnsSinceSwitch ??= Infinity;
@@ -191,7 +202,7 @@ export class SessionManager extends EventEmitter {
   // ---------- UI state ----------
 
   uiState(): UiState {
-    return { ...this.ui, projectRoots: [...this.ui.projectRoots] };
+    return { ...this.ui, projectRoots: [...this.ui.projectRoots], chatSessions: { ...this.ui.chatSessions } };
   }
 
   /** Replace the list of projects folders. In live mode each must exist. */
@@ -212,6 +223,48 @@ export class SessionManager extends EventEmitter {
     this.ui.lastProjectId = projectId;
     this.save();
     return this.uiState();
+  }
+
+  // ---------- unified chat ----------
+
+  /**
+   * The session the unified chat sends a project's messages to: the one chosen last
+   * (setChatSession), else the project's most recently active top-level session, else a new one.
+   * fresh: start a new session for this project ("New chat").
+   */
+  chatSession(projectId: string, opts: { fresh?: boolean } = {}): SessionRecord {
+    this.project(projectId);
+    const chosen = this.ui.chatSessions[projectId];
+    if (!opts.fresh) {
+      if (chosen && this.sessions.get(chosen)?.projectId === projectId) return this.sessions.get(chosen)!;
+      const latest = this.listSessions(projectId).filter((s) => !s.parentId)
+        .sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)))[0];
+      if (latest) { this.ui.chatSessions[projectId] = latest.id; this.save(); return latest; }
+    }
+    const s = this.createSession(projectId);
+    this.ui.chatSessions[projectId] = s.id;
+    this.save();
+    return s;
+  }
+
+  /** Point the unified chat at this session for its project (e.g. after opening it from the Sessions list). */
+  setChatSession(sessionId: string): UiState {
+    const s = this.session(sessionId);
+    this.ui.chatSessions[s.projectId] = s.id;
+    this.save();
+    return this.uiState();
+  }
+
+  /** Unified chat history: every project's chat session, merged in time order (newest last). */
+  feed(limit = 300): { projectId: string; sessionId: string; role: ChatMessage["role"]; text: string; at: string; tier?: Tier; effort?: Effort; costUSD?: number; steps?: string[] }[] {
+    const out: ReturnType<SessionManager["feed"]> = [];
+    for (const [projectId, sessionId] of Object.entries(this.ui.chatSessions)) {
+      const s = this.sessions.get(sessionId);
+      if (!s || s.projectId !== projectId) continue;
+      for (const m of s.messages) out.push({ projectId, sessionId, ...m });
+    }
+    // Stable sort keeps each session's own order for equal timestamps.
+    return out.map((m, i) => ({ m, i })).sort((a, b) => a.m.at.localeCompare(b.m.at) || a.i - b.i).map((x) => x.m).slice(-limit);
   }
 
   // ---------- projects ----------
@@ -262,6 +315,7 @@ export class SessionManager extends EventEmitter {
     for (const s of sessions) { void this.live.get(s.id)?.close(); this.live.delete(s.id); this.needsRecap.delete(s.id); this.sessions.delete(s.id); }
     this.projects.delete(id);
     if (this.ui.lastProjectId === id) this.ui.lastProjectId = null;
+    delete this.ui.chatSessions[id];
     let folderDeleted = false;
     const h = this.opts.hosted;
     if (h && p.path && insideWorkspace(h.workspace, p.path) && resolve(p.path) !== resolve(h.workspace)) {
@@ -390,6 +444,8 @@ export class SessionManager extends EventEmitter {
         : { ...d, tier: cap, switched: true, direction: cap > r.tier ? "up" : "down", handoff: "full", rebuildCost: coldLoadCost(cap, r.contextTokens), reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` };
     }
 
+    if (s.effortPin) d = { ...d, effort: s.effortPin, reason: `${d.reason}; effort ${s.effortPin} (set by you)` };
+
     // The first turn of a session isn't a switch: there's no cache to lose yet.
     if (s.turns.length === 0 && !this.live.has(s.id) && d.switched) {
       d = { ...d, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason: `start on ${MODELS[d.tier].label}: ${d.reason.replace(/^up: |^down: /, "")}` };
@@ -497,6 +553,8 @@ export class SessionManager extends EventEmitter {
       };
       s.turns.push(rec);
       s.costUSD += end.costUSD;
+      reply.effort = d.effort;
+      reply.costUSD = end.costUSD;
       if (ws.sessionId) s.claudeSessionId = ws.sessionId;
       r.contextTokens = ws.contextTokens || r.contextTokens;
       r.atBoundary = end.ok;
@@ -630,6 +688,15 @@ export class SessionManager extends EventEmitter {
     const s = this.session(sessionId);
     s.router.pinned = tier;
     s.messages.push({ role: "system", text: tier === null ? "Pin removed; automatic routing is on." : `Pinned to ${MODELS[tier].label}. Automatic routing is off (the security/schema floor still applies).`, at: new Date().toISOString() });
+    this.changed(s.id);
+    return s;
+  }
+
+  /** Fix the effort for every turn of this session (null: let the router decide again). */
+  setEffort(sessionId: string, effort: Effort | null): SessionRecord {
+    const s = this.session(sessionId);
+    s.effortPin = effort;
+    s.messages.push({ role: "system", text: effort === null ? "Effort back to automatic." : `Effort set to ${effort} for this session.`, at: new Date().toISOString() });
     this.changed(s.id);
     return s;
   }
@@ -791,4 +858,8 @@ export function describeTool(name: string, input: Record<string, unknown>, cwd =
     case "Task": case "Agent": return `Started a helper: ${cut(str("description") || str("prompt"), 60)}`;
     default: return `Used ${name}`;
   }
+}
+
+function lastActivity(s: SessionRecord): string {
+  return s.messages[s.messages.length - 1]?.at ?? s.createdAt;
 }
