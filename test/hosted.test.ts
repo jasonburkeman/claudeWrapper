@@ -159,6 +159,26 @@ test("hosted server: only requests carrying the Worker's secret get in; browsing
   }
 });
 
+test("hosted server: the page token survives a container restart, so open tabs keep working", async () => {
+  const start = async () => {
+    const ws = mkdtempSync(join(tmpdir(), "cw-hr-"));
+    const statePath = join(mkdtempSync(join(tmpdir(), "cw-hr-st-")), "state.json");
+    return startServer({ port: 0, demo: false, storePath: statePath, hosted: { workspace: ws, stateUrl: null, monthlyBudgetUSD: 10, upstreamSecret: "s3cret", localStatePath: statePath } });
+  };
+  const a = await start();
+  const tokenBefore = a.token;
+  await a.close();
+  const b = await start();
+  try {
+    assert.equal(b.token, tokenBefore);
+    assert.notEqual(b.token, "s3cret");
+    const r = await fetch(new URL("/api/state", b.url), { headers: { "x-cw-upstream": "s3cret", "x-cw-token": tokenBefore } });
+    assert.equal(r.status, 200);
+  } finally {
+    await b.close();
+  }
+});
+
 // ---------- Cloudflare Access login check ----------
 
 const b64url = (b: Uint8Array | string) => Buffer.from(b).toString("base64url");

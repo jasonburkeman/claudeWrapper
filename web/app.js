@@ -41,8 +41,17 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) staleTokenReload();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+// The server restarted and this page holds an old token: reload once to pick up the new one.
+// At most once a minute, so a real auth problem shows its error instead of looping.
+function staleTokenReload() {
+  const last = Number(sessionStorage.getItem("cwTokenReload") || 0);
+  if (Date.now() - last < 60_000) return;
+  sessionStorage.setItem("cwTokenReload", String(Date.now()));
+  location.reload();
 }
 function toast(msg) {
   const t = $("toast");
@@ -90,6 +99,9 @@ function render() {
   }
   // Hosted: who is signed in, and a Sign out link (Cloudflare Access logout). Signing in is Access's own page.
   $("account").classList.toggle("hidden", st.mode !== "hosted");
+  // Hosted runs in the cloud and can't see the user's computer: hide the controls that scan or add
+  // local folders. Repos come in from Connectors > Clone & add instead.
+  for (const id of ["import-projects", "new-project", "picker-new", "picker-roots", "picker-details", "picker-rescan"]) $(id).classList.toggle("hidden", st.mode === "hosted");
   if (st.mode === "hosted") {
     $("account-email").textContent = st.hosted?.user ?? "";
     $("account-email").title = st.hosted?.user ? `Signed in as ${st.hosted.user}` : "";
@@ -272,10 +284,8 @@ function renderPickerList() {
   if (added.length) added.forEach((it) => ul.append(opt(it)));
   else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
   if (window.CW.mode === "hosted") {
-    // Hosted: projects come only from GitHub repos cloned in Connectors; no local folders to scan.
-    for (const id of ["picker-new", "picker-roots", "picker-details", "picker-rescan"]) $(id).classList.add("hidden");
-    ul.append(h("li", { class: "group group-row" }, h("span", {}, added.length ? "Add another repo" : "To add a project, clone one of your GitHub repos"),
-      h("button", { class: "btn small primary", onclick: openConnectors }, "Open Connectors")));
+    ul.append(h("li", { class: "muted small-text empty-help" }, "This online dashboard can't see the folders on your computer. To add a project, clone its GitHub repo."));
+    ul.append(h("li", { class: "group" }, h("button", { class: "btn small primary", onclick: () => { closePicker(); S.view = "connectors"; S.connShown = false; render(); } }, "Add a repo from Connectors")));
     return;
   }
   const addable = notAdded.filter((it) => it.exists || window.CW.mode === "demo");
@@ -287,14 +297,6 @@ function renderPickerList() {
   else ul.append(h("li", { class: "group" }, "Nothing else found"));
   const rep = S.found?.report;
   if (rep && !S.found.loading) ul.append(h("li", { class: "group" }, `${rep.foldersFound} folder${rep.foldersFound === 1 ? "" : "s"} and ${rep.sessionsFound} session${rep.sessionsFound === 1 ? "" : "s"} found · see Scan details`));
-}
-
-function openConnectors() {
-  closePicker();
-  S.view = "connectors";
-  S.connShown = false;
-  render();
-  window.scrollTo(0, 0);
 }
 
 function foundTag(it) {
@@ -425,9 +427,9 @@ function renderProjects() {
       budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
     ));
   }
-  if (!S.state.projects.length) ul.append(window.CW.mode === "hosted"
-    ? h("li", { class: "muted empty-help" }, "No projects yet. Open ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openConnectors(); } }, "Connectors"), " and click Clone & add on a repo.")
-    : h("li", { class: "muted empty-help" }, "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
+  if (!S.state.projects.length) ul.append(h("li", { class: "muted empty-help" }, window.CW.mode === "hosted"
+    ? "No projects yet. Open Connectors and click Clone & add on a repo."
+    : "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
 }
 
 function renderPolicy() {

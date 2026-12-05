@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { explainFailure, HttpError, SessionManager } from "./manager.js";
 import { mockQuery } from "./mock.js";
 import { MODELS, parseTier, PRICE_TABLE_VERSION, type Tier } from "./models.js";
@@ -65,7 +65,11 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   };
   if (opts.demo && manager.listProjects().length === 0) await seedDemo(manager);
 
-  const token = randomBytes(24).toString("hex");
+  // Hosted: derive the page token from the Worker's secret, which survives container restarts (sleep,
+  // deploys). A random per-process token made every open tab fail with 401 after each restart.
+  const token = hosted?.upstreamSecret
+    ? createHash("sha256").update(`cw-page-token:${hosted.upstreamSecret}`).digest("hex").slice(0, 48)
+    : randomBytes(24).toString("hex");
   const clients = new Set<ServerResponse>();
   const broadcast = (event: string, data: unknown) => {
     const line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
