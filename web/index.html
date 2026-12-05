@@ -33,7 +33,8 @@
     </div>
     <button id="top-new-session" class="btn primary" title="Start a new session in the chosen project">+ New session</button>
     <nav class="tabs">
-      <button data-view="sessions" class="tab active">Sessions</button>
+      <button data-view="chat" class="tab active" title="One chat for every project. Type @ and a project name to switch">Chat</button>
+      <button data-view="sessions" class="tab">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>
       <button data-view="connectors" class="tab">Connectors</button>
     </nav>
@@ -62,7 +63,40 @@
     </aside>
 
     <main id="main">
-      <section id="view-sessions">
+      <section id="view-chat" class="chat-view">
+        <div class="cv-head card">
+          <div class="cv-target">
+            <span class="muted small-text">Talking to</span>
+            <button id="cv-project" class="btn proj-btn" title="Switch project (Ctrl+K), or type @name in a message"></button>
+            <span id="cv-session" class="muted small-text"></span>
+            <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
+          </div>
+          <div class="cv-controls">
+            <label class="muted small-text" for="cv-model">Model</label>
+            <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
+              <option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option>
+            </select>
+            <label class="muted small-text" for="cv-effort">Effort</label>
+            <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
+              <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
+            </select>
+            <button id="cv-stop" class="btn danger hidden">Stop</button>
+          </div>
+          <div id="cv-costs" class="cv-costs small-text"></div>
+        </div>
+        <div id="feed" class="chat feed" aria-live="polite"></div>
+        <form id="cv-composer" class="composer cv-composer">
+          <div class="cv-input">
+            <ul id="mention-pop" class="mention-pop card hidden" role="listbox"></ul>
+            <textarea id="cv-msg" rows="2" placeholder="Message Claude. Type @ and a project name to send it somewhere else (Enter sends, Shift+Enter for a new line)"></textarea>
+          </div>
+          <button class="btn primary" type="submit">Send</button>
+        </form>
+        <div id="cv-hint" class="muted small-text cv-hint"></div>
+        <div id="cv-error" class="send-error hidden" role="alert"></div>
+      </section>
+
+      <section id="view-sessions" class="hidden">
         <div class="row-head">
           <h2 id="sessions-title">Sessions</h2>
           <div class="row-actions">

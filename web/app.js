@@ -2,7 +2,7 @@
 // All dynamic text goes through textContent (via h()) so model output can't inject HTML.
 
 const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
-const S = { state: null, projectId: null, sessionId: null, session: null, view: "sessions", preview: null, cc: {}, found: null, pickerFocus: 0 };
+const S = { state: null, projectId: null, sessionId: null, session: null, view: initialView(), feed: [], chatSessions: {}, preview: null, cc: {}, found: null, pickerFocus: 0 };
 const LAST_KEY = "cw.lastProjectId";
 // Always open at the top of the page; the browser would otherwise restore the old scroll position on reload.
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
@@ -13,6 +13,7 @@ function pageTop() {
   window.scrollTo(0, 0);
   requestAnimationFrame(() => { window.scrollTo(0, 0); requestAnimationFrame(() => window.scrollTo(0, 0)); });
 }
+function initialView() { try { return localStorage.getItem("cw.view") || "chat"; } catch { return "chat"; } }
 function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
 const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
@@ -72,6 +73,7 @@ async function refresh() {
     S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
   }
   if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
+  if (S.view === "chat") await loadFeed();
   render();
 }
 
@@ -109,11 +111,14 @@ function render() {
   $("total-spend").textContent = `Total spend ${usd(st.spend.total)} · prices ${st.priceTable}`;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
+  $("view-chat").classList.toggle("hidden", S.view !== "chat");
+  document.body.classList.toggle("in-chat", S.view === "chat");
   $("view-costs").classList.toggle("hidden", S.view !== "costs");
   $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
   renderProjects();
   renderPolicy();
-  if (S.view === "sessions") { renderSessions(); renderSession(); }
+  if (S.view === "chat") renderChatView();
+  else if (S.view === "sessions") { renderSessions(); renderSession(); }
   else if (S.view === "costs") renderCosts();
   else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
 }
@@ -224,6 +229,7 @@ function chooseProject(id) {
   api("POST", "/api/ui", { lastProjectId: id }).catch(() => undefined);
   closePicker();
   render();
+  if (S.view === "chat") $("cv-msg").focus({ preventScroll: true });
 }
 
 async function loadFound(force) {
@@ -409,8 +415,9 @@ function renderProjects() {
     const sp = S.state.spend.byProject[p.id]?.total ?? 0;
     const budget = p.policy.budgetUSD;
     const ratio = budget ? Math.min(sp / budget, 1) : 0;
+    const running = S.state.sessions.some((x) => x.projectId === p.id && x.status === "running");
     ul.append(h("li", { class: p.id === S.projectId ? "active" : "", onclick: () => chooseProject(p.id) },
-      h("div", { class: "pname" }, p.name),
+      h("div", { class: "pname" }, h("span", { class: `pdot ${running ? "running" : ""}`, title: running ? "Claude is working here" : "" }), p.name),
       h("div", { class: "muted small-text" }, `${usd(sp)}${budget ? ` of ${usd(budget)} budget` : ""} · ${p.path || "no path"}`),
       budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
     ));
@@ -432,8 +439,12 @@ function renderPolicy() {
   const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
   const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
   const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
-  box.replaceChildren(
-    h("h4", {}, `Policy · ${p.name}`),
+  let open = false;
+  try { open = localStorage.getItem("cw.policyOpen") === "1"; } catch { /* ignore */ }
+  const det = h("details", { open: open ? "" : null, ontoggle: (e) => { try { localStorage.setItem("cw.policyOpen", e.target.open ? "1" : "0"); } catch { /* ignore */ } } },
+    h("summary", {}, h("h4", { class: "inline" }, `Settings · ${p.name}`)));
+  box.replaceChildren(det);
+  det.append(
     field("Working folder", pathIn),
     field("Highest auto model", maxSel),
     field("Down-switch margin", marginIn),
@@ -659,6 +670,7 @@ function renderCosts() {
 
 // ---------- actions ----------
 async function openSession(id) {
+  if (S.sessionId !== id) api("POST", `/api/sessions/${id}/chat`).catch(() => undefined); // the Chat tab continues this one
   S.sessionId = id;
   S.preview = null;
   S.session = await api("GET", `/api/sessions/${id}`);
@@ -831,7 +843,7 @@ function renderFirstRun(p) {
 }
 $("first-run-hide").onclick = () => { try { localStorage.setItem(FR_KEY, "1"); } catch { /* ignore */ } $("first-run").classList.add("hidden"); };
 
-$("top-new-session").onclick = () => $("new-session").click();
+$("top-new-session").onclick = () => (S.view === "chat" ? $("cv-new").click() : $("new-session").click());
 $("new-session").onclick = () => guard(async () => {
   if (!S.projectId) {
     S.view = "sessions";
@@ -930,7 +942,231 @@ $("btn-handoff").onclick = () => guard(async () => {
   await refresh();
 });
 
-document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => { S.view = b.dataset.view; S.connShown = false; render(); }; });
+function setView(v) {
+  S.view = v;
+  S.connShown = false;
+  try { localStorage.setItem("cw.view", v); } catch { /* ignore */ }
+  if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
+  render();
+}
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+
+// ---------- unified chat ----------
+// One chat for every project. "@name" in a message sends it to that project; with no @ it goes to
+// the project chosen last (S.projectId). Each project keeps its own Claude session underneath.
+async function loadFeed() {
+  const f = await api("GET", "/api/feed");
+  S.feed = f.messages;
+  S.chatSessions = f.chatSessions;
+}
+const projName = (id) => S.state?.projects.find((p) => p.id === id)?.name ?? "removed project";
+function projHue(id) { let x = 0; for (const c of String(id)) x = (x * 31 + c.charCodeAt(0)) % 360; return x; }
+const projTag = (id) => !id ? null : h("span", { class: "ptag", style: `--h:${projHue(id)}` }, projName(id));
+const chatSessionOf = (projectId) => S.state?.sessions.find((x) => x.id === S.chatSessions[projectId]) ?? null;
+
+function scrollFeed(force) {
+  const f = $("feed");
+  const atBottom = f.scrollHeight - f.scrollTop - f.clientHeight < 60;
+  if (force || atBottom) requestAnimationFrame(() => { f.scrollTop = f.scrollHeight; });
+}
+
+function renderChatView() {
+  const st = S.state;
+  const p = st.projects.find((x) => x.id === S.projectId) ?? null;
+  const cs = p ? chatSessionOf(p.id) : null;
+  $("cv-project").replaceChildren(p ? projTag(p.id) : h("span", { class: "muted" }, "Choose a project"), h("span", { "aria-hidden": "true" }, " ▾"));
+  $("cv-session").textContent = cs ? `· ${cs.title}` : p ? (st.sessions.some((x) => x.projectId === p.id && !x.parentId) ? "· continues your latest conversation" : "· new conversation") : "";
+  $("cv-session").title = cs ? `Last routing decision: ${cs.lastReason}` : "";
+  $("cv-new").disabled = !p;
+  const running = cs?.status === "running";
+  $("cv-stop").classList.toggle("hidden", !running);
+  const ms = $("cv-model"), ef = $("cv-effort");
+  if (document.activeElement !== ms) ms.value = cs?.router.pinned == null ? "off" : String(cs.router.pinned);
+  if (document.activeElement !== ef) ef.value = cs?.effortPin ?? "auto";
+  ms.disabled = ef.disabled = !p;
+  const spent = p ? st.spend.byProject[p.id]?.total ?? 0 : 0;
+  const budget = p?.policy.budgetUSD;
+  $("cv-costs").replaceChildren(
+    p ? h("span", {}, h("strong", {}, usd(cs?.costUSD ?? 0)), " this chat · ", h("strong", {}, usd(spent)), ` ${p.name}${budget ? ` of ${usd(budget)}` : ""}`) : "",
+    p ? " · " : "", h("span", {}, h("strong", {}, usd(st.spend.total)), " all projects"),
+    st.hosted ? h("span", {}, ` · month ${usd(st.hosted.monthSpend)} of ${usd(st.hosted.monthlyBudgetUSD)}`) : "",
+    cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
+  renderFeed();
+  const n = st.projects.length;
+  $("cv-hint").textContent = !n ? "Add a project first (Connectors › Clone & add, or + New on the left)."
+    : p ? `Sending to ${p.name}${running ? " (busy: you can still message other projects with @)" : ""}. Type @ to pick another project · Ctrl+K switches.`
+    : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
+}
+
+function renderFeed() {
+  const feed = $("feed");
+  const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+  const running = new Map(S.state.sessions.filter((x) => x.status === "running").map((x) => [x.id, x]));
+  const kids = [];
+  let lastProject = null;
+  // The reply that is still streaming for each running session (hide it while empty; the progress line stands in).
+  const live = new Set();
+  for (const sid of running.keys()) { const m = [...S.feed].reverse().find((x) => x.sessionId === sid && x.role === "assistant"); if (m) live.add(m); }
+  for (const m of S.feed) {
+    if (m.role === "user" && lastProject && m.projectId !== lastProject) kids.push(h("div", { class: "proj-divider" }, h("span", {}, "now in ", projTag(m.projectId))));
+    if (m.role === "user") lastProject = m.projectId;
+    if (m.role === "system") { kids.push(h("div", { class: "msg system" }, projTag(m.projectId), " ", m.text)); continue; }
+    const streaming = live.has(m);
+    if (m.role === "assistant" && !m.text && !m.steps?.length && streaming) continue;
+    const meta = m.role === "assistant"
+      ? h("div", { class: "meta" }, projTag(m.projectId),
+          m.tier !== undefined ? h("span", { class: `tier t${m.tier}` }, TIERS[m.tier]) : null,
+          m.effort ? h("span", {}, m.effort) : null,
+          typeof m.costUSD === "number" ? h("span", {}, usd(m.costUSD)) : null)
+      : h("div", { class: "meta" }, projTag(m.projectId));
+    kids.push(h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` }, meta,
+      m.role === "assistant" && m.steps?.length ? h("details", { class: "steps", open: streaming ? "" : null },
+        h("summary", {}, `${m.steps.length} step${m.steps.length === 1 ? "" : "s"}`), h("ol", {}, ...m.steps.map((t) => h("li", {}, t)))) : null,
+      m.text || (m.role === "assistant" && !streaming && !m.steps?.length ? "(no reply)" : "")));
+  }
+  for (const s of running.values()) {
+    if (!Object.values(S.chatSessions).includes(s.id)) continue;
+    kids.push(h("div", { class: "progress-line", "data-sid": s.id }, h("span", { class: "spinner", "aria-hidden": "true" }), projTag(s.projectId), " ",
+      h("span", { class: "ptext" }, progressText(S.feedProgress?.[s.id] || s.progress || { phase: "thinking", since: s.updatedAt }))));
+  }
+  if (!S.feed.length) kids.push(h("div", { class: "muted empty-help" }, S.state.mode === "demo"
+    ? "Demo mode: replies are simulated. Try \"@payments-api rotate the JWT keys\", then \"@marketing-site fix a typo\", and watch the model and cost on each reply."
+    : "One chat for all your projects. Start a message with @ and a project name; the next messages stay on that project until you @ another one."));
+  feed.replaceChildren(...kids);
+  if (atBottom) feed.scrollTop = feed.scrollHeight;
+}
+setInterval(() => {
+  if (S.view !== "chat") return;
+  document.querySelectorAll("#feed .progress-line").forEach((el) => {
+    const s = S.state?.sessions.find((x) => x.id === el.dataset.sid);
+    const p = S.feedProgress?.[el.dataset.sid] || s?.progress;
+    if (p) el.querySelector(".ptext").textContent = progressText(p);
+  });
+}, 1000);
+
+function feedAppend(sessionId, fn) {
+  if (S.view !== "chat" || !Object.values(S.chatSessions).includes(sessionId)) return;
+  const m = [...S.feed].reverse().find((x) => x.sessionId === sessionId && x.role === "assistant");
+  if (m) { fn(m); renderFeed(); }
+}
+function feedProgress(d) {
+  (S.feedProgress ??= {})[d.sessionId] = d;
+  const s = S.state?.sessions.find((x) => x.id === d.sessionId);
+  if (s && s.status !== "running") { s.status = "running"; if (S.view === "chat") renderChatView(); }
+}
+
+$("cv-project").onclick = (e) => { e.stopPropagation(); openPicker(); };
+$("cv-new").onclick = () => guard(async () => {
+  if (!S.projectId) return;
+  await api("POST", "/api/chat/session", { projectId: S.projectId, fresh: true });
+  toast(`New chat in ${projName(S.projectId)}. The old one is under Sessions.`);
+  await refresh();
+  $("cv-msg").focus();
+});
+async function ensureChatSession() {
+  let cs = chatSessionOf(S.projectId);
+  if (!cs) { cs = await api("POST", "/api/chat/session", { projectId: S.projectId }); S.chatSessions[S.projectId] = cs.id; }
+  return cs;
+}
+$("cv-model").onchange = () => guard(async () => {
+  const v = $("cv-model").value;
+  const cs = await ensureChatSession();
+  await api("POST", `/api/sessions/${cs.id}/pin`, { tier: v === "off" ? null : Number(v) });
+  toast(v === "off" ? "Model: Auto (the router picks per message)" : `Model: ${TIERS[Number(v)]} for ${projName(S.projectId)} until you set Auto`);
+  $("cv-model").blur();
+  await refresh();
+});
+$("cv-effort").onchange = () => guard(async () => {
+  const v = $("cv-effort").value;
+  const cs = await ensureChatSession();
+  await api("POST", `/api/sessions/${cs.id}/effort`, { effort: v });
+  toast(v === "auto" ? "Effort: Auto" : `Effort: ${v} for ${projName(S.projectId)} until you set Auto`);
+  $("cv-effort").blur();
+  await refresh();
+});
+$("cv-stop").onclick = () => guard(async () => {
+  const cs = chatSessionOf(S.projectId);
+  if (cs) { await api("POST", `/api/sessions/${cs.id}/stop`); await refresh(); }
+});
+
+$("cv-composer").onsubmit = (e) => {
+  e.preventDefault();
+  const box = $("cv-msg");
+  const text = box.value.trim();
+  if (!text) return;
+  const err = $("cv-error");
+  err.classList.add("hidden");
+  closeMention();
+  box.value = "";
+  const optimistic = { role: "user", text, pending: true, at: new Date().toISOString(), projectId: S.projectId ?? "" };
+  S.feed.push(optimistic);
+  renderFeed();
+  scrollFeed(true);
+  api("POST", "/api/chat/send", { text, projectId: S.projectId })
+    .then((r) => {
+      optimistic.projectId = r.projectId;
+      optimistic.text = r.text;
+      if (r.projectId !== S.projectId) chooseProject(r.projectId); // @mention moved the chat
+      S.chatSessions[r.projectId] = r.sessionId;
+      scheduleRefresh();
+    })
+    .catch((x) => {
+      S.feed = S.feed.filter((m) => m !== optimistic);
+      box.value = text;
+      renderFeed();
+      err.replaceChildren(h("strong", {}, "Not sent: "), x.message);
+      err.classList.remove("hidden");
+    });
+};
+
+// "@" autocomplete: type @ and part of a name, pick with arrows + Enter/Tab, or click.
+function mentionQuery() {
+  const box = $("cv-msg");
+  const before = box.value.slice(0, box.selectionStart);
+  const m = before.match(/(^|[\s(\[{,;])@([\w.-]*)$/);
+  return m ? { q: m[2].toLowerCase(), start: before.length - m[2].length - 1 } : null;
+}
+function closeMention() { $("mention-pop").classList.add("hidden"); S.mention = null; }
+function renderMention() {
+  const mq = mentionQuery();
+  const pop = $("mention-pop");
+  if (!mq || !S.state) return closeMention();
+  const items = S.state.projects.filter((p) => !mq.q || p.name.toLowerCase().includes(mq.q) || (p.repo || "").toLowerCase().includes(mq.q))
+    .sort((a, b) => Number(!a.name.toLowerCase().startsWith(mq.q)) - Number(!b.name.toLowerCase().startsWith(mq.q))).slice(0, 8);
+  if (!items.length) return closeMention();
+  S.mention = { ...mq, items, focus: Math.min(S.mention?.focus ?? 0, items.length - 1) };
+  pop.replaceChildren(...items.map((p, i) => {
+    const busy = S.state.sessions.some((x) => x.projectId === p.id && x.status === "running");
+    return h("li", { role: "option", class: i === S.mention.focus ? "focus" : "", onmousedown: (e) => { e.preventDefault(); insertMention(p); } },
+      projTag(p.id), busy ? h("span", { class: "muted small-text" }, " working…") : "", h("span", { class: "muted small-text" }, ` ${usd(S.state.spend.byProject[p.id]?.total ?? 0)}`));
+  }));
+  pop.classList.remove("hidden");
+}
+function insertMention(p) {
+  const box = $("cv-msg");
+  const { start } = S.mention;
+  const end = box.selectionStart;
+  box.value = `${box.value.slice(0, start)}@${p.name} ${box.value.slice(end)}`;
+  const caret = start + p.name.length + 2;
+  box.setSelectionRange(caret, caret);
+  closeMention();
+  box.focus();
+}
+$("cv-msg").addEventListener("input", renderMention);
+$("cv-msg").addEventListener("blur", () => setTimeout(closeMention, 100));
+$("cv-msg").addEventListener("keydown", (e) => {
+  if (S.mention) {
+    if (e.key === "ArrowDown") { e.preventDefault(); S.mention.focus = (S.mention.focus + 1) % S.mention.items.length; renderMention(); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); S.mention.focus = (S.mention.focus - 1 + S.mention.items.length) % S.mention.items.length; renderMention(); return; }
+    if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); insertMention(S.mention.items[S.mention.focus]); return; }
+    if (e.key === "Escape") { e.preventDefault(); closeMention(); return; }
+  }
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("cv-composer").requestSubmit(); }
+});
+// Ctrl+K (Cmd+K): jump to a project from anywhere.
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); openPicker(); }
+});
 
 // ---------- live updates ----------
 let pending = false;
@@ -981,10 +1217,12 @@ function connect() {
   es.addEventListener("auth", () => checkAuth(true));
   es.addEventListener("progress", (e) => {
     const d = JSON.parse(e.data);
+    feedProgress(d);
     if (S.session && d.sessionId === S.session.id) { S.session.progress = d; S.session.status = "running"; renderChat(S.session); }
   });
   es.addEventListener("delta", (e) => {
     const d = JSON.parse(e.data);
+    feedAppend(d.sessionId, (m) => { m.text += d.text; });
     if (S.session && d.sessionId === S.session.id) {
       const last = [...S.session.messages].reverse().find((m) => m.role === "assistant");
       if (last) { last.text += d.text; renderChat(S.session); }
@@ -992,6 +1230,7 @@ function connect() {
   });
   es.addEventListener("step", (e) => {
     const d = JSON.parse(e.data);
+    feedAppend(d.sessionId, (m) => { (m.steps ??= []).push(d.text); });
     if (S.session && d.sessionId === S.session.id) {
       const last = [...S.session.messages].reverse().find((m) => m.role === "assistant");
       if (last) { (last.steps ??= []).push(d.text); renderChat(S.session); }
