@@ -88,6 +88,12 @@ function render() {
   if (st.mode === "hosted" && st.hosted) {
     hn.textContent = `Hosted dashboard: Claude works on copies of your GitHub repos, cloned from the Connectors tab. After every answer its changes are pushed to a cw/… branch on GitHub; review and merge them there. Chats, sessions and costs are saved privately in your Cloudflare account. This month: ${usd(st.hosted.monthSpend)} of the ${usd(st.hosted.monthlyBudgetUSD)} cap.`;
   }
+  // Hosted: who is signed in, and a Sign out link (Cloudflare Access logout). Signing in is Access's own page.
+  $("account").classList.toggle("hidden", st.mode !== "hosted");
+  if (st.mode === "hosted") {
+    $("account-email").textContent = st.hosted?.user ?? "";
+    $("account-email").title = st.hosted?.user ? `Signed in as ${st.hosted.user}` : "";
+  }
   $("total-spend").textContent = `Total spend ${usd(st.spend.total)} · prices ${st.priceTable}`;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");

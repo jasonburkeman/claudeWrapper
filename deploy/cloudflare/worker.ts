@@ -54,15 +54,20 @@ export default {
     if (url.pathname === "/cw-config-check") {
       return new Response(JSON.stringify(configCheck(env), null, 2) + "\n", { headers: { "content-type": "application/json", "cache-control": "no-store" } });
     }
+    let email: string;
     try {
-      await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL });
+      ({ email } = await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL }));
     } catch (e) {
       const why = e instanceof AccessError ? e.message : "login check failed";
       console.warn(`[access] denied: ${why} | version ${env.CF_VERSION_METADATA?.id ?? "?"} | secrets seen ${JSON.stringify(configCheck(env).secretsSet)}`);
       return deny(`${why}\n(Worker version ${env.CF_VERSION_METADATA?.id ?? "unknown"}. Details: /cw-config-check)`);
     }
     try {
-      return await env.DASH.getByName("main").fetch(request);
+      // Tell the app who is signed in (shown top right). Set here only, after the login check; any
+      // value the browser sent is replaced.
+      const headers = new Headers(request.headers);
+      headers.set("x-cw-user", email);
+      return await env.DASH.getByName("main").fetch(new Request(request, { headers }));
     } catch (e) {
       // Without this, any error shows as Cloudflare's "Error 1101 Worker threw exception".
       const msg = errText(e);
@@ -104,6 +109,14 @@ export class Dashboard extends DurableObject<Env> {
     const secret = await this.secret();
     const container = this.ctx.container;
     if (!container) return new Response("Container not configured", { status: 500 });
+    // After a deploy, a container that is still awake runs the old image. Restart it once so the new
+    // version (UI and app) is served right away. Saved state is in R2 and work is pushed after every
+    // turn, so a restart loses nothing but the current clone, which is re-made on the next message.
+    const version = this.env.CF_VERSION_METADATA?.id;
+    if (container.running && version && (await this.ctx.storage.get<string>("bootedVersion")) !== version && !this.booting) {
+      console.log(`[dashboard] new version ${version}: restarting the container`);
+      try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
+    }
     if (!container.running) {
       this.booting ??= this.boot(container, secret).finally(() => { this.booting = null; });
       try {
@@ -153,6 +166,7 @@ export class Dashboard extends DurableObject<Env> {
         DISABLE_AUTOUPDATER: "1",
       },
     });
+    if (this.env.CF_VERSION_METADATA?.id) await this.ctx.storage.put("bootedVersion", this.env.CF_VERSION_METADATA.id);
     const minutes = Number(this.env.SLEEP_AFTER_MINUTES || 60);
     await container.setInactivityTimeout(Math.min(Math.max(minutes, 5), 360) * 60_000);
     // Wait until the app answers (cold start plus Node start-up).

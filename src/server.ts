@@ -186,7 +186,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "GET" && path === "/api/state") {
       return send(res, 200, {
         mode: hosted ? "hosted" : opts.demo ? "demo" : "live",
-        hosted: hosted ? { workspace: hosted.workspace, monthlyBudgetUSD: hosted.monthlyBudgetUSD, monthSpend: manager.monthSpend() } : null,
+        hosted: hosted ? { user: String(req.headers["x-cw-user"] ?? "").slice(0, 200) || null, workspace: hosted.workspace, monthlyBudgetUSD: hosted.monthlyBudgetUSD, monthSpend: manager.monthSpend() } : null,
         priceTable: PRICE_TABLE_VERSION,
         models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
         ui: manager.uiState(),
