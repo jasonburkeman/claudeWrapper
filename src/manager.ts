@@ -3,8 +3,8 @@
 
 import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { classify } from "./classify.js";
@@ -246,6 +246,27 @@ export class SessionManager extends EventEmitter {
     if (existing) return { project: existing, created: false };
     const fallback = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
     return { project: this.createProject(name?.trim() || fallback, path), created: true };
+  }
+
+  /**
+   * Take a project off the dashboard, with its sessions. Local mode never touches the folder.
+   * Hosted mode also deletes its clone, which lives only in the dashboard's workspace (work is
+   * already pushed to cw/... branches after every turn).
+   */
+  removeProject(id: string): { removed: string; folderDeleted: boolean } {
+    const p = this.project(id);
+    const sessions = [...this.sessions.values()].filter((s) => s.projectId === id);
+    if (sessions.some((s) => s.status === "running")) throw new HttpError(409, "a session in this project is running; stop it first");
+    for (const s of sessions) { void this.live.get(s.id)?.close(); this.live.delete(s.id); this.needsRecap.delete(s.id); this.sessions.delete(s.id); }
+    this.projects.delete(id);
+    if (this.ui.lastProjectId === id) this.ui.lastProjectId = null;
+    let folderDeleted = false;
+    const h = this.opts.hosted;
+    if (h && p.path && insideWorkspace(h.workspace, p.path) && resolve(p.path) !== resolve(h.workspace)) {
+      try { rmSync(p.path, { recursive: true, force: true }); folderDeleted = true; } catch { /* already gone */ }
+    }
+    this.changed();
+    return { removed: p.name, folderDeleted };
   }
 
   /** Remember which GitHub repo a project folder came from (hosted mode clones it again after a restart). */
