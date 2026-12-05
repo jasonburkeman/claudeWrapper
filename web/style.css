@@ -249,3 +249,8 @@ th[title] { cursor: help; text-decoration: underline dotted; text-underline-offs
 .account { display: inline-flex; align-items: center; gap: 8px; }
 .account { white-space: nowrap; }
 .account a.btn { text-decoration: none; }
+
+.msg .steps { font-size: 12px; color: var(--muted); margin: 2px 0 6px; white-space: normal; }
+.msg .steps summary { cursor: pointer; }
+.msg .steps ol { margin: 4px 0 0; padding-left: 18px; }
+.msg .steps li { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }

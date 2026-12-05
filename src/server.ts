@@ -77,6 +77,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   };
   manager.on("update", (d) => broadcast("update", d));
   manager.on("delta", (d) => broadcast("delta", d));
+  manager.on("step", (d) => broadcast("step", d));
   manager.on("progress", (d) => broadcast("progress", d));
   manager.on("auth", (d) => { authCache = null; broadcast("auth", d); });
   let authCache: { at: number; info: AuthInfo } | null = null;
