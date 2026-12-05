@@ -17,7 +17,7 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AccessError, verifyAccessJwt } from "./access";
-import { containerUrl } from "./forward";
+import { containerUrl, TIMED_OUT, withTimeout } from "./forward";
 
 export interface Env {
   DASH: DurableObjectNamespace<Dashboard>;
@@ -37,6 +37,9 @@ export interface Env {
 }
 
 const PORT = 8080;
+/** How long a forwarded request may take to start answering before the app's health is checked. */
+const ANSWER_WAIT_MS = 45_000;
+const HEALTH_WAIT_MS = 5_000;
 const STATE_HOST = "state.cw.internal";
 const STATE_KEY = "state.json";
 const MAX_STATE_BYTES = 50 * 1024 * 1024;
@@ -132,7 +135,26 @@ export class Dashboard extends DurableObject<Env> {
     headers.delete("cf-access-jwt-assertion"); // the app doesn't need the login token
     // Containers refuse https:// URLs, so call it over plain HTTP with the same path and query.
     const forwarded = new Request(containerUrl(request.url), { method: request.method, headers, body: request.body, redirect: "manual" });
-    return container.getTcpPort(PORT).fetch(forwarded);
+    const answer = container.getTcpPort(PORT).fetch(forwarded);
+    // Every app route answers (or starts streaming) within seconds. If it doesn't, check whether the app
+    // is alive; a hung app is restarted instead of leaving every page load spinning forever.
+    const first = await withTimeout(answer, ANSWER_WAIT_MS);
+    if (first !== TIMED_OUT) return first;
+    if (await this.healthy(container)) return answer;
+    console.error(`[dashboard] app stopped answering (no reply in ${ANSWER_WAIT_MS / 1000} s, health check failed): restarting the container`);
+    answer.catch(() => undefined);
+    try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
+    return new Response("The dashboard stopped responding, so it is restarting. Reload in about a minute.\n", { status: 503, headers: { "retry-after": "30", "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+
+  /** True if the app answers /healthz within a few seconds. */
+  private async healthy(container: Container): Promise<boolean> {
+    try {
+      const r = await withTimeout(container.getTcpPort(PORT).fetch("http://container/healthz"), HEALTH_WAIT_MS);
+      return r !== TIMED_OUT && r.ok;
+    } catch {
+      return false;
+    }
   }
 
   /** Random secret shared with the container, kept across Durable Object restarts. */
@@ -172,8 +194,8 @@ export class Dashboard extends DurableObject<Env> {
     // Wait until the app answers (cold start plus Node start-up).
     for (let i = 0; i < 120; i++) {
       try {
-        const r = await container.getTcpPort(PORT).fetch("http://container/healthz");
-        if (r.ok) return;
+        const r = await withTimeout(container.getTcpPort(PORT).fetch("http://container/healthz"), HEALTH_WAIT_MS);
+        if (r !== TIMED_OUT && r.ok) return;
       } catch {
         // not listening yet
       }

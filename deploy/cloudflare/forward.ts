@@ -8,3 +8,12 @@ export function containerUrl(original: string): string {
   const u = new URL(original);
   return `http://container${u.pathname}${u.search}`;
 }
+
+export const TIMED_OUT = Symbol("timed out");
+
+/** Resolves with the promise's value, or TIMED_OUT after ms. The promise itself keeps running. */
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<typeof TIMED_OUT>((done) => { timer = setTimeout(() => done(TIMED_OUT), ms); });
+  return Promise.race([p, late]).finally(() => { if (timer !== null) clearTimeout(timer); });
+}

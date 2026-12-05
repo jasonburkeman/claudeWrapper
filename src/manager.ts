@@ -360,7 +360,14 @@ export class SessionManager extends EventEmitter {
     if (hosted && project.path && !isDir(project.path) && project.repo && hosted.reclone) {
       s.messages.push({ role: "system", text: `Cloning ${project.repo} again (the server restarted, so its copy was cleared). Earlier work is on this session's cw/ branch on GitHub.`, at: new Date().toISOString() });
       this.changed(s.id);
-      await hosted.reclone(project);
+      try {
+        await hosted.reclone(project);
+      } catch (e) {
+        // Say it in the chat: this runs after the send was accepted, so nobody else would see it.
+        s.messages.push({ role: "system", text: `Couldn't clone ${project.repo}: ${e instanceof Error ? e.message : String(e)}. Send the message again to retry.`, at: new Date().toISOString() });
+        this.changed(s.id);
+        throw e;
+      }
     }
     if (s.title === "New session") s.title = text.trim().slice(0, 60);
 
