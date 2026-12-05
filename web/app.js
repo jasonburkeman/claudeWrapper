@@ -123,7 +123,7 @@ async function renderConnectors() {
   card.append(head);
 
   if (gh.connected && c.hosted) {
-    card.append(h("div", { class: "muted small-text" }, "To change the token, run  npx wrangler secret put GITHUB_TOKEN  and deploy again."));
+    card.append(h("div", { class: "muted small-text" }, "To change the token, run  npx wrangler secret put GITHUB_TOKEN, then reload this page (no deploy needed)."));
   }
   if (gh.connected) {
     if (!c.hosted) card.append(h("div", { class: "conn-row" },
@@ -145,7 +145,19 @@ async function renderConnectors() {
       if (!shown.length) list.append(h("li", { class: "muted" }, repos.length ? "No match" : "No repos visible to this token"));
     };
     search.addEventListener("input", draw);
-    api("GET", "/api/connectors/github/repos").then((r) => { repos = r.repos; draw(); })
+    const seen = h("div", { class: "muted small-text" });
+    if (c.hosted) card.append(seen, h("details", { class: "small-text" },
+      h("summary", {}, "A repo is missing?"),
+      h("p", {}, "This list shows only the repos the GitHub token is allowed to see. To add one, open ",
+        h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener" }, "GitHub › Fine-grained tokens"),
+        ", click your token, then Edit › Repository access › add the repo › Update. Editing keeps the same token, so nothing changes in Cloudflare; just reload this page."),
+      h("p", {}, "A fine-grained token covers one owner (your account or one organization). For repos owned by an organization, create the token with that organization as Resource owner and set it with  npx wrangler secret put GITHUB_TOKEN.")));
+    api("GET", "/api/connectors/github/repos").then((r) => {
+      repos = r.repos;
+      const owners = [...new Set(repos.map((x) => x.owner))];
+      seen.textContent = `The token can see ${repos.length} repo${repos.length === 1 ? "" : "s"}${owners.length ? ` (owner${owners.length === 1 ? "" : "s"}: ${owners.join(", ")})` : ""}.`;
+      draw();
+    })
       .catch((e) => list.replaceChildren(h("li", { class: "muted" }, e.message)));
   } else {
     const tokenInput = h("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: "github_pat_… or ghp_…" });
@@ -168,8 +180,8 @@ async function renderConnectors() {
 
   const urlInput = h("input", { type: "text", placeholder: "https://github.com/owner/repo or owner/repo" });
   const pub = h("section", { class: "card conn" },
-    h("h3", {}, "Clone a public repo by URL"),
-    h("p", { class: "muted small-text" }, "No token needed for public repos."),
+    h("h3", {}, c.hosted ? "Clone a repo by name" : "Clone a public repo by URL"),
+    h("p", { class: "muted small-text" }, c.hosted ? "Public repos, or private ones the token can see." : "No token needed for public repos."),
     h("div", { class: "fb-row" }, urlInput, h("button", { class: "btn", onclick: () => { if (urlInput.value.trim()) cloneDialog(urlInput.value.trim(), c.defaultCloneDir); } }, "Clone & add")));
   const more = h("p", { class: "muted small-text" }, "More connectors can be added here later.");
   root.replaceChildren(card, pub, more);
@@ -259,6 +271,13 @@ function renderPickerList() {
   ul.append(h("li", { class: "group" }, "Your projects"));
   if (added.length) added.forEach((it) => ul.append(opt(it)));
   else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
+  if (window.CW.mode === "hosted") {
+    // Hosted: projects come only from GitHub repos cloned in Connectors; no local folders to scan.
+    for (const id of ["picker-new", "picker-roots", "picker-details", "picker-rescan"]) $(id).classList.add("hidden");
+    ul.append(h("li", { class: "group group-row" }, h("span", {}, added.length ? "Add another repo" : "To add a project, clone one of your GitHub repos"),
+      h("button", { class: "btn small primary", onclick: openConnectors }, "Open Connectors")));
+    return;
+  }
   const addable = notAdded.filter((it) => it.exists || window.CW.mode === "demo");
   ul.append(h("li", { class: "group group-row" }, h("span", {}, "Found on this computer"),
     addable.length > 1 ? h("button", { class: "btn small", onclick: () => addAll(addable) }, `Add all ${addable.length}`) : ""));
@@ -268,6 +287,14 @@ function renderPickerList() {
   else ul.append(h("li", { class: "group" }, "Nothing else found"));
   const rep = S.found?.report;
   if (rep && !S.found.loading) ul.append(h("li", { class: "group" }, `${rep.foldersFound} folder${rep.foldersFound === 1 ? "" : "s"} and ${rep.sessionsFound} session${rep.sessionsFound === 1 ? "" : "s"} found · see Scan details`));
+}
+
+function openConnectors() {
+  closePicker();
+  S.view = "connectors";
+  S.connShown = false;
+  render();
+  window.scrollTo(0, 0);
 }
 
 function foundTag(it) {
@@ -398,7 +425,9 @@ function renderProjects() {
       budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
     ));
   }
-  if (!S.state.projects.length) ul.append(h("li", { class: "muted empty-help" }, "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
+  if (!S.state.projects.length) ul.append(window.CW.mode === "hosted"
+    ? h("li", { class: "muted empty-help" }, "No projects yet. Open ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openConnectors(); } }, "Connectors"), " and click Clone & add on a repo.")
+    : h("li", { class: "muted empty-help" }, "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
 }
 
 function renderPolicy() {
