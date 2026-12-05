@@ -449,6 +449,14 @@ function renderPolicy() {
       toast("Policy saved");
       await refresh();
     }) }, "Save policy"),
+    h("button", { class: "btn small danger", title: "Takes the project off this dashboard. Nothing on GitHub changes.", onclick: () => guard(async () => {
+      const where = window.CW.mode === "hosted" ? "Its copy on the dashboard is deleted; anything Claude did is already on its cw/… branches on GitHub." : "The folder on this computer is not touched.";
+      if (!window.confirm(`Remove ${p.name} from the dashboard, with its sessions? ${where}`)) return;
+      await api("DELETE", `/api/projects/${p.id}`);
+      if (S.projectId === p.id) S.projectId = null;
+      toast(`Removed ${p.name}`);
+      await refresh();
+    }) }, "Remove project"),
   );
 }
 

@@ -235,3 +235,27 @@ test("container forwarding uses plain HTTP and keeps path and query", async () =
   assert.equal(containerUrl("https://dash.example.com/api/sessions/abc?x=1&y=two"), "http://container/api/sessions/abc?x=1&y=two");
   assert.equal(containerUrl("https://dash.example.com/favicon.ico"), "http://container/favicon.ico");
 });
+
+test("hosted server: removing a project deletes its clone in the workspace and nothing outside it", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "cw-rm-"));
+  const statePath = join(mkdtempSync(join(tmpdir(), "cw-rm-st-")), "state.json");
+  mkdirSync(join(ws, "keep")); mkdirSync(join(ws, "gone"));
+  const srv = await startServer({ port: 0, demo: false, storePath: statePath, hosted: { workspace: ws, stateUrl: null, monthlyBudgetUSD: 10, upstreamSecret: "s3cret", localStatePath: statePath } });
+  const h = { "x-cw-upstream": "s3cret", "x-cw-token": srv.token, "content-type": "application/json" };
+  const url = (p: string) => new URL(p, srv.url);
+  try {
+    const keep = srv.manager.createProject("keep", join(ws, "keep"));
+    const gone = srv.manager.createProject("gone", join(ws, "gone"));
+    srv.manager.createSession(gone.id, {});
+    const r = await fetch(url(`/api/projects/${gone.id}`), { method: "DELETE", headers: h });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { removed: "gone", folderDeleted: true });
+    assert.equal(existsSync(join(ws, "gone")), false);
+    assert.equal(existsSync(join(ws, "keep")), true);
+    assert.deepEqual(srv.manager.listProjects().map((p) => p.id), [keep.id]);
+    assert.equal(srv.manager.listSessions(gone.id).length, 0);
+    assert.equal((await fetch(url(`/api/projects/${gone.id}`), { method: "DELETE", headers: h })).status, 404);
+  } finally {
+    await srv.close();
+  }
+});

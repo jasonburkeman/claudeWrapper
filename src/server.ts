@@ -268,6 +268,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "PATCH" && parts[1] === "projects" && parts[2] && parts.length === 3) {
       return send(res, 200, manager.updateProject(parts[2], body as never));
     }
+    // DELETE /api/projects/:id : take it off the dashboard (hosted: also deletes its clone)
+    if (req.method === "DELETE" && parts[1] === "projects" && parts[2] && parts.length === 3) {
+      return send(res, 200, manager.removeProject(parts[2]));
+    }
     // POST /api/sessions
     if (req.method === "POST" && path === "/api/sessions") {
       const resumeFrom = str(body.resumeFrom);
