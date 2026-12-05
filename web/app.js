@@ -41,8 +41,17 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) staleTokenReload();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+// The server restarted and this page holds an old token: reload once to pick up the new one.
+// At most once a minute, so a real auth problem shows its error instead of looping.
+function staleTokenReload() {
+  const last = Number(sessionStorage.getItem("cwTokenReload") || 0);
+  if (Date.now() - last < 60_000) return;
+  sessionStorage.setItem("cwTokenReload", String(Date.now()));
+  location.reload();
 }
 function toast(msg) {
   const t = $("toast");
