@@ -259,3 +259,26 @@ test("hosted server: removing a project deletes its clone in the workspace and n
     await srv.close();
   }
 });
+
+test("hosted: a failed re-clone after a restart is shown in the chat", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "cw-rc-"));
+  const m = new SessionManager(recording([]), null, {
+    validatePaths: false,
+    hosted: { workspace: ws, monthlyBudgetUSD: 10, reclone: async () => { throw new Error("git clone failed: timed out"); } },
+  });
+  const p = m.createProject("site", join(ws, "site"));
+  m.setProjectRepo(p.id, "owner/site");
+  const s = m.createSession(p.id, {});
+  await assert.rejects(m.send(s.id, "hello"), /timed out/);
+  const last = m.session(s.id).messages.at(-1)!;
+  assert.equal(last.role, "system");
+  assert.match(last.text, /Couldn't clone owner\/site: git clone failed: timed out\. Send the message again to retry\./);
+  assert.equal(m.session(s.id).status === "running", false);
+  await m.closeAll();
+});
+
+test("withTimeout returns the value, or TIMED_OUT when the promise is too slow", async () => {
+  const { withTimeout, TIMED_OUT } = await import("../deploy/cloudflare/forward.ts");
+  assert.equal(await withTimeout(Promise.resolve(7), 50), 7);
+  assert.equal(await withTimeout(new Promise(() => {}), 20), TIMED_OUT);
+});
