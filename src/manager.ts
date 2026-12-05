@@ -72,6 +72,8 @@ export interface ChatMessage {
   text: string;
   at: string;
   tier?: Tier;
+  /** Assistant replies: what Claude did along the way ("Read README.md", "Ran npm test"), in order. */
+  steps?: string[];
 }
 
 export type SessionStatus = "idle" | "running" | "stopped";
@@ -359,11 +361,14 @@ export class SessionManager extends EventEmitter {
     const hosted = this.opts.hosted;
     if (hosted && project.path && !isDir(project.path) && project.repo && hosted.reclone) {
       s.messages.push({ role: "system", text: `Cloning ${project.repo} again (the server restarted, so its copy was cleared). Earlier work is on this session's cw/ branch on GitHub.`, at: new Date().toISOString() });
+      s.progress = { phase: "cloning", detail: project.repo, since: new Date().toISOString() };
+      this.emit("progress", { sessionId: s.id, ...s.progress });
       this.changed(s.id);
       try {
         await hosted.reclone(project);
       } catch (e) {
         // Say it in the chat: this runs after the send was accepted, so nobody else would see it.
+        s.progress = null;
         s.messages.push({ role: "system", text: `Couldn't clone ${project.repo}: ${e instanceof Error ? e.message : String(e)}. Send the message again to retry.`, at: new Date().toISOString() });
         this.changed(s.id);
         throw e;
@@ -446,7 +451,12 @@ export class SessionManager extends EventEmitter {
       }
       if (m.type === "assistant" && m.parent_tool_use_id === null) {
         for (const b of m.message?.content ?? []) {
-          if (b.type === "tool_use") progress("tool", b.name ?? "");
+          if (b.type === "tool_use") {
+            const step = describeTool(b.name ?? "tool", b.input ?? {}, project.path);
+            (reply.steps ??= []).push(step);
+            this.emit("step", { sessionId: s.id, text: step });
+            progress("tool", step);
+          }
           if (b.type === "text" && b.text && streamed === 0) {
             // No partial messages for this one (older Claude Code, or the demo): show it whole.
             reply.text += b.text;
@@ -720,7 +730,7 @@ interface SdkLike {
   type: string;
   subtype?: string;
   parent_tool_use_id?: string | null;
-  message?: { content?: { type: string; text?: string; name?: string }[] };
+  message?: { content?: { type: string; text?: string; name?: string; input?: Record<string, unknown> }[] };
   event?: { type: string; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } };
 }
 
@@ -756,4 +766,29 @@ function sanitizePolicy(p: Policy): Policy {
     maxTier: Math.round(num(p.maxTier, 0, 3, 3)) as Tier,
     budgetUSD: num(p.budgetUSD, 0, 1e6, 0),
   };
+}
+
+/** One short line for a tool call, like Claude's own UI shows: "Read src/app.ts", "Ran npm test". */
+export function describeTool(name: string, input: Record<string, unknown>, cwd = ""): string {
+  const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+  const rel = (p: string) => {
+    const base = cwd.replace(/[\\/]+$/, "");
+    return base && p.startsWith(base + "/") ? p.slice(base.length + 1) : p;
+  };
+  const cut = (t: string, n = 80) => { const one = t.split("\n")[0]!.trim(); return one.length > n ? `${one.slice(0, n - 1)}…` : one; };
+  switch (name) {
+    case "Read": return `Read ${rel(str("file_path"))}`;
+    case "Write": return `Wrote ${rel(str("file_path"))}`;
+    case "Edit": case "MultiEdit": return `Edited ${rel(str("file_path"))}`;
+    case "NotebookEdit": return `Edited ${rel(str("notebook_path"))}`;
+    case "Bash": return `Ran ${cut(str("command"))}`;
+    case "Grep": return `Searched for "${cut(str("pattern"), 60)}"`;
+    case "Glob": return `Listed files matching ${cut(str("pattern"), 60)}`;
+    case "LS": return `Listed ${rel(str("path"))}`;
+    case "WebFetch": return `Opened ${cut(str("url"))}`;
+    case "WebSearch": return `Searched the web for "${cut(str("query"), 60)}"`;
+    case "TodoWrite": return "Updated its to-do list";
+    case "Task": case "Agent": return `Started a helper: ${cut(str("description") || str("prompt"), 60)}`;
+    default: return `Used ${name}`;
+  }
 }

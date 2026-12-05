@@ -93,3 +93,13 @@ test("force stop and switch (summary) forks on Haiku, then starts a fresh sessio
   assert.equal(next.pendingSeed, "SUMMARY");
   await next.close();
 });
+
+test("describeTool: short lines like Claude's own UI", async () => {
+  const { describeTool } = await import("../src/manager.ts");
+  assert.equal(describeTool("Read", { file_path: "/workspace/app/src/a.ts" }, "/workspace/app"), "Read src/a.ts");
+  assert.equal(describeTool("Bash", { command: "npm test\necho done" }), "Ran npm test");
+  assert.equal(describeTool("Grep", { pattern: "TODO" }), 'Searched for "TODO"');
+  assert.equal(describeTool("Edit", { file_path: "/other/x.ts" }, "/workspace/app"), "Edited /other/x.ts");
+  assert.equal(describeTool("Mystery", {}), "Used Mystery");
+  assert.match(describeTool("Bash", { command: "x".repeat(200) }), /^Ran x{79}…$/);
+});

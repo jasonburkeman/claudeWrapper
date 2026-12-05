@@ -282,3 +282,28 @@ test("withTimeout returns the value, or TIMED_OUT when the promise is too slow",
   assert.equal(await withTimeout(Promise.resolve(7), 50), 7);
   assert.equal(await withTimeout(new Promise(() => {}), 20), TIMED_OUT);
 });
+
+test("each tool call shows up as a step on the reply, live and saved", async () => {
+  const q: QueryFn = ({ prompt }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => {
+    async function* gen() {
+      for await (const _m of prompt) {
+        yield { type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/w/README.md" } }], usage: { input_tokens: 1, output_tokens: 1 } } };
+        yield { type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }], usage: { input_tokens: 1, output_tokens: 1 } } };
+        yield { type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "text", text: "all good" }], usage: { input_tokens: 1, output_tokens: 1 } } };
+        yield { type: "result", subtype: "success", is_error: false, result: "all good", session_id: "s1", total_cost_usd: 0.01, modelUsage: {} };
+      }
+    }
+    return Object.assign(gen(), { interrupt: async () => {}, setModel: async () => {}, applyFlagSettings: async () => {} }) as never;
+  };
+  const m = new SessionManager(q, null, { validatePaths: false });
+  const p = m.createProject("w", "/w");
+  const s = m.createSession(p.id, {});
+  const live: string[] = [];
+  m.on("step", (d: { text: string }) => live.push(d.text));
+  await m.send(s.id, "check it");
+  const reply = m.session(s.id).messages.find((x) => x.role === "assistant")!;
+  assert.deepEqual(reply.steps, ["Read README.md", "Ran npm test"]);
+  assert.deepEqual(live, ["Read README.md", "Ran npm test"]);
+  assert.equal(reply.text, "all good");
+  await m.closeAll();
+});

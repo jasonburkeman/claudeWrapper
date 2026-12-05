@@ -558,6 +558,7 @@ function fillTierSelect(sel, current, withOff) {
 
 const PHASES = {
   sending: "Sending…",
+  cloning: "Copying the repo from GitHub…",
   starting: "Starting Claude Code… (the first message in a session can take 10–30 seconds)",
   thinking: "Claude is thinking…",
   tool: "Claude is working",
@@ -565,7 +566,7 @@ const PHASES = {
 };
 function progressText(p) {
   if (!p) return "";
-  const base = p.phase === "tool" && p.detail ? `Claude is using ${p.detail}…` : (PHASES[p.phase] || "Working…");
+  const base = p.phase === "tool" && p.detail ? `${p.detail}…` : (PHASES[p.phase] || "Working…");
   const t = Date.parse(p.since || "");
   return Number.isFinite(t) ? `${base} ${Math.max(0, Math.round((Date.now() - t) / 1000))}s` : base;
 }
@@ -577,9 +578,15 @@ function renderChat(s) {
   const lastAssistant = [...s.messages].reverse().find((m) => m.role === "assistant");
   // While a reply is still empty, the progress line stands in for it (no empty bubble).
   const shown = s.messages.filter((m) => !(m.role === "assistant" && !m.text && s.status === "running" && m === lastAssistant));
-  chat.replaceChildren(...shown.map((m) => h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
+  const stepsOf = (m) => (m.steps?.length ? h("details", { class: "steps", open: s.status === "running" && m === lastAssistant ? "" : null },
+    h("summary", {}, `${m.steps.length} step${m.steps.length === 1 ? "" : "s"}`),
+    h("ol", {}, ...m.steps.map((t) => h("li", {}, t)))) : null);
+  // While a reply has steps but no text yet, still show the steps (only an empty bubble is hidden).
+  const shown2 = s.messages.filter((m) => shown.includes(m) || (m === lastAssistant && m.steps?.length));
+  chat.replaceChildren(...shown2.map((m) => h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
     m.role === "assistant" ? h("div", { class: "meta" }, m.tier !== undefined ? TIERS[m.tier] : "") : null,
-    m.text || (m.role === "assistant" ? (s.status === "running" && m === lastAssistant ? "" : "(no reply)") : ""),
+    m.role === "assistant" ? stepsOf(m) : null,
+    m.text || (m.role === "assistant" ? (s.status === "running" && m === lastAssistant ? "" : (m.steps?.length ? "" : "(no reply)")) : ""),
   )));
   if (s.status === "running" || s.progress) {
     chat.append(h("div", { class: "progress-line", id: "progress-line" }, h("span", { class: "spinner", "aria-hidden": "true" }), progressText(s.progress || { phase: "thinking", since: s.updatedAt })));
@@ -981,6 +988,13 @@ function connect() {
     if (S.session && d.sessionId === S.session.id) {
       const last = [...S.session.messages].reverse().find((m) => m.role === "assistant");
       if (last) { last.text += d.text; renderChat(S.session); }
+    }
+  });
+  es.addEventListener("step", (e) => {
+    const d = JSON.parse(e.data);
+    if (S.session && d.sessionId === S.session.id) {
+      const last = [...S.session.messages].reverse().find((m) => m.role === "assistant");
+      if (last) { (last.steps ??= []).push(d.text); renderChat(S.session); }
     }
   });
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
