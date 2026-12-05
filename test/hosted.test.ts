@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { SessionManager } from "../src/manager.ts";
 import type { QueryFn } from "../src/session.ts";
-import { insideWorkspace, pushWork, recapFromMessages, stateUploader, workBranch, type HostedConfig } from "../src/hosted.ts";
+import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, stateUploader, workBranch, type HostedConfig } from "../src/hosted.ts";
 import { startServer } from "../src/server.ts";
 import { verifyAccessJwt, _resetAccessCache } from "../deploy/cloudflare/access.ts";
 
@@ -306,4 +306,32 @@ test("each tool call shows up as a step on the reply, live and saved", async () 
   assert.deepEqual(live, ["Read README.md", "Ran npm test"]);
   assert.equal(reply.text, "all good");
   await m.closeAll();
+});
+
+test("after a re-clone, the session continues on its cw/ branch so earlier work is there", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cw-resume-"));
+  const remote = join(root, "remote.git");
+  git(root, "init", "-q", "--bare", remote);
+  const seed = join(root, "seed");
+  git(root, "clone", "-q", remote, seed);
+  writeFileSync(join(seed, "a.txt"), "one\n");
+  git(seed, "add", "-A"); git(seed, "commit", "-qm", "init"); git(seed, "push", "-q", "origin", "HEAD:refs/heads/main");
+  // Earlier turn: work pushed to the session's branch.
+  const sid = "abcd1234-xyz";
+  writeFileSync(join(seed, "a.txt"), "two\n");
+  await pushWork(seed, sid, 1);
+  // Restart: fresh clone of the default branch, then resume.
+  const fresh = join(root, "fresh");
+  git(root, "clone", "-q", "-b", "main", remote, fresh);
+  assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "one\n");
+  assert.equal(await resumeWorkBranch(fresh, sid), true);
+  assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "two\n");
+  // A session that never pushed stays on the default branch.
+  const other = join(root, "other");
+  git(root, "clone", "-q", "-b", "main", remote, other);
+  assert.equal(await resumeWorkBranch(other, "never-pushed"), false);
+  // The next turn pushes as a fast-forward.
+  writeFileSync(join(fresh, "a.txt"), "three\n");
+  const r = await pushWork(fresh, sid, 2);
+  assert.equal(r?.ok, true);
 });

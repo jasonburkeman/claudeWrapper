@@ -15,7 +15,7 @@ import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
 import { authStatus, type AuthInfo } from "./auth.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
-import { insideWorkspace, pushWork, recapFromMessages, type HostedConfig } from "./hosted.js";
+import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -46,7 +46,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         workspace: hosted.workspace,
         monthlyBudgetUSD: hosted.monthlyBudgetUSD,
         ...(hosted.onFlush ? { onFlush: hosted.onFlush } : {}),
-        reclone: async (p) => { await github.clone(p.repo!, dirname(p.path), basename(p.path)); },
+        reclone: async (p, sessionId) => {
+          await github.clone(p.repo!, dirname(p.path), basename(p.path));
+          await resumeWorkBranch(p.path, sessionId, hosted.git);
+        },
         afterTurn: (dir, sessionId, turn) => pushWork(dir, sessionId, turn, hosted.git),
         recap: (messages) => recapFromMessages(messages),
       },

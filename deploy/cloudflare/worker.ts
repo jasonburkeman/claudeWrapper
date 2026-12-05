@@ -36,6 +36,9 @@ export interface Env {
   SLEEP_AFTER_MINUTES: string;
 }
 
+interface ExitRecord { at: string; how: string }
+interface BootRecord { at: string; why: string; version: string; previousStop: ExitRecord | null }
+
 const PORT = 8080;
 /** How long a forwarded request may take to start answering before the app's health is checked. */
 const ANSWER_WAIT_MS = 45_000;
@@ -116,12 +119,19 @@ export class Dashboard extends DurableObject<Env> {
     // version (UI and app) is served right away. Saved state is in R2 and work is pushed after every
     // turn, so a restart loses nothing but the current clone, which is re-made on the next message.
     const version = this.env.CF_VERSION_METADATA?.id;
+    // Diagnostics (behind Access like everything else): why and when the container last (re)started.
+    if (new URL(request.url).pathname === "/cw-container-status") {
+      const body = { running: container.running, version, history: (await this.ctx.storage.get<BootRecord[]>("boots")) ?? [], lastExit: (await this.ctx.storage.get<ExitRecord>("lastExit")) ?? null };
+      return new Response(JSON.stringify(body, null, 2) + "\n", { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    }
+    let why = "the container wasn't running";
     if (container.running && version && (await this.ctx.storage.get<string>("bootedVersion")) !== version && !this.booting) {
       console.log(`[dashboard] new version ${version}: restarting the container`);
+      why = "a new version was deployed";
       try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
     }
     if (!container.running) {
-      this.booting ??= this.boot(container, secret).finally(() => { this.booting = null; });
+      this.booting ??= this.boot(container, secret, why).finally(() => { this.booting = null; });
       try {
         await this.booting;
       } catch (e) {
@@ -143,6 +153,7 @@ export class Dashboard extends DurableObject<Env> {
     if (await this.healthy(container)) return answer;
     console.error(`[dashboard] app stopped answering (no reply in ${ANSWER_WAIT_MS / 1000} s, health check failed): restarting the container`);
     answer.catch(() => undefined);
+    await this.noteExit(`restarted by the dashboard: the app gave no answer in ${ANSWER_WAIT_MS / 1000} s and failed its health check`);
     try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
     return new Response("The dashboard stopped responding, so it is restarting. Reload in about a minute.\n", { status: 503, headers: { "retry-after": "30", "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   }
@@ -168,7 +179,21 @@ export class Dashboard extends DurableObject<Env> {
     return s;
   }
 
-  private async boot(container: Container, secret: string): Promise<void> {
+  /** Remember how the container stopped, unless something already recorded it. */
+  private async noteExit(how: string): Promise<void> {
+    const at = new Date().toISOString();
+    console.warn(`[dashboard] container stopped: ${how}`);
+    const known = await this.ctx.storage.get<ExitRecord>("lastExit");
+    await this.ctx.storage.put<ExitRecord>("lastExit", known ? { at: known.at, how: `${known.how}; then ${how}` } : { at, how });
+  }
+
+  private async boot(container: Container, secret: string, why: string): Promise<void> {
+    const lastExit = (await this.ctx.storage.get<ExitRecord>("lastExit")) ?? null;
+    const history = (await this.ctx.storage.get<BootRecord[]>("boots")) ?? [];
+    const record: BootRecord = { at: new Date().toISOString(), why, version: this.env.CF_VERSION_METADATA?.id ?? "?", previousStop: lastExit };
+    await this.ctx.storage.put("boots", [record, ...history].slice(0, 20));
+    await this.ctx.storage.delete("lastExit");
+    console.log(`[dashboard] starting the container: ${why}; previous stop: ${lastExit ? `${lastExit.at} ${lastExit.how}` : "not recorded"}`);
     const egress = (this.ctx.exports as unknown as { Egress: Fetcher }).Egress;
     await container.interceptOutboundHttp(STATE_HOST, egress);
     for (const host of ALLOWED_HTTPS) await container.interceptOutboundHttps(host, egress);
@@ -188,6 +213,11 @@ export class Dashboard extends DurableObject<Env> {
         DISABLE_AUTOUPDATER: "1",
       },
     });
+    // Record how it ends: monitor() settles when the container stops (rejects on a crash or kill).
+    container.monitor().then(
+      () => this.noteExit("the app exited"),
+      (e) => this.noteExit(`stopped: ${errText(e)}`),
+    ).catch(() => undefined);
     if (this.env.CF_VERSION_METADATA?.id) await this.ctx.storage.put("bootedVersion", this.env.CF_VERSION_METADATA.id);
     const minutes = Number(this.env.SLEEP_AFTER_MINUTES || 60);
     await container.setInactivityTimeout(Math.min(Math.max(minutes, 5), 360) * 60_000);

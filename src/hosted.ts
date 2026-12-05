@@ -110,6 +110,18 @@ export function workBranch(sessionId: string): string {
 }
 
 /**
+ * After a fresh clone, continue on the session's cw/ branch if it was pushed before, so Claude sees its
+ * earlier changes and the next push is a fast-forward. Returns true if the branch existed.
+ */
+export async function resumeWorkBranch(dir: string, sessionId: string, git: GitRun = runGitIn): Promise<boolean> {
+  const branch = workBranch(sessionId);
+  const fetched = await git(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], dir);
+  if (fetched.code !== 0) return false; // not pushed yet
+  const co = await git(["checkout", "-B", branch, `origin/${branch}`], dir);
+  return co.code === 0;
+}
+
+/**
  * Commit whatever Claude changed and push it to cw/<session>. The Worker adds the GitHub token to the
  * request; the container itself has none. Returns a one-line note for the chat, or null if there was
  * nothing to push.
