@@ -160,6 +160,10 @@ Safety: if the interrupted turn was running a shell command or file edit, the UI
 
 Low confidence → T1 (Sonnet), never T0.
 
+**As built (Smart Auto, Dec 2026):** the side-call goes through the Agent SDK (one Haiku turn, no tools, `persistSession: false`) rather than the Messages API, so it works with a Claude Code login on the PC and with the egress-injected key on the hosted site. It returns `{taskType, tier, effort, confidence, why}` as one JSON line. Rules at confidence ≥ 0.9 (chit-chat, security, schema) skip it. Haiku can add a security/schema floor but never remove one. Timeout, offline or junk output falls back to the rules. Its cost is added to the turn. Project setting: "Haiku checks hard messages" (on by default).
+
+**Learning (src/learn.ts):** per project, Auto records a correction when you switch or pin a session off its pick, or reply "that's wrong / still failing" after an Auto turn. When the last 8 corrections for a task type lean 2+ net in one direction, Auto starts that task type one tier higher or lower (never below a floor, never above "Highest auto model"). The router's down-switch estimates (output tokens per turn, turns per task) also come from the project's real turns once there are enough. Settings shows what was learned, with Reset.
+
 ## 7. Cost tracking
 
 Per turn: model, effort, `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`, price-table version, switch flag, switch cost.
