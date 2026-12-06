@@ -126,11 +126,11 @@ export class GitHubConnector {
     if (!existsSync(resolve(parentDir))) throw new HttpError(400, `folder not found: ${parentDir}`);
     if (existsSync(target)) throw new HttpError(409, `${target} already exists; pick another folder name`);
     const token = this.token();
-    let r = await this.git(...spread(cloneCommand(fullName, target, token)));
+    let r = await this.git(...spread(this.withCloneOptions(cloneCommand(fullName, target, token))));
     // A saved token that is expired, or scoped to other repos, makes GitHub refuse even a public repo.
     // Try once more without it; this succeeds only if the repo is public.
     if (r.code !== 0 && token && AUTH_FAIL.test(r.stderr) && !existsSync(target)) {
-      const retry = await this.git(...spread(cloneCommand(fullName, target, null)));
+      const retry = await this.git(...spread(this.withCloneOptions(cloneCommand(fullName, target, null))));
       if (retry.code === 0) r = retry;
     }
     if (r.code !== 0) {
@@ -143,6 +143,15 @@ export class GitHubConnector {
 
   protected token(): string | null {
     return this.read().github?.token ?? null;
+  }
+
+  /** Extra `git clone` options (hosted: a shallow clone). */
+  protected cloneOptions(): string[] {
+    return [];
+  }
+  private withCloneOptions(c: { args: string[]; env: NodeJS.ProcessEnv }): { args: string[]; env: NodeJS.ProcessEnv } {
+    const [clone, ...rest] = c.args;
+    return { args: [clone!, ...this.cloneOptions(), ...rest], env: c.env };
   }
 
   private headers(token: string): Record<string, string> {
@@ -224,6 +233,24 @@ function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number;
   });
 }
 
+/**
+ * Hosted: run git at the lowest CPU priority with one worker thread. git otherwise starts a thread per
+ * CPU it can see (the host's, not the container's half CPU), which starved the web app for so long that
+ * it missed its health check.
+ */
+export const gentleGit: GitRunner = (args, env) => runGitNice(args, env);
+
+function runGitNice(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stderr: string }> {
+  return new Promise((done) => {
+    execFile("nice", ["-n", "19", "git", ...GENTLE_GIT_CONFIG, ...args], { env, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stderr: String(stderr) });
+    });
+  });
+}
+
+/** One thread for packing, unpacking and checkout. */
+export const GENTLE_GIT_CONFIG = ["-c", "pack.threads=1", "-c", "index.threads=1", "-c", "checkout.workers=1", "-c", "core.preloadIndex=false"];
+
 /** Demo mode: sample repos and a pretend clone, no network. */
 export class DemoGitHub extends GitHubConnector {
   constructor() {
@@ -260,8 +287,16 @@ export class DemoGitHub extends GitHubConnector {
  * placeholder that the Worker replaces; connecting or removing a token here isn't possible.
  */
 export class ManagedGitHub extends GitHubConnector {
-  constructor(fetchFn?: FetchFn, git?: GitRunner) {
+  constructor(fetchFn?: FetchFn, git: GitRunner = gentleGit) {
     super(null, fetchFn, git);
+  }
+  /**
+   * Latest commit only. The container has half a CPU and loses its disk on every restart, so a full
+   * history clone of a big repo took long enough (and used enough CPU) that the app stopped answering
+   * and the dashboard restarted it, which wiped the clone and started the loop again.
+   */
+  protected override cloneOptions(): string[] {
+    return ["--depth", "1", "--no-tags"];
   }
   override status(): ConnectorStatus {
     return { id: "github", connected: true, login: "token set on the server", tokenHint: null, savedAt: null };
