@@ -188,3 +188,17 @@ test("effort can be fixed per session and back to auto", async () => {
     assert.equal((await call("POST", `/api/sessions/${s.id}/effort`, { effort: "ludicrous" })).status, 400);
   });
 });
+
+test("a bare @project switches without sending anything to Claude", async () => {
+  await withServer(async (call) => {
+    const { data: st } = await call("GET", "/api/state");
+    const p = st.projects[1];
+    const r = await call("POST", "/api/chat/send", { text: `@${p.name.toUpperCase()}`, projectId: st.projects[0].id });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.switched, true);
+    assert.equal(r.data.projectId, p.id);
+    const s = (await call("GET", `/api/sessions/${r.data.sessionId}`)).data;
+    assert.ok(!s.messages.some((m: any) => m.role === "user" && /@/.test(m.text)), "nothing sent");
+    assert.equal((await call("GET", "/api/state")).data.ui.lastProjectId, p.id);
+  });
+});

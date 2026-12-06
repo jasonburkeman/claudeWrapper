@@ -553,6 +553,7 @@ function renderSession() {
   fillTierSelect($("sel-switch"), r.tier, false);
   fillTierSelect($("sel-pin"), r.pinned, true);
   $("msg").disabled = s.status === "running";
+  $("msg").placeholder = `Message this session in ${S.state.projects.find((x) => x.id === s.projectId)?.name ?? "this project"}. Type @ and a project name to send it to another project instead.`;
   renderPreview();
   renderChat(s);
   renderTurns(s);
@@ -862,10 +863,31 @@ $("new-session").onclick = () => guard(async () => {
   pageTop(); // a new session always opens at the top of the page
 });
 
+/** Does the text name a project with "@"? Same rules as the server (src/mention.ts): exact name or repo, else a unique prefix. */
+function mentionsProject(text) {
+  for (const m of text.matchAll(/(^|[\s(\[{,;])@([A-Za-z0-9][\w.-]*)/g)) {
+    const w = m[2].toLowerCase().replace(/[.:,;!?]+$/, "");
+    const keys = (p) => [p.name.toLowerCase(), (p.repo || "").split("/").pop().toLowerCase()].filter(Boolean);
+    const exact = S.state.projects.filter((p) => keys(p).includes(w));
+    const hits = exact.length ? exact : S.state.projects.filter((p) => keys(p).some((k) => k.startsWith(w)));
+    if (hits.length) return true;
+  }
+  return false;
+}
+
 $("composer").onsubmit = (e) => {
   e.preventDefault();
   const text = $("msg").value.trim();
-  if (!text || !S.session) return;
+  if (!text) return;
+  // "@project" typed here: send it through the Chat tab, which routes it to that project.
+  if (mentionsProject(text)) {
+    $("msg").value = "";
+    setView("chat");
+    $("cv-msg").value = text;
+    $("cv-composer").requestSubmit();
+    return;
+  }
+  if (!S.session) return;
   const errBox = $("send-error");
   errBox.classList.add("hidden");
   const optimistic = { role: "user", text, pending: true, at: new Date().toISOString() };
@@ -1104,6 +1126,14 @@ $("cv-composer").onsubmit = (e) => {
   scrollFeed(true);
   api("POST", "/api/chat/send", { text, projectId: S.projectId })
     .then((r) => {
+      if (r.switched) {
+        S.feed = S.feed.filter((m) => m !== optimistic);
+        if (r.projectId !== S.projectId) chooseProject(r.projectId);
+        S.chatSessions[r.projectId] = r.sessionId;
+        toast(`Now talking to ${projName(r.projectId)}`);
+        scheduleRefresh();
+        return;
+      }
       optimistic.projectId = r.projectId;
       optimistic.text = r.text;
       if (r.projectId !== S.projectId) chooseProject(r.projectId); // @mention moved the chat

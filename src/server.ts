@@ -287,6 +287,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       const r = resolveMention(str(body.text), manager.listProjects(), str(body.projectId) || null);
       if (!r.ok) return send(res, 400, { error: r.error, candidates: r.candidates });
       if (!r.projectId) throw new HttpError(400, "Which project? Start the message with @ and the project name, e.g. @orchaestra");
+      // Just "@project" on its own: switch to it, send nothing to Claude.
+      if (!r.text && r.mentioned) { manager.setLastProject(r.projectId); return send(res, 200, { switched: true, projectId: r.projectId, sessionId: manager.chatSession(r.projectId).id, text: "" }); }
       if (!r.text) throw new HttpError(400, "message is empty");
       const s = manager.chatSession(r.projectId);
       manager.precheck(s.id);
