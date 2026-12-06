@@ -47,6 +47,8 @@ export interface OutsideItem {
   via: string | null;
   /** claude-code: already continued in the dashboard. */
   continued?: boolean;
+  /** claude-code: the dashboard session that continues it, to open it there. */
+  continuedIn?: string | null;
 }
 
 export interface ProjectRef { id: string; path: string; repo: string | null }
