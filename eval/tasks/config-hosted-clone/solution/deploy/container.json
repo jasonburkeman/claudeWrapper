@@ -1,0 +1,14 @@
+{
+  "image": "./Dockerfile",
+  "instanceType": "basic",
+  "maxInstances": 1,
+  "healthCheck": {
+    "path": "/healthz",
+    "timeoutMs": 5000,
+    "retries": 6,
+    "intervalMs": 15000
+  },
+  "env": {
+    "CW_HOSTED": "1"
+  }
+}

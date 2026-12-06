@@ -1,0 +1,8 @@
+{
+  "id": "config-hosted-clone",
+  "kind": "config/deploy",
+  "routeType": "ordinary",
+  "basedOn": "PR 23 (stop the clone → restart → clone loop)",
+  "prompt": "The hosted container keeps getting killed while it clones. Three changes: (1) in src/clone.ts, hosted clones must be shallow (--depth 1 --no-tags) and run git at nice 19 with -c pack.threads=1; local clones stay exactly as they are. (2) deploy/entrypoint.sh should start the web app at nice -n -5 when that's allowed and fall back to a normal start when it isn't. (3) In deploy/container.json raise healthCheck.retries to 6 and healthCheck.intervalMs to 15000, leaving everything else as it is.",
+  "chatFiles": ["src/clone.ts", "deploy/entrypoint.sh", "deploy/container.json"]
+}

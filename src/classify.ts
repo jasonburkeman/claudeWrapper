@@ -2,6 +2,7 @@
 // Stage 2 (Haiku side-call) comes in a later slice.
 
 import type { Effort, Tier } from "./models.js";
+import { EVAL_ROUTING, type EvalRoute } from "./eval-routing.js";
 
 export type TaskType =
   | "security"
@@ -68,7 +69,17 @@ const ROWS: Row[] = [
 
 const CHITCHAT = /^\s*(thanks?( you)?|thx|ok(ay)?|cool|great|nice|got it|👍)[.!\s]*$/i;
 
-export function classify(message: string): Classification {
+/**
+ * Tier for a task type: the rubric's, unless the model eval (eval/, `npm run eval:routes`) found a
+ * cheaper or stronger tier that passes. Security/schema rows never go below their rubric tier.
+ */
+function tierFor(type: TaskType, rubric: Tier, sticky: boolean, table: Partial<Record<string, EvalRoute>>): Tier {
+  const e = table[type];
+  if (!e) return rubric;
+  return sticky ? (Math.max(rubric, e.tier) as Tier) : e.tier;
+}
+
+export function classify(message: string, evalTable: Partial<Record<string, EvalRoute>> = EVAL_ROUTING): Classification {
   if (CHITCHAT.test(message)) {
     return { taskType: "chitchat", tier: 0, effort: "low", sessionFloor: null, confidence: 0.95, matched: [] };
   }
@@ -79,7 +90,7 @@ export function classify(message: string): Classification {
       const confidence = row.sticky ? 0.9 : Math.min(0.6 + 0.15 * matched.length, 0.9);
       return {
         taskType: row.type,
-        tier: row.tier,
+        tier: tierFor(row.type, row.tier, row.sticky, evalTable),
         effort: row.effort,
         sessionFloor: row.sticky ? row.tier : null,
         confidence,
@@ -88,5 +99,6 @@ export function classify(message: string): Classification {
     }
   }
   // Unknown → Sonnet, medium (rubric rule 7). Never Haiku on low confidence.
-  return { taskType: "ordinary", tier: 1, effort: "medium", sessionFloor: null, confidence: 0.5, matched: [] };
+  // The eval can set the ordinary tier, but at this confidence the router still lifts it to Sonnet.
+  return { taskType: "ordinary", tier: tierFor("ordinary", 1, false, evalTable), effort: "medium", sessionFloor: null, confidence: 0.5, matched: [] };
 }

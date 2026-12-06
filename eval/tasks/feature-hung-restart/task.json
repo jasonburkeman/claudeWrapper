@@ -1,0 +1,8 @@
+{
+  "id": "feature-hung-restart",
+  "kind": "feature (async/timeouts)",
+  "routeType": "ordinary",
+  "basedOn": "PR 17 (restart a hung app instead of spinning forever)",
+  "prompt": "Implement forward() in src/forward.ts. It sends the request to the container. If no answer comes within timeoutMs, check health with a healthTimeoutMs limit (a health check that hangs counts as failed). If health fails, call restart() once and return a 503 whose body says the app was restarted and to try again. If health passes, keep waiting for the original answer and return it. Errors from send() should propagate unchanged.",
+  "chatFiles": ["src/forward.ts"]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "bugfix-stale-running",
+  "kind": "bugfix",
+  "routeType": "ordinary",
+  "basedOn": "PR 21 (stale 'working…' after restart)",
+  "prompt": "After the dashboard restarts, sessions that were running when it stopped still show 'working…' forever. Fix loadSessions in src/sessions.ts: a session saved as running that is not in the live set must come back as \"interrupted\" and get one system message in its chat saying the turn was cut off by a restart. Sessions that are live stay running. Don't change the saved input objects.",
+  "chatFiles": ["src/sessions.ts"]
+}
