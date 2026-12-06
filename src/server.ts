@@ -18,6 +18,7 @@ import { authStatus, type AuthInfo } from "./auth.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
 import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, workBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
+import { demoTranscript, readTranscript, type ReadTranscript } from "./transcript.js";
 import { branchItems, claudeCodeItems, coworkItems, demoOutside, scanCowork, type CoworkSession, type OutsideItem } from "./outside.js";
 import { syncedItems, validateSnapshot } from "./sync.js";
 
@@ -36,6 +37,8 @@ export interface ServerOptions {
   github?: GitHubConnector;
   /** Override the Cowork scan (tests). Default: the desktop app's folders on this computer. */
   cowork?: () => CoworkSession[];
+  /** Read a Claude Code session's conversation (tests). Default: its file on this computer. */
+  readTranscript?: ReadTranscript;
   /** Hosted mode (Cloudflare container): see src/hosted.ts. */
   hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
 }
@@ -46,6 +49,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   if (hosted) mkdirSync(hosted.workspace, { recursive: true });
   const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, {
     validatePaths: !opts.demo,
+    // PC only: continuing a Claude Code session reads its conversation from this computer's disk.
+    ...(hosted ? {} : { readTranscript: opts.readTranscript ?? (opts.demo ? demoTranscript : readTranscript) }),
     ...(hosted ? {
       hosted: {
         workspace: hosted.workspace,
@@ -120,6 +125,17 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     return { checkedAt: new Date().toISOString(), projects: results };
   };
 
+  // The wrapper's own Agent SDK sessions live in Claude Code's store too; don't offer them back as
+  // "Claude Code sessions". A linked one (continued in place) is Bart's session: keep it listed,
+  // pointing at the dashboard session that continues it.
+  const ownAndContinued = () => {
+    const all = manager.listSessions();
+    const own = new Set(all.filter((x) => !x.linked).map((x) => x.claudeSessionId).filter((x): x is string => Boolean(x)));
+    const continuedIn = new Map<string, string>();
+    for (const x of all) if (x.importedFrom && (!continuedIn.has(x.importedFrom) || x.linked)) continuedIn.set(x.importedFrom, x.id);
+    return { own, continuedIn };
+  };
+
   // Work outside the dashboard: GitHub branches (everywhere), plus Claude Code and Cowork sessions on
   // this computer (local) or as last sent by `cw sync` from the PC (hosted). See src/outside.ts.
   let outsideGhCache: { at: number; items: OutsideItem[]; errors: { projectId: string; error: string }[]; prsKnown: boolean } | null = null;
@@ -154,12 +170,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       local = demoOutside(refs);
       pc = { mode: "this-pc", device: "this computer", syncedAt: null, coworkFound: true };
     } else {
-      const all = manager.listSessions();
-      const own = new Set(all.map((x) => x.claudeSessionId).filter((x): x is string => Boolean(x)));
-      const continued = new Set(all.map((x) => x.importedFrom).filter(Boolean));
+      const { own, continuedIn } = ownAndContinued();
       try {
         const { projects: found } = await discover();
-        local.push(...claudeCodeItems(found, refs, own).map((x) => ({ ...x, continued: continued.has(x.sessionId) })));
+        local.push(...claudeCodeItems(found, refs, own).map((x) => ({ ...x, continued: continuedIn.has(x.sessionId!), continuedIn: continuedIn.get(x.sessionId!) ?? null })));
       } catch (e) { localError = e instanceof Error ? e.message : String(e); }
       let coworkFound = false;
       try {
@@ -322,10 +336,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         }
         return { path: root, exists: !l.error, subfolders: l.folders.length, addedByRoot: added, error: l.error };
       });
-      const all = manager.listSessions();
-      const continued = new Set(all.map((x) => x.importedFrom).filter(Boolean));
-      // The wrapper's own Agent SDK sessions live in the same store; don't offer them back as "Claude Code sessions".
-      const own = new Set(all.map((x) => x.claudeSessionId).filter(Boolean));
+      const { own, continuedIn } = ownAndContinued();
       return send(res, 200, {
         error,
         report: report ? { ...report, foldersFound: found.length, projectRoots: roots } : null,
@@ -335,7 +346,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
             ...p,
             sessionCount: sessions.length,
             projectId: manager.findProjectByPath(p.path)?.id ?? null,
-            sessions: sessions.slice(0, 50).map((x) => ({ ...x, continued: continued.has(x.sessionId) })),
+            sessions: sessions.slice(0, 50).map((x) => ({ ...x, continued: continuedIn.has(x.sessionId), continuedIn: continuedIn.get(x.sessionId) ?? null })),
           };
         }),
       });
@@ -396,6 +407,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     // ---------- unified chat ----------
     // GET /api/feed : every project's chat session, merged in time order
     if (req.method === "GET" && path === "/api/feed") {
+      // Linked Claude Code sessions in the chat: pull in what was added there (skipped when the file hasn't changed).
+      for (const sid of Object.values(manager.uiState().chatSessions)) await manager.syncLinked(sid).catch(() => 0);
       return send(res, 200, { messages: manager.feed(), chatSessions: manager.uiState().chatSessions });
     }
     // POST /api/chat/send {text, projectId?} : "@project" in the text picks the project; else projectId (the last one used)
@@ -421,12 +434,14 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "POST" && path === "/api/sessions") {
       const resumeFrom = str(body.resumeFrom);
       if (resumeFrom && !/^[\w-]{1,100}$/.test(resumeFrom)) throw new HttpError(400, "invalid session id");
+      // Continue a Claude Code session from this computer: same conversation, with its history.
+      if (resumeFrom) return send(res, 201, await manager.continueClaudeCode(str(body.projectId), resumeFrom, str(body.title)));
       return send(res, 201, manager.createSession(str(body.projectId), { title: str(body.title), pin: tierOrNull(body.pin), resumeFrom: resumeFrom || null }));
     }
     if (parts[1] === "sessions" && parts[2]) {
       const id = parts[2];
       const action = parts[3];
-      if (req.method === "GET" && !action) return send(res, 200, manager.session(id));
+      if (req.method === "GET" && !action) { await manager.syncLinked(id).catch(() => 0); return send(res, 200, manager.session(id)); }
       if (req.method === "GET" && action === "preview") return send(res, 200, manager.preview(id, tier(url.searchParams.get("tier"))));
       if (req.method === "POST" && action === "send") {
         const text = str(body.text);
@@ -439,7 +454,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "switch") return send(res, 200, await manager.forceSwitch(id, tier(body.tier), body.mode === "summary" ? "summary" : "full"));
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
       if (req.method === "POST" && action === "effort") return send(res, 200, manager.setEffort(id, effortOrNull(body.effort)));
-      if (req.method === "POST" && action === "chat") return send(res, 200, manager.setChatSession(id));
+      if (req.method === "POST" && action === "chat") { await manager.syncLinked(id).catch(() => 0); return send(res, 200, manager.setChatSession(id)); }
       if (req.method === "POST" && action === "seen") { const s = manager.markSeen(id); return send(res, 200, { id: s.id, seenUpTo: s.seenUpTo }); }
       if (req.method === "POST" && action === "override-floor") return send(res, 200, manager.overrideFloor(id, body.on !== false));
       if (req.method === "POST" && action === "handoff") return send(res, 201, await manager.handoff(id, tier(body.tier), str(body.task)));

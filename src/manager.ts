@@ -14,6 +14,7 @@ import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./se
 import { pathKey } from "./discover.js";
 import { insideWorkspace } from "./hosted.js";
 import type { SyncSnapshot } from "./sync.js";
+import { messagesAfter, transcriptToChat, type ReadTranscript } from "./transcript.js";
 
 export interface Policy {
   /** Down-switch margin (design §5.1). */
@@ -97,8 +98,15 @@ export interface SessionRecord {
   floorOverrideAt: string | null;
   /** Agent SDK session id of the live conversation, so it can be resumed after a restart. */
   claudeSessionId: string | null;
-  /** Claude Code session this was continued from (forked; the original is never modified). */
+  /** Claude Code session this was continued from. Forked (a copy) unless `linked`. */
   importedFrom: string | null;
+  /**
+   * PC only: this continues the Claude Code session itself (same conversation, not a copy), so
+   * turns sent here show up in `claude --resume` and turns added there are pulled in here.
+   */
+  linked?: boolean;
+  /** linked: the last transcript message already shown here. */
+  transcriptUuid?: string | null;
   /** Effort chosen by the user for every turn of this session; null = the router decides. */
   effortPin?: Effort | null;
   /** While a turn runs: what Claude is doing now, for the "thinking…" indicator. Not saved. */
@@ -163,7 +171,7 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions } = {},
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript } = {},
   ) {
     super();
     this.load();
@@ -437,6 +445,90 @@ export class SessionManager extends EventEmitter {
     return s;
   }
 
+  /**
+   * Continue a Claude Code session from this computer in the dashboard, as the same conversation:
+   * its earlier messages are shown, the next turn resumes it (not a copy), and anything added later
+   * in Claude Code is pulled in by syncLinked. Continuing one that is already here opens that.
+   */
+  async continueClaudeCode(projectId: string, ccSessionId: string, title?: string): Promise<SessionRecord> {
+    if (this.opts.hosted) throw new HttpError(400, "Continuing a Claude Code session needs the PC version of the dashboard: the session's conversation is only on your PC.");
+    const p = this.project(projectId);
+    const existing = [...this.sessions.values()].find((x) => x.linked && x.importedFrom === ccSessionId);
+    if (existing) { await this.syncLinked(existing.id, { force: true }); return existing; }
+    const read = this.opts.readTranscript;
+    const t = read ? await read(ccSessionId, p.path) : { messages: [], mtimeMs: null };
+    const s = this.createSession(projectId, { title: title || "Continued session" });
+    s.importedFrom = ccSessionId;
+    s.claudeSessionId = ccSessionId;
+    s.linked = true;
+    const history = transcriptToChat(t.messages, (n, i) => describeTool(n, i, p.path), s.createdAt);
+    const MAX = 200;
+    if (history.length > MAX) s.messages.push({ role: "system", text: `${history.length - MAX} earlier messages aren't shown here; Claude still has the whole conversation.`, at: history[0]!.at });
+    s.messages.push(...history.slice(-MAX));
+    s.messages.push({ role: "system", text: t.messages.length
+      ? `Continued from Claude Code: ${history.length} earlier message${history.length === 1 ? "" : "s"} above. This is the same conversation, not a copy: what you send here also shows in Claude Code (claude --resume ${ccSessionId}), and what you add there shows here. Don't send from both at once.`
+      : `Continuing Claude Code session ${ccSessionId}. Its earlier messages couldn't be read, but Claude will still see them when you send.`, at: new Date().toISOString() });
+    s.transcriptUuid = t.messages[t.messages.length - 1]?.uuid ?? null;
+    s.seenUpTo = s.messages.length;
+    s.lastReason = "continued from Claude Code";
+    const last = history.filter((m) => m.role === "assistant" && m.tier !== undefined).pop();
+    if (last?.tier !== undefined) s.router.tier = last.tier;
+    s.router.contextTokens = 20_000; // unknown until the first turn; a moderate guess keeps switch previews honest
+    this.syncChecked.set(s.id, t.mtimeMs);
+    this.changed(s.id);
+    return s;
+  }
+
+  /** Session file times last looked at by syncLinked, so an unchanged file isn't read again. */
+  private syncChecked = new Map<string, number | null>();
+
+  /**
+   * A linked session: pull in turns added in Claude Code since the dashboard last looked, and drop
+   * the idle Claude Code process here so the next turn reopens the conversation with them.
+   * Returns how many messages were added.
+   */
+  async syncLinked(sessionId: string, o: { force?: boolean } = {}): Promise<number> {
+    const s = this.sessions.get(sessionId);
+    const read = this.opts.readTranscript;
+    if (!s?.linked || !s.claudeSessionId || s.status === "running" || !read || this.opts.hosted) return 0;
+    const p = this.projects.get(s.projectId);
+    if (!p) return 0;
+    const t = await read(s.claudeSessionId, p.path);
+    if (!o.force && t.mtimeMs !== null && this.syncChecked.get(s.id) === t.mtimeMs) return 0;
+    this.syncChecked.set(s.id, t.mtimeMs);
+    if ((s.status as SessionStatus) === "running" || !t.messages.length) return 0; // a turn started while reading
+    const lastUuid = t.messages[t.messages.length - 1]!.uuid;
+    if (lastUuid === s.transcriptUuid) return 0;
+    const after = messagesAfter(t.messages, s.transcriptUuid);
+    s.transcriptUuid = lastUuid;
+    const live = this.live.get(s.id);
+    if (live) { this.live.delete(s.id); void live.close().catch(() => undefined); }
+    const added = after ? transcriptToChat(after, (n, i) => describeTool(n, i, p.path)) : [];
+    const now = new Date().toISOString();
+    if (after === null) {
+      s.messages.push({ role: "system", text: "This conversation was changed in Claude Code (rewound or compacted), so the messages here may not match it exactly. Claude works from Claude Code's version.", at: now });
+    } else if (added.length) {
+      s.messages.push({ role: "system", text: `Continued in Claude Code since you were last here: ${added.length} message${added.length === 1 ? "" : "s"} below.`, at: added[0]!.at });
+      s.messages.push(...added);
+    } else {
+      return 0;
+    }
+    this.changed(s.id);
+    return added.length;
+  }
+
+  /** After a turn here: remember where the shared conversation ends now, so it isn't pulled in again. */
+  private async markLinkedSynced(s: SessionRecord): Promise<void> {
+    const read = this.opts.readTranscript;
+    const p = this.projects.get(s.projectId);
+    if (!s.linked || !s.claudeSessionId || !read || !p) return;
+    try {
+      const t = await read(s.claudeSessionId, p.path);
+      s.transcriptUuid = t.messages[t.messages.length - 1]?.uuid ?? s.transcriptUuid ?? null;
+      this.syncChecked.set(s.id, t.mtimeMs);
+    } catch { /* next sync re-reads */ }
+  }
+
   routerConfig(projectId: string): RouterConfig {
     const p = this.project(projectId).policy;
     return { ...DEFAULT_CONFIG, margin: p.margin, minTurnsBetweenSwitches: p.minTurnsBetweenSwitches };
@@ -448,6 +540,7 @@ export class SessionManager extends EventEmitter {
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     if (!text.trim()) throw new HttpError(400, "message is empty");
     this.precheck(sessionId);
+    if (s.linked) await this.syncLinked(s.id).catch(() => 0); // pick up anything sent in Claude Code first
     const project = this.project(s.projectId);
     const hosted = this.opts.hosted;
     if (hosted && project.path && !isDir(project.path) && project.repo && hosted.reclone) {
@@ -594,6 +687,13 @@ export class SessionManager extends EventEmitter {
       reply.effort = d.effort;
       reply.costUSD = end.costUSD;
       if (ws.sessionId) s.claudeSessionId = ws.sessionId;
+      if (s.linked && s.claudeSessionId !== s.importedFrom) {
+        // A summary handoff (or a failed reopen) started a new conversation: it's on its own now.
+        s.linked = false;
+        sys("This session now runs in a new conversation (the model switch started one), so it no longer stays in step with the Claude Code session it came from.");
+      } else if (s.linked) {
+        await this.markLinkedSynced(s);
+      }
       r.contextTokens = ws.contextTokens || r.contextTokens;
       r.atBoundary = end.ok;
       if (!end.ok) {

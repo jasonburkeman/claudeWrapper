@@ -24,7 +24,7 @@ npm run live
 Then in the browser:
 1. **Add a project.** Either click **Import** to pick a folder you've already used with Claude Code, or click **+ New** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist.
 2. **Start a session.** Click **+ New session**, type in the box at the bottom and press Enter. Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
-3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue with routing**. The wrapper works on a copy, so the original session in Claude Code is left unchanged.
+3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue here**. Its earlier messages are shown and it stays the same conversation: what you send in the wrapper also shows in Claude Code (`claude --resume`), and anything you add there is pulled in the next time you open it here. Don't send from both at once. This works in the PC version only; the hosted dashboard shows titles from `cw sync` but never the chat text. Cowork tasks are listed but can't be continued here (Cowork keeps the conversation inside the desktop app's sandbox).
 4. **Steer it** with the buttons above the chat: Force stop, Switch… (shows the cost first), Set pin, Sub-session…, Override floor.
 
 Projects, sessions and costs are saved in `%USERPROFILE%\.claudewrapper\state.json` and come back after a restart, including each session's conversation with Claude. Live mode uses your API key and costs real money; the Costs tab shows what you've spent.

@@ -529,16 +529,19 @@ function renderClaudeCode(p) {
     h("td", { class: "title" }, x.title),
     h("td", { class: "muted" }, x.gitBranch ?? ""),
     h("td", { class: "muted" }, ago(x.lastModified)),
-    h("td", {}, x.continued
-      ? h("span", { class: "muted" }, "continued here")
-      : h("button", { class: "btn small", onclick: () => guard(async () => {
-          const s = await api("POST", "/api/sessions", { projectId: p.id, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
-          x.continued = true;
-          await refresh();
-          await openSession(s.id);
-          $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
-          pageTop(); // a new session always opens at the top of the page
-        }) }, "Continue with routing")),
+    h("td", {}, x.continuedIn
+      ? h("button", { class: "btn small", title: "Open the dashboard session that continues this one. Anything added in Claude Code since is pulled in.", onclick: () => guard(async () => { await openSession(x.continuedIn); pageTop(); }) }, "Open here")
+      : x.continued
+        ? h("span", { class: "muted" }, "continued here (copy)")
+        : h("button", { class: "btn small", title: CONTINUE_TIP, onclick: () => guard(async () => {
+            const s = await api("POST", "/api/sessions", { projectId: p.id, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
+            x.continued = true;
+            x.continuedIn = s.id;
+            await refresh();
+            await openSession(s.id);
+            $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
+            pageTop(); // a new session always opens at the top of the page
+          }) }, "Continue here")),
   )));
   if (entry.error) tb.append(h("tr", {}, h("td", { colspan: 4, class: "muted" }, `Couldn't read Claude Code sessions: ${entry.error}`)));
 }
@@ -1223,13 +1226,14 @@ document.addEventListener("keydown", (e) => {
 // ---------- Outside the wrapper ----------
 // Sessions run directly in Claude Code, Claude Code on the web or Cowork, and branches pushed to
 // GitHub by them. Read-only: each row links to where the work lives (GitHub), or, for a Claude Code
-// session on this computer, offers "Continue with routing" like the Sessions tab does.
+// session on this computer, offers "Continue here" (same conversation, with its history) like the Sessions tab does.
 const SRC = {
   "claude-web": ["Claude Code on the web", "A claude/ branch: Claude Code on the web or a project thread pushed it"],
   pushed: ["Pushed branch", "A branch pushed to GitHub from a computer (Claude Code in a terminal or the desktop app, or by hand)"],
   "claude-code": ["Claude Code", "A Claude Code session on your PC (terminal, desktop app or IDE)"],
   cowork: ["Cowork", "A Cowork task in the Claude desktop app on your PC"],
 };
+const CONTINUE_TIP = "Continue this session in the dashboard with model routing. Its earlier messages are shown, and it stays the same conversation: what you send here also shows in Claude Code (claude --resume), and what you add there shows here. Don't send from both at once.";
 const VIA = { cli: "terminal", "claude-desktop": "desktop app", "claude-vscode": "VS Code", "sdk-ts": "SDK", "sdk-py": "SDK" };
 async function loadOutside(fresh) {
   if (S.outsideLoading) return;
@@ -1253,15 +1257,26 @@ function outsideRow(x, showProject) {
   const metaKids = meta.flatMap((m, i) => (i ? [" · ", m] : [m]));
   const actions = [];
   if (x.url) actions.push(h("a", { class: "btn small", href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.pr ? "Open PR on GitHub" : "Compare on GitHub"));
-  if (x.source === "claude-code" && x.sessionId && x.projectId && !x.continued && S.state?.mode !== "hosted") {
-    actions.push(h("button", { class: "btn small", title: "Pick this session up in the dashboard on a copy; the original stays as it was", onclick: () => guard(async () => {
-      const s = await api("POST", "/api/sessions", { projectId: x.projectId, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
-      x.continued = true;
-      await refresh();
-      await openInChat(x.projectId, s.id);
-    }) }, "Continue with routing"));
+  const hostedMode = S.state?.mode === "hosted";
+  if (x.source === "claude-code" && x.sessionId && x.projectId && !hostedMode) {
+    if (x.continuedIn) {
+      actions.push(h("button", { class: "btn small", title: "Open the dashboard session that continues this one. Anything added in Claude Code since is pulled in.", onclick: () => guard(() => openInChat(x.projectId, x.continuedIn)) }, "Open here"));
+    } else if (!x.continued) {
+      actions.push(h("button", { class: "btn small", title: CONTINUE_TIP, onclick: () => guard(async () => {
+        const s = await api("POST", "/api/sessions", { projectId: x.projectId, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
+        x.continued = true;
+        x.continuedIn = s.id;
+        await refresh();
+        await openInChat(x.projectId, s.id);
+      }) }, "Continue here"));
+    } else {
+      actions.push(h("span", { class: "muted small-text" }, "continued here (copy)"));
+    }
   }
-  if (x.continued) actions.push(h("span", { class: "muted small-text" }, "continued here"));
+  if (x.source === "claude-code" && x.sessionId && !x.projectId && !hostedMode) actions.push(h("span", { class: "muted small-text" }, "Add its folder as a project to continue it here"));
+  // The hosted dashboard only has titles from cw sync; the conversation itself stays on the PC.
+  if (hostedMode && (x.source === "claude-code" || x.source === "cowork")) actions.push(h("span", { class: "muted small-text", title: "Only titles, folders and times are sent from your PC. The conversation stays there, so continuing it needs the PC version of the dashboard." }, "To continue it, open the dashboard on your PC"));
+  if (!hostedMode && x.source === "cowork") actions.push(h("span", { class: "muted small-text", title: "Cowork keeps its conversation inside the Claude desktop app's sandbox, where the dashboard can't resume it." }, "Continue it in the Claude desktop app"));
   return h("div", { class: "today-item" },
     h("div", { class: "ti-head" }, srcChip(x.source), showProject ? (x.projectId ? projTag(x.projectId) : h("span", { class: "muted small-text" }, "no project")) : null, h("span", { class: "ti-title" }, x.title)),
     x.detail ? h("div", { class: "ti-preview small-text" }, x.detail) : null,
