@@ -1,0 +1,57 @@
+{
+  "ranAt": "2026-12-06T23:17:15.820Z",
+  "args": {
+    "models": "opus,fable",
+    "tasks": "security-path-traversal",
+    "max-usd": "2.85",
+    "keep": true,
+    "dry-run": false,
+    "self-test": false,
+    "other": "",
+    "claude-chat": false,
+    "reps": "1",
+    "effort": "auto",
+    "per-run-usd": "2"
+  },
+  "estimateUSD": 1.33,
+  "spentUSD": 1.701765,
+  "taskVersion": "pilot v1: security-path-traversal and feature-spend-summary prompts/tests were revised after this run (see docs/model-eval.md)",
+  "results": [
+    {
+      "task": "security-path-traversal",
+      "routeType": "security",
+      "contestant": "Opus 5.5",
+      "tier": 2,
+      "mode": "agent",
+      "effort": "high",
+      "rep": 0,
+      "pass": false,
+      "note": "failed: escapes are refused | root itself is not a file",
+      "testsPassed": 2,
+      "testsTotal": 4,
+      "diffLines": 40,
+      "costUSD": 0.49843360000000003,
+      "seconds": 62.476,
+      "turns": 4,
+      "skipped": false
+    },
+    {
+      "task": "security-path-traversal",
+      "routeType": "security",
+      "contestant": "Fable 5.2",
+      "tier": 3,
+      "mode": "agent",
+      "effort": "high",
+      "rep": 0,
+      "pass": false,
+      "note": "failed: root itself is not a file",
+      "testsPassed": 3,
+      "testsTotal": 4,
+      "diffLines": 52,
+      "costUSD": 1.2033314,
+      "seconds": 109.249,
+      "turns": 9,
+      "skipped": false
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "security-sync-token",
+  "kind": "security fix",
+  "routeType": "security",
+  "basedOn": "PR 25 (sync service token limited to one route)",
+  "prompt": "The PC sync uses a Cloudflare Access service token. It should only be accepted for POST /api/outside/sync, but right now authorize() in src/access.ts lets it through on every route. Fix it.",
+  "chatFiles": ["src/access.ts"]
+}

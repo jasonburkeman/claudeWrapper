@@ -1,0 +1,10 @@
+{
+  "id": "security-path-traversal",
+  "kind": "security fix",
+  "routeType": "security",
+  "basedOn": "Project folder browsing (Add project / file viewer)",
+  "prompt": "Someone reported that the dashboard's file viewer can read files outside a project's folder. resolveProjectFile in src/files.ts turns the relative path from the URL (already URL-decoded) into the file to read. Fix it so nothing outside the project root can be reached, including through symlinks or junctions inside the project. Return null for anything refused: paths that leave the root, absolute paths, and the root folder itself (it isn't a file).",
+  "chatFiles": [
+    "src/files.ts"
+  ]
+}
