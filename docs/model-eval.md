@@ -1,6 +1,6 @@
 # Model eval: can each model keep up with the dev work?
 
-Status: harness built and self-checked. **Real results pending** (needs Bart's OK to spend, then a run on the PC). This doc gets the results table when that run is done.
+Status: harness built; **$5 pilot run 2026-12-06** on Bart's PC (Max sign-in, Claude models only). Routing table deliberately left empty: see Results.
 
 ## What it measures
 
@@ -56,9 +56,44 @@ The dry run already shows the classifier, not the model choice, is the weak spot
 
 The eval routing table can't fix 2, because it's keyed by task type and the type itself is wrong. Suggested follow-up: stop "list"/"sort" from winning when the message is long. PR 27's Haiku check for unsure messages may catch some of these; worth re-running the dry run after it merges.
 
-## Results
+## Results: $5 pilot, 2026-12-06
 
-_Pending the real run._
+Run on Bart's PC, signed in with Max (no API key), so cost is the SDK's list-price estimate counted against plan usage, not a charge. One run per task. Haiku and Sonnet on all 11; Opus and Fable only on the task both failed. No OpenRouter key on the PC, so no non-Claude models. Raw data: `eval/results/2026-12-06T23-*.json`.
+
+| Model | Passed | List-price cost | Notes |
+|---|---|---|---|
+| Haiku 5.5 | **10 / 11** | $0.15 | failed path traversal (missed null byte and "root itself") |
+| Sonnet 5.5 | 9 / 11 | $2.00 | failed spend summary (prompt ambiguity) and path traversal ("root itself") |
+| Opus 5.5 | 0 / 1 | $0.50 | path traversal only |
+| Fable 5.2 | 0 / 1 | $1.20 | path traversal only |
+| **Total** | | **$3.85** of the $5 cap | |
+
+Per task, Haiku vs Sonnet (pass · lines changed · cost):
+
+| Task | Haiku | Sonnet |
+|---|---|---|
+| bugfix-bare-mention | ✓ · 8 · $0.010 | ✓ · 8 · $0.176 |
+| bugfix-stale-running | ✓ · 16 · $0.011 | ✓ · 14 · $0.144 |
+| config-hosted-clone | ✓ · 12 · $0.015 | ✓ · 22 · $0.182 |
+| feature-hung-restart | ✓ · 40 · $0.014 | ✓ · 33 · $0.165 |
+| feature-spend-summary | ✓ · 37 · $0.014 | ✗ · 60 · $0.166 |
+| hardbug-sync-dupes | ✓ · 14 · $0.016 | ✓ · 15 · $0.243 |
+| refactor-git-args | ✓ · 38 · $0.018 | ✓ · 56 · $0.165 |
+| review-pr | ✓ · 0 · $0.009 | ✓ · 0 · $0.137 |
+| schema-history-migration | ✓ · 55 · $0.022 | ✓ · 46 · $0.245 |
+| security-path-traversal | ✗ · 21 · $0.004 (540 s) | ✗ · 51 · $0.217 |
+| security-sync-token | ✓ · 10 · $0.013 | ✓ · 10 · $0.161 |
+
+What it means:
+
+- **Haiku kept up on every small, well-specified task**, at roughly a tenth of Sonnet's cost, including the race-condition fix, the refactor and the schema migration. It also caught the unmentioned unset-secret bug in the sync-token task.
+- **Two failures were my task design, not the models.** The path-traversal test wanted `null` for the project root itself, which the prompt never said; all four models returned the folder. Sonnet and Fable failed only on that. The spend prompt said "add overBudget: true when over", which Sonnet reasonably read as an optional field. Both prompts are now explicit, and the path-traversal task now also tests a junction/symlink that leads outside (Sonnet, Opus and Fable had added symlink checks unprompted; Haiku and the old reference fix had none).
+- **Haiku's one real miss:** it let a null byte through in the path check.
+- **The tasks are too small to separate the models.** One run each, and refactor and hard-debug rest on one task apiece.
+
+### Routing table: left empty, on purpose
+
+`eval:routes` now needs at least 3 runs on a tier before it sets a route (`--min-runs`). With the pilot data that leaves only *ordinary → Haiku* (5 runs), and even that would change nothing today: unmatched messages are low-confidence, and the router lifts those to Sonnet (rubric rule 7). Rather than commit an entry built on small tasks and one run each, `src/eval-routing.ts` stays empty. Next step to make it count: add 3–4 harder tasks (multi-file features in a real-size repo, a debug where the first fix fails) and run with `--reps 3` (about $8 at list price for Haiku + Sonnet).
 
 ## How results feed Auto
 
@@ -80,6 +115,10 @@ npm run eval:routes                                  # write src/eval-routing.ts
 ```
 
 Useful flags: `--models haiku,sonnet`, `--tasks security,schema`, `--reps 3` (pass rates need repeats to mean much), `--claude-chat`, `--per-run-usd 2`, `--keep` (keep scratch folders to read the diffs).
+
+Sandbox: the model's Bash is limited to single commands (`npm test`, `node --test`, `git diff/status/log`, read-only `ls/cat/grep`) with no chaining, redirection, `node -e`, or paths that leave the scratch folder. That stops casual escapes, not a determined one, since `npm test` runs test code the model wrote. Run it on a machine where that's acceptable, or in a container.
+
+On Windows, the eval puts Git for Windows' `bash` first on PATH for the hidden tests (the default `bash` is often WSL's launcher, which fails without a distro).
 
 Cost cap: before each run the eval adds that run's estimate to what's been spent and skips the run if it would cross `--max-usd`. Claude runs also get the SDK's `maxBudgetUsd`, so one run can't overshoot by much. If you're signed in with a subscription, the SDK's cost is a list-price estimate and the real limit is your plan's usage.
 

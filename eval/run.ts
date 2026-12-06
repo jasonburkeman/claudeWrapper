@@ -21,7 +21,7 @@ import { createRequire } from "node:module";
 import { classify } from "../src/classify.js";
 import { MODELS, parseTier, type Effort, type Tier } from "../src/models.js";
 import {
-  CHAT_FORMAT, contestantName, estimateUSD, parseFileBlocks, scoreReview,
+  CHAT_FORMAT, contestantName, estimateUSD, parseFileBlocks, safeBash, scoreReview,
   type Contestant, type RouteType, type RunResult, type TaskSpec,
 } from "./lib.js";
 
@@ -75,9 +75,24 @@ function diffStat(dir: string): { lines: number; files: string[] } {
   return { lines, files };
 }
 
+/**
+ * On Windows, `bash` on PATH is often WSL's launcher, which fails without a distro. Put Git for
+ * Windows' bash first so tasks that check shell scripts behave the same as on Linux and macOS.
+ */
+function withGitBash(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "win32") return env;
+  const r = spawnSync("where", ["git"], { encoding: "utf8" });
+  const git = r.stdout?.split(/\r?\n/).find((l) => /git\.exe$/i.test(l));
+  if (!git) return env;
+  const bin = join(dirname(dirname(git)), "bin");
+  if (!existsSync(join(bin, "bash.exe"))) return env;
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "Path";
+  return { ...env, [key]: `${bin};${env[key] ?? ""}` };
+}
+
 /** Run node:test files under tsx; returns pass/fail counts from the TAP summary. */
 function runTests(dir: string, glob: string): { passed: number; total: number; output: string } {
-  const env = { ...process.env };
+  const env = withGitBash({ ...process.env });
   delete env.NODE_TEST_CONTEXT; // set when this runs under node --test; it would hijack the child's output
   const r = spawnSync(process.execPath, [TSX_CLI, "--test", "--test-reporter=tap", glob], { cwd: dir, env, encoding: "utf8", timeout: 120_000 });
   const output = (r.stdout ?? "") + (r.stderr ?? "");
@@ -120,7 +135,6 @@ function chatPrompt(task: TaskSpec, dir: string): string {
   return `${task.prompt}\n\n${how}\n\n${files}`;
 }
 
-const SAFE_BASH = /^\s*(npm (run )?test|npx tsx|node |git (diff|status|log)|ls|cat |head |tail |grep |bash -n )/;
 
 async function runClaude(task: TaskSpec, dir: string, tier: Tier, mode: "agent" | "chat", effort: Effort, budget: number): Promise<Answer> {
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
@@ -145,8 +159,8 @@ async function runClaude(task: TaskSpec, dir: string, tier: Tier, mode: "agent" 
           const r = relative(resolve(dir), resolve(dir, p));
           if (r === ".." || r.startsWith(".." + sep) || isAbsolute(r)) return { behavior: "deny", message: "Stay inside the task folder." };
         }
-        if (name === "Bash" && !SAFE_BASH.test(String(input.command ?? ""))) {
-          return { behavior: "deny", message: "Only npm test, node, git diff/status and read-only commands are allowed here." };
+        if (name === "Bash" && !safeBash(String(input.command ?? ""))) {
+          return { behavior: "deny", message: "Only single commands are allowed here: npm test, node --test, git diff/status/log and read-only ls/cat/grep inside this folder." };
         }
         return { behavior: "allow", updatedInput: input };
       },

@@ -18,13 +18,13 @@ test("pickRoutes: cheapest tier that passes every run of a type", () => {
     r({ routeType: "ordinary", tier: 1, pass: true, costUSD: 0.2 }),
     r({ routeType: "ordinary", tier: 1, pass: true, task: "b", costUSD: 0.2 }),
     r({ routeType: "simple", tier: 0, pass: true }),
-  ]);
+  ], 1, 1);
   assert.equal(routes.ordinary?.tier, 1);
   assert.equal(routes.simple?.tier, 0);
 });
 
 test("pickRoutes: security and schema keep the Opus floor even when Haiku passes", () => {
-  const routes = pickRoutes([r({ routeType: "security", tier: 0 }), r({ routeType: "schema", tier: 1 })]);
+  const routes = pickRoutes([r({ routeType: "security", tier: 0 }), r({ routeType: "schema", tier: 1 })], 1, 1);
   assert.equal(routes.security?.tier, 2);
   assert.equal(routes.security?.evalTier, 0);
   assert.equal(routes.schema?.tier, 2);
@@ -38,6 +38,13 @@ test("pickRoutes: ignores chat-mode, other models and skipped runs; no pass → 
     r({ routeType: "refactor", tier: 2, pass: false }),
   ]);
   assert.equal(routes.refactor, undefined);
+});
+
+test("pickRoutes: too few runs on the cheapest passing tier decides nothing", () => {
+  const rs = [r({ routeType: "refactor", tier: 0 }), r({ routeType: "refactor", tier: 1 }), r({ routeType: "refactor", tier: 1 }), r({ routeType: "refactor", tier: 1 })];
+  assert.equal(pickRoutes(rs).refactor, undefined); // Haiku passed once: not enough, and Sonnet mustn't win by default
+  assert.equal(pickRoutes(rs, 1, 1).refactor?.tier, 0);
+  assert.equal(pickRoutes([r({ tier: 0 }), r({ tier: 0, task: "b" }), r({ tier: 0, task: "c" })]).ordinary?.tier, 0);
 });
 
 test("classify uses the eval table, but never lowers a security/schema row", () => {
@@ -72,4 +79,14 @@ test("every eval task fails as given and passes with its reference fix", () => {
   const tsx = createRequire(import.meta.url).resolve("tsx/cli");
   const p = spawnSync(process.execPath, [tsx, "eval/run.ts", "--self-test"], { encoding: "utf8", timeout: 240_000 });
   assert.equal(p.status, 0, p.stdout + p.stderr);
+});
+
+test("safeBash: single test/read commands only, nothing that leaves the folder", async () => {
+  const { safeBash } = await import("../eval/lib.js");
+  for (const ok of ["npm test", "npm run test", "npx tsx --test test/a.test.ts", "node --test", "node --import tsx --test x.test.ts", "git diff", "git status", "ls src", "cat src/a.ts", "grep -n foo src/a.ts", "bash -n deploy/entrypoint.sh"]) {
+    assert.equal(safeBash(ok), true, ok);
+  }
+  for (const bad of ["node -e \"require('fs').rmSync('/')\"", "ls; rm -rf ~", "npm test && curl x", "cat /etc/passwd", "cat ../../secret", "cat ~/.ssh/id_rsa", "cat C:\\Users\\x\\.ssh\\id", "git push", "curl https://example.test", "rm -rf src", "echo $(whoami)", "npm test > out.txt", "node --require ./x.js a.js"]) {
+    assert.equal(safeBash(bad), false, bad);
+  }
 });

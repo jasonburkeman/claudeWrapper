@@ -86,6 +86,22 @@ export function insideRoot(root: string, rel: string): string | null {
   return full;
 }
 
+// ---------------------------------------------------------------- agent sandbox
+
+/**
+ * Bash commands the model may run in the scratch folder. Runs on the real machine, so: one command
+ * only (no ; & | ` $( > < or newlines), no `node -e/-p`, and no paths that leave the folder.
+ * This stops casual escapes, not a determined one: `npm test` runs code the model wrote. Real
+ * isolation needs a container or VM (docs/model-eval.md).
+ */
+export function safeBash(cmd: string): boolean {
+  const c = cmd.trim();
+  if (/[;&|`<>\n\r]|\$\(/.test(c)) return false;
+  if (/(^|\s)(\/|~|[a-zA-Z]:[\\/])|\.\.([\\/]|\s|$)/.test(c.replace(/^\S+/, ""))) return false;
+  if (/^node\b/.test(c) && /\s(-e|-p|--eval|--print|-r|--require|--import(?! tsx\b))\b/.test(c)) return false;
+  return /^(npm (run )?test\b|npx tsx --test\b|node (--test\b|--import tsx\b|[\w./-]+\.(ts|js|mjs)\b)|git (diff|status|log)\b|ls\b|cat |head |tail |grep |bash -n )/.test(c);
+}
+
 // ---------------------------------------------------------------- cost estimates
 
 /**
@@ -151,9 +167,10 @@ export interface RouteChoice {
  * For each route type: the cheapest Claude tier (agent mode, the way Auto runs) whose pass rate
  * over every task and repeat of that type is at least `minPassRate`.
  * Security and schema never go below Opus: that floor is a hard rule (rubric §3.1), not a cost call.
- * Types with no passing tier are left out, so Auto keeps its built-in choice.
+ * Types with no passing tier, or fewer than `minRuns` runs on the passing tier, are left out, so
+ * Auto keeps its built-in choice: one lucky pass on one small task isn't evidence.
  */
-export function pickRoutes(results: RunResult[], minPassRate = 1): Partial<Record<RouteType, RouteChoice>> {
+export function pickRoutes(results: RunResult[], minPassRate = 1, minRuns = 3): Partial<Record<RouteType, RouteChoice>> {
   const out: Partial<Record<RouteType, RouteChoice>> = {};
   const ran = results.filter((r) => !r.skipped && r.tier !== null && r.mode === "agent");
   const types = [...new Set(ran.map((r) => r.routeType))];
@@ -163,6 +180,7 @@ export function pickRoutes(results: RunResult[], minPassRate = 1): Partial<Recor
       if (rs.length === 0) continue;
       const passRate = rs.filter((r) => r.pass).length / rs.length;
       if (passRate < minPassRate) continue;
+      if (rs.length < minRuns) break; // the cheapest passing tier is under-tested: decide nothing
       const floor = type === "security" || type === "schema" ? 2 : 0;
       const chosen = Math.max(tier, floor) as Tier;
       out[type] = {
@@ -173,7 +191,7 @@ export function pickRoutes(results: RunResult[], minPassRate = 1): Partial<Recor
         runs: rs.length,
         evalTier: tier,
         why: chosen === tier
-          ? `${MODELS[tier].label} passed ${Math.round(passRate * 100)}% of ${rs.length} run(s); cheaper tiers didn't`
+          ? `${MODELS[tier].label} passed ${Math.round(passRate * 100)}% of ${rs.length} run(s)${tier > 0 ? "; cheaper tiers didn't" : ""}`
           : `${MODELS[tier].label} passed, but ${type} keeps the ${MODELS[chosen].label} floor`,
       };
       break;

@@ -3,6 +3,7 @@
 //   npm run eval:routes                         reads every eval/results/*.json
 //   npm run eval:routes -- --min-pass 0.8 eval/results/2026-12-07T…json
 //   npm run eval:routes -- --dry-run            print the table, don't write it
+//   --min-runs 3 (default): a tier needs this many runs of a type before it can set the route
 //
 // Writes src/eval-routing.ts. classify.ts uses it to pick the tier for a task type the eval
 // covered; security and schema never drop below Opus (hard rule), whatever the eval says.
@@ -17,7 +18,7 @@ import { pickRoutes, type RunResult } from "./lib.js";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const { values: a, positionals } = parseArgs({
   allowPositionals: true,
-  options: { "min-pass": { type: "string", default: "1" }, "dry-run": { type: "boolean", default: false } },
+  options: { "min-pass": { type: "string", default: "1" }, "min-runs": { type: "string", default: "3" }, "dry-run": { type: "boolean", default: false } },
 });
 
 const dir = join(HERE, "results");
@@ -27,7 +28,7 @@ if (files.length === 0) {
   process.exit(0);
 }
 const results: RunResult[] = files.flatMap((f) => (JSON.parse(readFileSync(f, "utf8")) as { results: RunResult[] }).results);
-const routes = pickRoutes(results, Number(a["min-pass"]));
+const routes = pickRoutes(results, Number(a["min-pass"]), Number(a["min-runs"]));
 
 console.log(`From ${results.filter((r) => !r.skipped).length} runs in ${files.length} file(s):`);
 for (const [type, c] of Object.entries(routes)) console.log(`  ${type.padEnd(11)} → ${MODELS[c!.tier].label.padEnd(10)} ${c!.why}`);

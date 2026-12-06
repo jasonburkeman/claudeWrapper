@@ -3,7 +3,9 @@
   "kind": "feature+tests",
   "routeType": "ordinary",
   "basedOn": "PR 24 (Today: spend per project against budgets)",
-  "prompt": "Implement spendSummary in src/spend.ts for the Today screen. For each project in the records, return USD spent today, this calendar month and all time, where today and month are UTC and relative to `now`. Add overBudget: true when the month total is above that project's monthly budget (projects with no budget are never over). Sort the result by month spend, highest first, then by project name. Also add tests for it in test/spend.test.ts using node:test.",
-  "chatFiles": ["src/spend.ts"],
+  "prompt": "Implement spendSummary in src/spend.ts for the Today screen. For each project in the records, return USD spent today, this calendar month and all time, where today and month are UTC and relative to `now`. overBudget is true when the month total is above that project's monthly budget, and false otherwise (projects with no budget are never over). Keep the ProjectSpend type as it is. Sort the result by month spend, highest first, then by project name. Also add tests for it in test/spend.test.ts using node:test.",
+  "chatFiles": [
+    "src/spend.ts"
+  ],
   "expectsTests": "test/spend.test.ts"
 }
