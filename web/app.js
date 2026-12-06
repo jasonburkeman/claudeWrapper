@@ -13,7 +13,15 @@ function pageTop() {
   window.scrollTo(0, 0);
   requestAnimationFrame(() => { window.scrollTo(0, 0); requestAnimationFrame(() => window.scrollTo(0, 0)); });
 }
-function initialView() { try { return localStorage.getItem("cw.view") || "chat"; } catch { return "chat"; } }
+// Home screen: open on Today unless the dashboard was in use in the last 30 minutes (then reopen that tab).
+function initialView() {
+  try {
+    const v = localStorage.getItem("cw.view");
+    const at = Number(localStorage.getItem("cw.viewAt") || 0);
+    return v && Date.now() - at < 30 * 60_000 ? v : "today";
+  } catch { return "today"; }
+}
+function touchView() { try { localStorage.setItem("cw.viewAt", String(Date.now())); } catch { /* ignore */ } }
 function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
 const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
@@ -67,13 +75,17 @@ async function guard(fn) {
 
 // ---------- data ----------
 async function refresh() {
+  const wasRunning = new Set((S.state?.sessions ?? []).filter((x) => x.status === "running").map((x) => x.id));
   S.state = await api("GET", "/api/state");
+  // A turn just finished: on the hosted dashboard it may have pushed a cw/ branch, so check GitHub again.
+  if (S.view === "today" && S.state.mode === "hosted" && S.state.sessions.some((x) => wasRunning.has(x.id) && x.status !== "running")) loadBranches(true);
   if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) {
     const remembered = [S.state.ui?.lastProjectId, storedProject()].find((id) => id && S.state.projects.some((p) => p.id === id));
     S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
   }
   if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
   if (S.view === "chat") await loadFeed();
+  if (S.view === "today") await loadToday();
   render();
 }
 
@@ -110,6 +122,8 @@ function render() {
   }
   $("total-spend").textContent = `Total spend ${usd(st.spend.total)} · prices ${st.priceTable}`;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
+  $("view-today").classList.toggle("hidden", S.view !== "today");
+  renderTodayCount();
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
   $("view-chat").classList.toggle("hidden", S.view !== "chat");
   document.body.classList.toggle("in-chat", S.view === "chat");
@@ -118,6 +132,7 @@ function render() {
   renderProjects();
   renderPolicy();
   if (S.view === "chat") renderChatView();
+  else if (S.view === "today") renderToday();
   else if (S.view === "sessions") { renderSessions(); renderSession(); }
   else if (S.view === "costs") renderCosts();
   else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
@@ -672,6 +687,7 @@ function renderCosts() {
 // ---------- actions ----------
 async function openSession(id) {
   if (S.sessionId !== id) api("POST", `/api/sessions/${id}/chat`).catch(() => undefined); // the Chat tab continues this one
+  markSeen(id);
   S.sessionId = id;
   S.preview = null;
   S.session = await api("GET", `/api/sessions/${id}`);
@@ -968,7 +984,9 @@ function setView(v) {
   S.view = v;
   S.connShown = false;
   try { localStorage.setItem("cw.view", v); } catch { /* ignore */ }
+  touchView();
   if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
+  if (v === "today") { loadToday().then(render).catch((e) => toast(e.message)); loadBranches(false); }
   render();
 }
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
@@ -1014,6 +1032,7 @@ function renderChatView() {
     st.hosted ? h("span", {}, ` · month ${usd(st.hosted.monthSpend)} of ${usd(st.hosted.monthlyBudgetUSD)}`) : "",
     cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
   renderFeed();
+  markChatSeen();
   const n = st.projects.length;
   $("cv-hint").textContent = !n ? "Add a project first (Connectors › Clone & add, or + New on the left)."
     : p ? `Sending to ${p.name}${running ? " (busy: you can still message other projects with @)" : ""}. Type @ to pick another project · Ctrl+K switches.`
@@ -1198,6 +1217,160 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); openPicker(); }
 });
 
+
+// ---------- Today (home screen) ----------
+// What needs you across every project: replies you haven't read, sessions that stopped, cw/ branches
+// on GitHub waiting to be merged, and spend. A reply counts as read once you open it here, in the
+// Chat tab (while the page is on screen) or in the Sessions tab, or press Done.
+const tzOffset = () => new Date().getTimezoneOffset();
+async function loadToday() {
+  S.today = await api("GET", `/api/today?tz=${tzOffset()}`);
+}
+async function loadBranches(fresh) {
+  if (S.branchesLoading) return;
+  S.branchesLoading = true;
+  S.branchesError = null;
+  if (S.view === "today") renderToday();
+  try { S.branches = await api("GET", `/api/today/branches${fresh ? "?fresh=1" : ""}`); }
+  catch (e) { S.branchesError = e.message; }
+  finally { S.branchesLoading = false; }
+  render();
+}
+const seenPosted = new Map(); // sessionId -> seenUpTo we already asked for, so re-renders don't repeat it
+function markSeen(id) {
+  const s = S.state?.sessions.find((x) => x.id === id);
+  if (s && !s.attention) return;
+  if (s) s.attention = null;
+  api("POST", `/api/sessions/${id}/seen`).catch(() => undefined);
+}
+function markChatSeen() {
+  if (document.visibilityState !== "visible" || S.view !== "chat") return;
+  for (const sid of Object.values(S.chatSessions || {})) {
+    const s = S.state?.sessions.find((x) => x.id === sid);
+    const key = `${s?.attention?.kind}|${s?.attention?.at}`;
+    if (!s?.attention || seenPosted.get(sid) === key) continue;
+    seenPosted.set(sid, key);
+    markSeen(sid);
+  }
+}
+document.addEventListener("visibilitychange", () => { if (S.state) { markChatSeen(); if (document.visibilityState === "visible") touchView(); } });
+function waitingCount() { return S.state ? S.state.sessions.filter((x) => x.attention && !x.parentId).length : 0; }
+function branchCount() { return S.branches ? S.branches.projects.reduce((n, p) => n + p.branches.length, 0) : 0; }
+function renderTodayCount() {
+  const n = waitingCount();
+  const el = $("today-count");
+  el.textContent = String(n);
+  el.title = `${n} repl${n === 1 ? "y" : "ies"} or notice${n === 1 ? "" : "s"} waiting for you`;
+  el.classList.toggle("hidden", n === 0);
+}
+async function openInChat(projectId, sessionId) {
+  await api("POST", `/api/sessions/${sessionId}/chat`);
+  markSeen(sessionId);
+  chooseProject(projectId);
+  setView("chat");
+  await refresh();
+  scrollFeed(true);
+}
+function renderToday() {
+  const st = S.state, t = S.today;
+  if (!st) return;
+  const projectIds = new Set(st.projects.map((p) => p.id));
+  const items = (t?.items ?? []).filter((x) => projectIds.has(x.projectId));
+  // The state (pushed live) is fresher than /api/today: drop items it says were read or finished.
+  const live = new Map(st.sessions.map((x) => [x.id, x]));
+  const waiting = items.filter((x) => x.kind !== "running" && live.get(x.sessionId)?.attention);
+  const running = st.sessions.filter((x) => x.status === "running" && !x.parentId);
+  const nBranches = branchCount();
+  $("today-title").textContent = `Today · ${new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}`;
+  const spendToday = t?.spend.today ?? 0;
+  $("today-summary").textContent = [
+    waiting.length ? `${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : "Nothing waiting on you",
+    S.branches ? `${nBranches} branch${nBranches === 1 ? "" : "es"} to merge` : null,
+    running.length ? `${running.length} running` : null,
+    `${usd(spendToday)} spent today`,
+  ].filter(Boolean).join(" · ");
+
+  // Needs you
+  $("today-waiting").replaceChildren(...(waiting.length ? waiting.map((x) => h("div", { class: `today-item ${x.kind}` },
+    h("div", { class: "ti-head" }, projTag(x.projectId), h("span", { class: "ti-title" }, x.title),
+      h("span", { class: "muted small-text" }, `${x.kind === "stopped" ? "stopped" : "replied"} ${ago(Date.parse(x.at))}`)),
+    h("div", { class: "ti-preview small-text" }, x.preview || "(no text)"),
+    h("div", { class: "row-actions" },
+      h("button", { class: "btn small primary", onclick: () => guard(() => openInChat(x.projectId, x.sessionId)) }, "Open in chat"),
+      h("button", { class: "btn small", title: "Mark as read without opening it", onclick: () => { markSeen(x.sessionId); renderToday(); renderTodayCount(); } }, "Done")),
+  )) : [h("p", { class: "today-empty" }, st.projects.length ? "All caught up. New replies show up here until you read them." : "No projects yet. Add one from Connectors or the Projects list.")]));
+
+  // Working now
+  $("today-running").replaceChildren(...(running.length ? running.map((s) => h("div", { class: "today-item" },
+    h("div", { class: "ti-head" }, h("span", { class: "spinner", "aria-hidden": "true" }), projTag(s.projectId), h("span", { class: "ti-title" }, s.title)),
+    h("div", { class: "ti-preview small-text today-progress", "data-sid": s.id }, progressText(S.feedProgress?.[s.id] || s.progress || { phase: "thinking" })),
+    h("div", { class: "row-actions" }, h("button", { class: "btn small", onclick: () => guard(() => openInChat(s.projectId, s.id)) }, "Watch in chat")),
+  )) : [h("p", { class: "today-empty" }, "Nothing running.")]));
+
+  // Branches to merge
+  const bx = $("today-branches");
+  if (!S.branches) {
+    bx.replaceChildren(h("p", { class: "today-empty" }, S.branchesError ? `Couldn't check GitHub: ${S.branchesError}` : "Checking GitHub…"));
+  } else {
+    const rows = [];
+    const unlinked = [];
+    for (const pb of S.branches.projects) {
+      if (!projectIds.has(pb.projectId)) continue;
+      if (!pb.repo) { unlinked.push(projName(pb.projectId)); continue; }
+      if (pb.error) { rows.push(h("div", { class: "branch-proj" }, projTag(pb.projectId), " ", h("span", { class: "small-text", style: "color:var(--warn)" }, pb.error))); continue; }
+      if (!pb.branches.length) continue;
+      rows.push(h("div", { class: "branch-proj" },
+        h("div", { class: "ti-head" }, projTag(pb.projectId), h("span", { class: "muted small-text" }, `${pb.repo} → ${pb.defaultBranch}`)),
+        ...pb.branches.map((b) => h("div", { class: "today-item" },
+          h("div", { class: "ti-head" }, h("code", {}, b.name), b.sessionTitle ? h("span", {}, b.sessionTitle) : null),
+          h("div", { class: "muted small-text" },
+            `${b.aheadBy} commit${b.aheadBy === 1 ? "" : "s"} ahead`, b.behindBy ? `, ${b.behindBy} behind` : "",
+            b.lastCommitAt ? ` · last ${ago(Date.parse(b.lastCommitAt))}` : "",
+            b.pr ? ` · PR #${b.pr.number}${b.pr.draft ? " (draft)" : ""}` : pb.prsKnown ? " · no PR yet" : ""),
+          h("div", { class: "row-actions" },
+            h("a", { class: "btn small primary", href: b.url, target: "_blank", rel: "noopener noreferrer" }, b.pr ? "Review & merge on GitHub" : "Create PR on GitHub"),
+            b.sessionId ? h("button", { class: "btn small", onclick: () => guard(() => openInChat(pb.projectId, b.sessionId)) }, "Open chat") : null)))));
+    }
+    if (!rows.length) rows.push(h("p", { class: "today-empty" }, "No cw/ branches waiting. Everything Claude pushed is merged."));
+    rows.push(h("p", { class: "muted small-text" }, `Checked ${ago(Date.parse(S.branches.checkedAt))}.`,
+      unlinked.length ? ` Not linked to a GitHub repo: ${unlinked.join(", ")}.` : "",
+      S.branches.projects.some((p) => p.repo && !p.prsKnown) ? " PR status needs the token's Pull requests: Read permission." : ""));
+    if (S.branchesLoading) rows.push(h("p", { class: "muted small-text" }, "Checking again…"));
+    bx.replaceChildren(...rows);
+  }
+
+  // Spend
+  const sp = t?.spend;
+  if (!sp) { $("today-spend").replaceChildren(h("p", { class: "today-empty" }, "Loading…")); return; }
+  const bar = (spent, budget) => {
+    if (!budget) return null;
+    const f = spent / budget;
+    return h("span", { class: `budget-bar ${f >= 1 ? "over" : f >= 0.8 ? "warn" : ""}`, title: `${usd(spent)} of ${usd(budget)} this month` }, h("span", { style: `width:${Math.min(100, f * 100).toFixed(1)}%` }));
+  };
+  const projRows = st.projects.map((p) => ({ p, v: sp.byProject[p.id] ?? { today: 0, month: 0, total: 0, budgetUSD: 0 } }))
+    .sort((a, b) => b.v.month - a.v.month || b.v.total - a.v.total);
+  const cap = st.hosted?.monthlyBudgetUSD;
+  $("today-spend").replaceChildren(h("div", { class: "today-spend" },
+    h("table", {},
+      h("thead", {}, h("tr", {}, h("th", {}, "Project"), h("th", {}, "Today"), h("th", {}, "This month"), h("th", {}, "All time"), h("th", {}, "Budget"))),
+      h("tbody", {}, ...projRows.map(({ p, v }) => h("tr", {},
+        h("td", {}, projTag(p.id)), h("td", {}, usd(v.today)), h("td", {}, usd(v.month), bar(v.month, v.budgetUSD)), h("td", {}, usd(v.total)),
+        h("td", { class: "muted" }, v.budgetUSD ? usd(v.budgetUSD) : "–")))),
+      h("tfoot", {}, h("tr", {}, h("td", {}, "All projects"), h("td", {}, usd(sp.today)), h("td", {}, usd(sp.month), cap ? bar(sp.month, cap) : null), h("td", {}, usd(sp.total)),
+        h("td", { class: "muted" }, cap ? `${usd(cap)} cap` : "–")))),
+    h("p", { class: "muted small-text" }, "Today is your local day. Month is the calendar month in UTC, the same one the budget cap uses.")));
+}
+$("today-refresh").onclick = () => guard(async () => { await loadToday(); render(); await loadBranches(true); });
+// Keep "Working now" timers moving while Today is on screen.
+setInterval(() => {
+  if (S.view !== "today") return;
+  document.querySelectorAll("#today-running .today-progress").forEach((el) => {
+    const s = S.state?.sessions.find((x) => x.id === el.dataset.sid);
+    const p = S.feedProgress?.[el.dataset.sid] || s?.progress;
+    if (p) el.textContent = progressText(p);
+  });
+}, 1000);
+
 // ---------- live updates ----------
 let pending = false;
 function scheduleRefresh() {
@@ -1272,7 +1445,8 @@ function connect() {
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
 }
 
-refresh().then(connect).catch((e) => toast(e.message));
+refresh().then(() => { connect(); if (S.view === "today") loadBranches(false); }).catch((e) => toast(e.message));
+touchView();
 // Safety net: while anything shows as running, re-check with the server every 15 s.
 setInterval(() => {
   if (document.hidden || !S.state) return;

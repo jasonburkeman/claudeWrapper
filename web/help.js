@@ -23,6 +23,8 @@
   const STEPS = [
     { at: [".brand"], title: "What this app does",
       text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
+    { at: [".tab[data-view=today]"], title: "Today: what needs you",
+      text: "The app opens here. It lists replies you haven't read yet, sessions that stopped, cw/ branches on GitHub waiting to be merged, and what you've spent today and this month in every project. Open in chat jumps to that conversation." },
     { at: ["#cv-msg", "#picker-btn"], title: "1. One chat for every project",
       text: "Type @ and a project name, then your task, for example \"@orchaestra fix the printer timeout\". Your next messages stay on that project until you @ another one. Each project keeps its own conversation with Claude underneath." },
     { at: ["#cv-project", "#picker-btn"], title: "2. Or switch by hand",
@@ -87,6 +89,7 @@
 
   // Plain-language glossary, shown in the Help dialog.
   const GLOSSARY = [
+    ["Today", "The home screen. Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Connectors)."],
     ["Auto (router decides)", "For each message the app picks the model and effort. Simple asks go to Haiku (cheapest), normal work to Sonnet, hard problems to Opus or Fable. It only switches between messages, never in the middle of one."],
     ["Security and database work", "Anything that looks like security or database schema changes always gets Opus or better for the rest of that session. You can lift this per session, and that is logged."],
     ["Model", "Which Claude answered: Haiku, Sonnet, Opus or Fable, from cheapest to most capable."],

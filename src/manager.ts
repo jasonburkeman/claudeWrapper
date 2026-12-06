@@ -102,6 +102,29 @@ export interface SessionRecord {
   effortPin?: Effort | null;
   /** While a turn runs: what Claude is doing now, for the "thinking…" indicator. Not saved. */
   progress?: { phase: string; detail: string; since: string } | null;
+  /** Today view: messages[0..seenUpTo) have been seen by the user. Anything after a finished turn is "waiting". */
+  seenUpTo?: number;
+}
+
+/** What a session needs from the user, for the Today view. */
+export type Attention = { kind: "reply" | "stopped"; at: string; preview: string } | null;
+
+export interface TodayItem {
+  sessionId: string;
+  projectId: string;
+  title: string;
+  kind: "reply" | "stopped" | "running";
+  at: string;
+  preview: string;
+  costUSD: number;
+}
+
+export interface TodaySpend { today: number; month: number; total: number; budgetUSD: number }
+
+export interface Today {
+  generatedAt: string;
+  items: TodayItem[];
+  spend: { byProject: Record<string, TodaySpend>; today: number; month: number; total: number };
 }
 
 export interface UiState {
@@ -154,6 +177,8 @@ export class SessionManager extends EventEmitter {
       chatSessions: data.ui.chatSessions && typeof data.ui.chatSessions === "object" ? { ...data.ui.chatSessions } : {},
     };
     for (const s of data.sessions) {
+      // Sessions saved before the Today view existed: count their history as already seen.
+      s.seenUpTo = Math.min(typeof s.seenUpTo === "number" ? s.seenUpTo : s.messages.length, s.messages.length);
       if (s.status === "running") {
         // A restart (deploy, crash, container sleep) ends running turns. Say so in the chat, or the
         // last thing it shows is "Copying the repo…" / "thinking" with nothing after it.
@@ -394,6 +419,7 @@ export class SessionManager extends EventEmitter {
       floorOverrideAt: null,
       claudeSessionId: null,
       importedFrom: opts.resumeFrom ?? null,
+      seenUpTo: 0,
     };
     if (s.importedFrom) {
       s.messages.push({ role: "system", text: "Continuing an existing Claude Code session. The wrapper works on a copy (fork), so the original session is left unchanged. Its earlier messages aren't shown here.", at: s.createdAt });
@@ -483,6 +509,7 @@ export class SessionManager extends EventEmitter {
     s.lastReason = d.reason;
     s.status = "running";
     s.messages.push({ role: "user", text, at: new Date().toISOString() });
+    s.seenUpTo = s.messages.length; // writing to it means everything up to here was seen
     if (d.switched) s.messages.push({ role: "system", text: `Switched ${d.direction} to ${MODELS[d.tier].label} (${d.handoff ?? "full"} handoff): ${d.reason}`, at: new Date().toISOString() });
     const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier: d.tier };
     s.messages.push(reply);
@@ -649,6 +676,7 @@ export class SessionManager extends EventEmitter {
     if (ws && s.status === "running") await ws.interrupt();
     s.status = "stopped";
     s.messages.push({ role: "system", text: "Force stopped by user. If a file edit or command was running, check its result before continuing.", at: new Date().toISOString() });
+    s.seenUpTo = s.messages.length; // the user stopped it, so there's nothing new to tell them
     this.changed(s.id);
   }
 
@@ -737,6 +765,68 @@ export class SessionManager extends EventEmitter {
         this.changed(parent.id);
       });
     return child;
+  }
+
+  // ---------- Today view ----------
+
+  /** Does this session need the user? A finished reply they haven't seen, or a stop/error notice. */
+  attention(s: SessionRecord): Attention {
+    if (s.status === "running") return null;
+    const seen = Math.min(s.seenUpTo ?? 0, s.messages.length);
+    for (let i = s.messages.length - 1; i >= seen; i--) {
+      const m = s.messages[i]!;
+      if (m.role === "user") return null;
+      if (m.role === "assistant" && (m.text.trim() || m.steps?.length)) return { kind: "reply", at: s.turns[s.turns.length - 1]?.at ?? m.at, preview: preview(m.text) };
+    }
+    const last = s.messages[s.messages.length - 1];
+    if (s.status === "stopped" && last?.role === "system" && s.messages.length - 1 >= seen) return { kind: "stopped", at: last.at, preview: preview(last.text) };
+    return null;
+  }
+
+  /** Mark everything in the session as seen (opened it, or "Done" on the Today view). */
+  markSeen(sessionId: string): SessionRecord {
+    const s = this.session(sessionId);
+    if (s.seenUpTo !== s.messages.length) {
+      s.seenUpTo = s.messages.length;
+      this.changed(s.id);
+    }
+    return s;
+  }
+
+  /**
+   * Everything that needs the user across projects, plus spend. tzOffsetMin is the browser's
+   * Date.getTimezoneOffset(), so "today" is the user's day, not UTC's. Month follows the UTC month
+   * like the hosted spending cap.
+   */
+  today(tzOffsetMin = 0): Today {
+    const now = Date.now();
+    const local = new Date(now - tzOffsetMin * 60_000);
+    const dayStart = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) + tzOffsetMin * 60_000;
+    const month = new Date(now).toISOString().slice(0, 7);
+    const items: TodayItem[] = [];
+    const byProject: Record<string, TodaySpend> = {};
+    for (const p of this.projects.values()) byProject[p.id] = { today: 0, month: 0, total: 0, budgetUSD: p.policy.budgetUSD };
+    let today = 0, monthTotal = 0, total = 0;
+    for (const s of this.sessions.values()) {
+      const sp = byProject[s.projectId];
+      if (!sp) continue;
+      for (const t of s.turns) {
+        sp.total += t.costUSD; total += t.costUSD;
+        if (t.at.startsWith(month)) { sp.month += t.costUSD; monthTotal += t.costUSD; }
+        if (Date.parse(t.at) >= dayStart) { sp.today += t.costUSD; today += t.costUSD; }
+      }
+      if (s.parentId) continue; // sub-sessions post their result back to the parent
+      const base = { sessionId: s.id, projectId: s.projectId, title: s.title, costUSD: s.costUSD };
+      if (s.status === "running") {
+        const lastUser = [...s.messages].reverse().find((m) => m.role === "user");
+        items.push({ ...base, kind: "running", at: s.progress?.since ?? lastUser?.at ?? s.createdAt, preview: preview(lastUser?.text ?? "") });
+        continue;
+      }
+      const a = this.attention(s);
+      if (a) items.push({ ...base, ...a });
+    }
+    items.sort((x, y) => y.at.localeCompare(x.at));
+    return { generatedAt: new Date(now).toISOString(), items, spend: { byProject, today, month: monthTotal, total } };
   }
 
   // ---------- spend ----------
@@ -863,6 +953,11 @@ export function describeTool(name: string, input: Record<string, unknown>, cwd =
     case "Task": case "Agent": return `Started a helper: ${cut(str("description") || str("prompt"), 60)}`;
     default: return `Used ${name}`;
   }
+}
+
+function preview(text: string, max = 220): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
 function lastActivity(s: SessionRecord): string {

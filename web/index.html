@@ -33,6 +33,7 @@
     </div>
     <button id="top-new-session" class="btn primary" title="Start a new session in the chosen project">+ New session</button>
     <nav class="tabs">
+      <button data-view="today" class="tab" title="What needs you across every project: replies waiting, branches to merge, spend">Today <span id="today-count" class="tab-count hidden"></span></button>
       <button data-view="chat" class="tab active" title="One chat for every project. Type @ and a project name to switch">Chat</button>
       <button data-view="sessions" class="tab">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>
@@ -63,6 +64,36 @@
     </aside>
 
     <main id="main">
+      <section id="view-today" class="today-view hidden">
+        <div class="row-head">
+          <div>
+            <h2 id="today-title">Today</h2>
+            <div id="today-summary" class="muted"></div>
+          </div>
+          <div class="row-actions">
+            <button id="today-refresh" class="btn small" title="Check GitHub for cw/ branches again">Refresh</button>
+          </div>
+        </div>
+        <div class="today-grid">
+          <section class="card today-card">
+            <h3>Needs you</h3>
+            <div id="today-waiting"></div>
+          </section>
+          <section class="card today-card">
+            <h3>Branches to merge</h3>
+            <div id="today-branches"></div>
+          </section>
+          <section class="card today-card">
+            <h3>Working now</h3>
+            <div id="today-running"></div>
+          </section>
+          <section class="card today-card">
+            <h3>Spend</h3>
+            <div id="today-spend"></div>
+          </section>
+        </div>
+      </section>
+
       <section id="view-chat" class="chat-view">
         <div class="cv-head card">
           <div class="cv-target">
