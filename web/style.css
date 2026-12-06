@@ -292,3 +292,29 @@ body.in-chat .layout { min-height: 0; }
 }
 /* In the Chat tab the header above the chat has its own project switch and New chat. */
 body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
+
+/* ---------- Today view ---------- */
+.tab-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.today-view .row-head { align-items: flex-start; }
+.today-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; margin-top: 12px; }
+.today-card h3 { margin: 0 0 10px; font-size: 15px; }
+.today-item { border-top: 1px solid var(--border); padding: 10px 0; }
+.today-item:first-child { border-top: none; padding-top: 0; }
+.today-item .ti-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.today-item .ti-title { font-weight: 600; }
+.today-item .ti-preview { margin: 4px 0 6px; color: var(--muted); overflow-wrap: anywhere; }
+.today-item.stopped .ti-preview { color: var(--warn); }
+.today-item .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.today-empty { color: var(--muted); }
+.today-spend table { width: 100%; border-collapse: collapse; }
+.today-spend th, .today-spend td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.today-spend th:first-child, .today-spend td:first-child { text-align: left; white-space: normal; }
+.today-spend tfoot td { font-weight: 700; border-bottom: none; }
+.budget-bar { display: block; height: 4px; margin-top: 3px; border-radius: 2px; background: var(--chip); overflow: hidden; }
+.budget-bar > span { display: block; height: 100%; background: var(--ok); }
+.budget-bar.warn > span { background: var(--warn); }
+.budget-bar.over > span { background: var(--danger); }
+.branch-proj { margin-top: 10px; }
+.branch-proj:first-child { margin-top: 0; }
+@media (max-width: 800px) { .today-grid { grid-template-columns: 1fr; } }
+.today-item a.btn { text-decoration: none; display: inline-block; }

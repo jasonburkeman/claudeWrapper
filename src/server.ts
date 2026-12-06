@@ -16,7 +16,7 @@ import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
 import { authStatus, type AuthInfo } from "./auth.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
-import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, type HostedConfig } from "./hosted.js";
+import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, workBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -90,6 +90,30 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     const info = await (opts.auth ?? (() => authStatus()))();
     authCache = { at: Date.now(), info };
     return info;
+  };
+
+  // Today view: cw/ branches per project, from GitHub. Cached so opening Today doesn't hit GitHub every time.
+  let branchCache: { at: number; data: unknown } | null = null;
+  const BRANCH_TTL_MS = 3 * 60_000;
+  const workBranches = async () => {
+    const projects = manager.listProjects();
+    const sessions = manager.listSessions();
+    const results = await Promise.all(projects.map(async (p) => {
+      if (!p.repo) return { projectId: p.id, repo: null, branches: [], error: null, prsKnown: true };
+      const own = sessions.filter((s) => s.projectId === p.id);
+      const known = own.map((s) => workBranch(s.id));
+      try {
+        const r = await withTimeout(github.workBranches(p.repo, known), 25_000, "GitHub didn't answer in 25 s");
+        return { projectId: p.id, ...r, error: null,
+          branches: r.branches.map((b) => {
+            const s = own.find((x) => workBranch(x.id) === b.name);
+            return { ...b, sessionId: s?.id ?? null, sessionTitle: s?.title ?? null };
+          }) };
+      } catch (e) {
+        return { projectId: p.id, repo: p.repo, branches: [], prsKnown: true, error: e instanceof Error ? e.message : String(e) };
+      }
+    }));
+    return { checkedAt: new Date().toISOString(), projects: results };
   };
 
   const server = createServer((req, res) => {
@@ -200,7 +224,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
         ui: manager.uiState(),
         projects: manager.listProjects(),
-        sessions: manager.listSessions().map(({ messages: _m, ...rest }) => rest),
+        sessions: manager.listSessions().map((s) => { const { messages: _m, ...rest } = s; return { ...rest, attention: manager.attention(s) }; }),
         spend: manager.spend(),
       });
     }
@@ -277,6 +301,20 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "DELETE" && parts[1] === "projects" && parts[2] && parts.length === 3) {
       return send(res, 200, manager.removeProject(parts[2]));
     }
+    // ---------- Today view ----------
+    // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
+    if (req.method === "GET" && path === "/api/today") {
+      const tz = Number(url.searchParams.get("tz") ?? 0);
+      return send(res, 200, manager.today(Number.isFinite(tz) && Math.abs(tz) <= 14 * 60 ? tz : 0));
+    }
+    // GET /api/today/branches[?fresh=1] : cw/ branches ahead of the default branch, per project (GitHub, read-only)
+    if (req.method === "GET" && path === "/api/today/branches") {
+      if (url.searchParams.get("fresh") === "1" || !branchCache || Date.now() - branchCache.at > BRANCH_TTL_MS) {
+        branchCache = { at: Date.now(), data: await workBranches() };
+      }
+      return send(res, 200, branchCache.data);
+    }
+
     // ---------- unified chat ----------
     // GET /api/feed : every project's chat session, merged in time order
     if (req.method === "GET" && path === "/api/feed") {
@@ -324,6 +362,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
       if (req.method === "POST" && action === "effort") return send(res, 200, manager.setEffort(id, effortOrNull(body.effort)));
       if (req.method === "POST" && action === "chat") return send(res, 200, manager.setChatSession(id));
+      if (req.method === "POST" && action === "seen") { const s = manager.markSeen(id); return send(res, 200, { id: s.id, seenUpTo: s.seenUpTo }); }
       if (req.method === "POST" && action === "override-floor") return send(res, 200, manager.overrideFloor(id, body.on !== false));
       if (req.method === "POST" && action === "handoff") return send(res, 201, await manager.handoff(id, tier(body.tier), str(body.task)));
     }
@@ -365,6 +404,11 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   } catch {
     throw new HttpError(400, "invalid JSON");
   }
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([p, new Promise<never>((_r, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]).finally(() => clearTimeout(timer));
 }
 
 function str(v: unknown): string {

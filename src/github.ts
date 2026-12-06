@@ -26,6 +26,26 @@ export interface GitHubRepo {
   cloneUrl: string;
 }
 
+/** A cw/ branch with commits the default branch doesn't have yet (Today view: "to merge"). */
+export interface WorkBranch {
+  name: string;
+  aheadBy: number;
+  behindBy: number;
+  lastCommitAt: string | null;
+  /** Open pull request from this branch, if any (null when there is none or the token can't read PRs). */
+  pr: { number: number; url: string; draft: boolean } | null;
+  /** GitHub page to review it: the PR, else a compare view that offers "Create pull request". */
+  url: string;
+}
+
+export interface RepoWorkBranches {
+  repo: string;
+  defaultBranch: string;
+  branches: WorkBranch[];
+  /** false when the token can't list pull requests (fine-grained token without Pull requests: Read). */
+  prsKnown: boolean;
+}
+
 export interface ConnectorStatus {
   id: "github";
   connected: boolean;
@@ -44,6 +64,8 @@ export type GitRunner = (args: string[], env: NodeJS.ProcessEnv) => Promise<{ co
 const API = "https://api.github.com";
 const AUTH_FAIL = /not found|could not read Username|Authentication failed|403|401/i;
 const spread = (c: { args: string[]; env: NodeJS.ProcessEnv }): [string[], NodeJS.ProcessEnv] => [c.args, c.env];
+const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
+const WORK_BRANCH = /^cw\/[A-Za-z0-9._-]{1,100}$/;
 const OWNER_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 
 export function defaultSecretsPath(): string {
@@ -114,6 +136,50 @@ export class GitHubConnector {
       if (batch.length < 100) break;
     }
     return out;
+  }
+
+  /**
+   * cw/ branches (the hosted dashboard's work branches) that are ahead of the default branch, with
+   * their open PR if any. Read-only. Public repos work without a token.
+   */
+  async workBranches(repo: string, _known: string[] = []): Promise<RepoWorkBranches> {
+    const fullName = parseRepo(repo);
+    const token = this.token();
+    const headers = token ? this.headers(token) : { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "claudewrapper" };
+    const get = async (path: string, required: boolean): Promise<unknown> => {
+      const res = await this.fetchFn(`${API}/repos/${fullName}${path}`, { headers });
+      if (res.ok) return res.json();
+      if (!required) return null;
+      if (res.status === 404) throw new HttpError(404, token ? `${fullName} not found, or the GitHub token can't see it` : `${fullName} not found (private repos need GitHub connected)`);
+      if (res.status === 401) throw new HttpError(400, "GitHub rejected the token");
+      if (res.status === 403) throw new HttpError(429, "GitHub refused (rate limit or missing permission); try again later");
+      throw new HttpError(502, `GitHub answered ${res.status}`);
+    };
+    const info = (await get("", true)) as { default_branch?: string };
+    const defaultBranch = String(info.default_branch ?? "main");
+    if (!BRANCH.test(defaultBranch) || defaultBranch.includes("..")) throw new HttpError(502, "unexpected default branch name");
+    // matching-refs returns [] (not 404) when there are none.
+    const refs = ((await get("/git/matching-refs/heads/cw/", true)) as Array<{ ref?: string }>) ?? [];
+    const names = refs.map((r) => String(r.ref ?? "").replace(/^refs\/heads\//, "")).filter((n) => WORK_BRANCH.test(n)).slice(0, 30);
+    const pulls = (await get("/pulls?state=open&per_page=100", false)) as Array<{ number: number; html_url: string; draft?: boolean; head?: { ref?: string; repo?: { full_name?: string } | null } }> | null;
+    const prFor = new Map<string, WorkBranch["pr"]>();
+    for (const p of pulls ?? []) {
+      const ref = p.head?.ref;
+      if (ref && p.head?.repo?.full_name?.toLowerCase() === fullName.toLowerCase()) prFor.set(ref, { number: p.number, url: p.html_url, draft: Boolean(p.draft) });
+    }
+    const branches: WorkBranch[] = [];
+    for (const name of names) {
+      const cmp = (await get(`/compare/${defaultBranch}...${name}`, false)) as { ahead_by?: number; behind_by?: number; commits?: Array<{ commit?: { committer?: { date?: string } } }> } | null;
+      if (!cmp || !cmp.ahead_by) continue; // merged (or nothing new): nothing to do
+      const pr = prFor.get(name) ?? null;
+      branches.push({
+        name, aheadBy: cmp.ahead_by, behindBy: cmp.behind_by ?? 0,
+        lastCommitAt: cmp.commits?.[cmp.commits.length - 1]?.commit?.committer?.date ?? null,
+        pr, url: pr ? pr.url : `https://github.com/${fullName}/compare/${defaultBranch}...${name}?expand=1`,
+      });
+    }
+    branches.sort((a, b) => (b.lastCommitAt ?? "").localeCompare(a.lastCommitAt ?? ""));
+    return { repo: fullName, defaultBranch, branches, prsKnown: pulls !== null };
   }
 
   /**
@@ -270,6 +336,16 @@ export class DemoGitHub extends GitHubConnector {
       private: priv as boolean, description: description as string | null, defaultBranch: "main",
       updatedAt: new Date(now - i * 86_400_000).toISOString(), cloneUrl: `https://github.com/${fullName}.git`,
     }));
+  }
+  /** Sample: the first of the project's own sessions has a branch waiting, with no PR yet. */
+  override async workBranches(repo: string, known: string[] = []): Promise<RepoWorkBranches> {
+    const fullName = parseRepo(repo);
+    const branches: WorkBranch[] = known.slice(0, 2).map((name, i) => ({
+      name, aheadBy: 3 - i, behindBy: i, lastCommitAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(),
+      pr: i === 1 ? { number: 12, url: `https://github.com/${fullName}/pull/12`, draft: false } : null,
+      url: i === 1 ? `https://github.com/${fullName}/pull/12` : `https://github.com/${fullName}/compare/main...${name}?expand=1`,
+    }));
+    return { repo: fullName, defaultBranch: "main", branches, prsKnown: true };
   }
   override async clone(repo: string, parentDir: string, folderName?: string): Promise<{ path: string; fullName: string }> {
     const fullName = parseRepo(repo);
