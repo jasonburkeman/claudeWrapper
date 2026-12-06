@@ -91,6 +91,66 @@ Until all five secrets are set, the dashboard refuses every request, so it is ne
 5. After Claude answers, the chat says "Changes pushed to the cw/… branch". Check that branch on GitHub.
 6. Lockdown check: open the address in a private window. You must get the Access sign-in, never the dashboard.
 
+## PC sync (optional): show your PC's Claude Code and Cowork sessions
+
+The hosted dashboard runs in Cloudflare, so it can't read your PC. It already shows work that reached GitHub (claude/ branches from Claude Code on the web, other pushed branches). To also see Claude Code and Cowork sessions that only live on your PC, run `cw sync` there. It sends, per session: where it came from, its title, last-activity time, folder, git branch and how it was started. **Never the conversation.** Check exactly what it sends with `--dry-run` first.
+
+It signs in with a Cloudflare Access **service token**. The Worker lets that token do one thing only: `POST /api/outside/sync`. Everything else it tries gets 403.
+
+### 1. In your browser (Cloudflare Zero Trust)
+
+1. *Access* → *Service auth* → *Service Tokens* → **Create Service Token**. Name: `claudewrapper-pc-sync`. Duration: 1 year (set a reminder to renew).
+2. Copy the **Client ID** (ends in `.access`) and the **Client Secret**. The secret is shown only once.
+3. *Access* → *Applications* → your `dash.claudecommandcenter.com` app → *Policies* → **Add a policy**: Action **Service Auth**, Include **Service Token** = `claudewrapper-pc-sync`. Save. Keep your existing Allow policy for your email as it is.
+
+### 2. In PowerShell (tell the Worker which token to accept)
+
+```powershell
+cd C:\Users\shock\Documents\projects\claudeWrapper
+git checkout main
+git pull
+npm install
+npx wrangler secret put SYNC_CLIENT_ID     # paste the Client ID (the one ending in .access), not the secret
+npx wrangler deploy
+```
+
+`/cw-config-check` then shows `"syncClientIdSet": true`.
+
+### 3. On the PC (set up and test)
+
+```powershell
+cd C:\Users\shock\Documents\projects\claudeWrapper
+npx tsx src\cli.ts sync --setup      # address (Enter for dash.claudecommandcenter.com), Client ID, Client Secret
+npx tsx src\cli.ts sync --dry-run    # prints what would be sent; sends nothing
+npx tsx src\cli.ts sync              # sends once; should say "sent N sessions"
+```
+
+The settings go to `%USERPROFILE%\.claudewrapper\sync.json`, readable only by your Windows user. Open **Today** on the dashboard: *Outside the wrapper* now says "PC sessions from <your PC>, sent …".
+
+### 4. Keep it running (every 10 minutes, starts at logon)
+
+```powershell
+$dir = "C:\Users\shock\Documents\projects\claudeWrapper"
+$cmd = "Set-Location '$dir'; npx tsx src\cli.ts sync --every 10 *>> `"$env:USERPROFILE\.claudewrapper\sync.log`""
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command $cmd"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "claudeWrapper sync" -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName "claudeWrapper sync"
+```
+
+Check it: `Get-Content $env:USERPROFILE\.claudewrapper\sync.log -Tail 5` should show a "sent" line within a minute. Running the `Register-ScheduledTask` line twice says the task already exists; that's fine.
+
+### Undo
+
+```powershell
+Unregister-ScheduledTask -TaskName "claudeWrapper sync" -Confirm:$false
+Remove-Item $env:USERPROFILE\.claudewrapper\sync.json
+npx wrangler secret delete SYNC_CLIENT_ID
+```
+
+Then in Zero Trust delete the Service Auth policy and revoke the `claudewrapper-pc-sync` token. The last list the PC sent stays on the dashboard until the next sync would replace it; it is only titles and folders.
+
 ## Everyday use
 
 | Task | Command (PowerShell, in the claudeWrapper folder) |

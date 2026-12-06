@@ -71,7 +71,7 @@
             <div id="today-summary" class="muted"></div>
           </div>
           <div class="row-actions">
-            <button id="today-refresh" class="btn small" title="Check GitHub for cw/ branches again">Refresh</button>
+            <button id="today-refresh" class="btn small" title="Check GitHub and this computer's Claude Code and Cowork sessions again">Refresh</button>
           </div>
         </div>
         <div class="today-grid">
@@ -86,6 +86,11 @@
           <section class="card today-card">
             <h3>Working now</h3>
             <div id="today-running"></div>
+          </section>
+          <section class="card today-card today-wide">
+            <h3>Outside the wrapper <span id="outside-count" class="muted small-text"></span></h3>
+            <p class="muted small-text">Work you did directly in Claude Code, Claude Code on the web or Cowork: last 7 days on this computer, last 30 days of unmerged branches on GitHub.</p>
+            <div id="today-outside"></div>
           </section>
           <section class="card today-card">
             <h3>Spend</h3>
@@ -222,6 +227,11 @@
           <summary>Claude Code sessions in this folder <span id="cc-count" class="muted"></span></summary>
           <p class="muted small-text">Sessions you ran in Claude Code itself. "Continue with routing" picks one up here on a copy; the original stays as it was.</p>
           <div class="table-wrap"><table class="cc-table"><tbody id="cc-rows"></tbody></table></div>
+        </details>
+        <details id="outside-sessions" class="card cc hidden" open>
+          <summary>Elsewhere: Cowork, Claude Code on the web, branches <span id="outside-proj-count" class="muted"></span></summary>
+          <p class="muted small-text">This project's work outside the dashboard. Read-only: open it where it lives.</p>
+          <div id="outside-proj"></div>
         </details>
       </section>
 

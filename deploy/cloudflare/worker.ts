@@ -17,7 +17,7 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AccessError, verifyAccessJwt } from "./access";
-import { containerUrl, TIMED_OUT, withTimeout } from "./forward";
+import { containerUrl, isSyncRequest, TIMED_OUT, withTimeout } from "./forward";
 
 export interface Env {
   DASH: DurableObjectNamespace<Dashboard>;
@@ -30,6 +30,8 @@ export interface Env {
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
   ALLOWED_EMAIL: string;
+  /** Optional: Client ID of the Access service token `cw sync` uses (only POST /api/outside/sync). */
+  SYNC_CLIENT_ID?: string;
   // Plain settings (wrangler.jsonc "vars")
   DASH_HOSTNAME: string;
   CW_MONTHLY_BUDGET_USD: string;
@@ -63,9 +65,9 @@ export default {
     if (url.pathname === "/cw-config-check") {
       return new Response(JSON.stringify(configCheck(env), null, 2) + "\n", { headers: { "content-type": "application/json", "cache-control": "no-store" } });
     }
-    let email: string;
+    let who: Awaited<ReturnType<typeof verifyAccessJwt>>;
     try {
-      ({ email } = await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL }));
+      who = await verifyAccessJwt(jwt, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, allowedEmail: env.ALLOWED_EMAIL, serviceClientId: env.SYNC_CLIENT_ID });
     } catch (e) {
       const why = e instanceof AccessError ? e.message : "login check failed";
       console.warn(`[access] denied: ${why} | version ${env.CF_VERSION_METADATA?.id ?? "?"} | secrets seen ${JSON.stringify(configCheck(env).secretsSet)}`);
@@ -75,7 +77,15 @@ export default {
       // Tell the app who is signed in (shown top right). Set here only, after the login check; any
       // value the browser sent is replaced.
       const headers = new Headers(request.headers);
-      headers.set("x-cw-user", email);
+      headers.delete("x-cw-service"); // only ever set below, after the check
+      if (who.service) {
+        // The PC's sync token may send its session list and nothing else.
+        if (!isSyncRequest(request.method, url.pathname)) return deny("the sync service token can only send the session list (POST /api/outside/sync)");
+        headers.set("x-cw-service", "sync");
+        headers.set("x-cw-user", "cw sync");
+      } else {
+        headers.set("x-cw-user", who.email);
+      }
       return await env.DASH.getByName("main").fetch(new Request(request, { headers }));
     } catch (e) {
       // Without this, any error shows as Cloudflare's "Error 1101 Worker threw exception".
@@ -88,6 +98,7 @@ export default {
 
 const SECRET_NAMES = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "ALLOWED_EMAIL", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"] as const;
 
+
 /** Names and true/false only. Never returns a secret's value. */
 export function configCheck(env: Env) {
   const secretsSet = Object.fromEntries(SECRET_NAMES.map((n) => [n, typeof env[n] === "string" && env[n].trim() !== ""]));
@@ -96,6 +107,8 @@ export function configCheck(env: Env) {
     deployedAt: env.CF_VERSION_METADATA?.timestamp ?? "unknown",
     dashHostname: env.DASH_HOSTNAME ?? "(not set)",
     secretsSet,
+    /** Optional: set when the PC sync (cw sync) is configured. */
+    syncClientIdSet: typeof env.SYNC_CLIENT_ID === "string" && env.SYNC_CLIENT_ID.trim() !== "",
     hint: Object.values(secretsSet).every(Boolean)
       ? "All five secrets are set on this version."
       : "Any false: run  npx wrangler secret put <NAME>  from the folder with wrangler.jsonc, using the same Cloudflare account that owns this domain (npx wrangler whoami).",

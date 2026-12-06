@@ -13,6 +13,7 @@ import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type H
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
 import { pathKey } from "./discover.js";
 import { insideWorkspace } from "./hosted.js";
+import type { SyncSnapshot } from "./sync.js";
 
 export interface Policy {
   /** Down-switch margin (design §5.1). */
@@ -141,6 +142,8 @@ interface Persisted {
   projects: Project[];
   sessions: SessionRecord[];
   ui?: UiState;
+  /** Hosted: the session list last sent by `cw sync` on the PC (titles, folders, times only). */
+  synced?: SyncSnapshot | null;
 }
 
 export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0 };
@@ -153,6 +156,7 @@ export class SessionManager extends EventEmitter {
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
   private ui: UiState = { lastProjectId: null, projectRoots: [], chatSessions: {} };
+  private syncedSnapshot: SyncSnapshot | null = null;
   /** Hosted: sessions whose Claude Code conversation was lost in a restart; the next turn starts from a recap. */
   private needsRecap = new Set<string>();
 
@@ -171,6 +175,7 @@ export class SessionManager extends EventEmitter {
     if (!this.storePath || !existsSync(this.storePath)) return;
     const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Persisted;
     for (const p of data.projects) this.projects.set(p.id, p);
+    this.syncedSnapshot = data.synced && Array.isArray(data.synced.sessions) ? data.synced : null;
     if (data.ui) this.ui = {
       lastProjectId: data.ui.lastProjectId ?? null,
       projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [],
@@ -211,6 +216,7 @@ export class SessionManager extends EventEmitter {
     const data: Persisted = {
       version: 1,
       ui: this.ui,
+      synced: this.syncedSnapshot,
       projects: [...this.projects.values()],
       sessions: [...this.sessions.values()].map((s) => {
         const p = this.projects.get(s.projectId);
@@ -768,6 +774,15 @@ export class SessionManager extends EventEmitter {
   }
 
   // ---------- Today view ----------
+
+  /** The PC's latest session list (from `cw sync`). */
+  synced(): SyncSnapshot | null {
+    return this.syncedSnapshot;
+  }
+  setSynced(snap: SyncSnapshot): void {
+    this.syncedSnapshot = snap;
+    this.save();
+  }
 
   /** Does this session need the user? A finished reply they haven't seen, or a stop/error notice. */
   attention(s: SessionRecord): Attention {

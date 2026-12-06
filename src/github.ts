@@ -38,6 +38,26 @@ export interface WorkBranch {
   url: string;
 }
 
+/** A branch pushed by something other than this dashboard (Claude Code on the web, a PC, a person). */
+export interface OtherBranch {
+  name: string;
+  aheadBy: number;
+  behindBy: number;
+  lastCommitAt: string | null;
+  lastCommitMessage: string;
+  /** claude-web: a claude/ branch (Claude Code on the web or a project thread). pushed: anything else. */
+  origin: "claude-web" | "pushed";
+  pr: { number: number; url: string; draft: boolean; title: string } | null;
+  url: string;
+}
+
+export interface RepoActivity {
+  repo: string;
+  defaultBranch: string;
+  branches: OtherBranch[];
+  prsKnown: boolean;
+}
+
 export interface RepoWorkBranches {
   repo: string;
   defaultBranch: string;
@@ -144,17 +164,7 @@ export class GitHubConnector {
    */
   async workBranches(repo: string, _known: string[] = []): Promise<RepoWorkBranches> {
     const fullName = parseRepo(repo);
-    const token = this.token();
-    const headers = token ? this.headers(token) : { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "claudewrapper" };
-    const get = async (path: string, required: boolean): Promise<unknown> => {
-      const res = await this.fetchFn(`${API}/repos/${fullName}${path}`, { headers });
-      if (res.ok) return res.json();
-      if (!required) return null;
-      if (res.status === 404) throw new HttpError(404, token ? `${fullName} not found, or the GitHub token can't see it` : `${fullName} not found (private repos need GitHub connected)`);
-      if (res.status === 401) throw new HttpError(400, "GitHub rejected the token");
-      if (res.status === 403) throw new HttpError(429, "GitHub refused (rate limit or missing permission); try again later");
-      throw new HttpError(502, `GitHub answered ${res.status}`);
-    };
+    const get = this.repoGetter(fullName);
     const info = (await get("", true)) as { default_branch?: string };
     const defaultBranch = String(info.default_branch ?? "main");
     if (!BRANCH.test(defaultBranch) || defaultBranch.includes("..")) throw new HttpError(502, "unexpected default branch name");
@@ -180,6 +190,71 @@ export class GitHubConnector {
     }
     branches.sort((a, b) => (b.lastCommitAt ?? "").localeCompare(a.lastCommitAt ?? ""));
     return { repo: fullName, defaultBranch, branches, prsKnown: pulls !== null };
+  }
+
+  /**
+   * Work done outside this dashboard that reached GitHub: every branch except the default branch and
+   * cw/ (those are the dashboard's own, see workBranches) that is ahead of the default branch and had a
+   * commit in the last maxAgeDays, with its newest commit message and open PR. claude/ branches come
+   * from Claude Code on the web and project threads; other names were pushed from a computer (Claude
+   * Code in a terminal or the desktop app, or by hand). Read-only.
+   */
+  async otherBranches(repo: string, maxAgeDays = 30, limit = 40): Promise<RepoActivity> {
+    const fullName = parseRepo(repo);
+    const get = this.repoGetter(fullName);
+    const info = (await get("", true)) as { default_branch?: string };
+    const defaultBranch = String(info.default_branch ?? "main");
+    if (!BRANCH.test(defaultBranch) || defaultBranch.includes("..")) throw new HttpError(502, "unexpected default branch name");
+    const refs = ((await get("/git/matching-refs/heads/", true)) as Array<{ ref?: string }>) ?? [];
+    const names = refs.map((r) => String(r.ref ?? "").replace(/^refs\/heads\//, ""))
+      .filter((n) => n !== defaultBranch && !n.startsWith("cw/") && BRANCH.test(n) && !n.includes("..") && !n.startsWith("/") && !n.endsWith("/"))
+      // claude/ first: those are the sessions this view is mostly for, so they survive the limit.
+      .sort((a, b) => Number(b.startsWith("claude/")) - Number(a.startsWith("claude/")))
+      .slice(0, limit);
+    const pulls = (await get("/pulls?state=open&per_page=100", false)) as Array<{ number: number; html_url: string; title?: string; draft?: boolean; head?: { ref?: string; repo?: { full_name?: string } | null } }> | null;
+    const prFor = new Map<string, OtherBranch["pr"]>();
+    for (const p of pulls ?? []) {
+      const ref = p.head?.ref;
+      if (ref && p.head?.repo?.full_name?.toLowerCase() === fullName.toLowerCase()) prFor.set(ref, { number: p.number, url: p.html_url, draft: Boolean(p.draft), title: String(p.title ?? "").slice(0, 200) });
+    }
+    const cutoff = Date.now() - maxAgeDays * 86_400_000;
+    const branches: OtherBranch[] = [];
+    // A few at a time: one compare call per branch, and GitHub frowns on bursts.
+    for (let i = 0; i < names.length; i += 6) {
+      const batch = await Promise.all(names.slice(i, i + 6).map(async (name) => {
+        const cmp = (await get(`/compare/${defaultBranch}...${name}`, false)) as { ahead_by?: number; behind_by?: number; commits?: Array<{ commit?: { message?: string; committer?: { date?: string } } }> } | null;
+        if (!cmp || !cmp.ahead_by) return null; // merged, or nothing new
+        const last = cmp.commits?.[cmp.commits.length - 1]?.commit;
+        const at = last?.committer?.date ?? null;
+        if (at && Date.parse(at) < cutoff) return null;
+        const pr = prFor.get(name) ?? null;
+        const b: OtherBranch = {
+          name, aheadBy: cmp.ahead_by, behindBy: cmp.behind_by ?? 0, lastCommitAt: at,
+          lastCommitMessage: String(last?.message ?? "").split("\n")[0]!.slice(0, 200),
+          origin: name.startsWith("claude/") ? "claude-web" : "pushed",
+          pr, url: pr ? pr.url : `https://github.com/${fullName}/compare/${defaultBranch}...${name}?expand=1`,
+        };
+        return b;
+      }));
+      for (const b of batch) if (b) branches.push(b);
+    }
+    branches.sort((a, b) => (b.lastCommitAt ?? "").localeCompare(a.lastCommitAt ?? ""));
+    return { repo: fullName, defaultBranch, branches, prsKnown: pulls !== null };
+  }
+
+  /** GET a path under /repos/<fullName>. required: throw a clear error instead of returning null. */
+  private repoGetter(fullName: string): (path: string, required: boolean) => Promise<unknown> {
+    const token = this.token();
+    const headers = token ? this.headers(token) : { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "claudewrapper" };
+    return async (path, required) => {
+      const res = await this.fetchFn(`${API}/repos/${fullName}${path}`, { headers });
+      if (res.ok) return res.json();
+      if (!required) return null;
+      if (res.status === 404) throw new HttpError(404, token ? `${fullName} not found, or the GitHub token can't see it` : `${fullName} not found (private repos need GitHub connected)`);
+      if (res.status === 401) throw new HttpError(400, "GitHub rejected the token");
+      if (res.status === 403) throw new HttpError(429, "GitHub refused (rate limit or missing permission); try again later");
+      throw new HttpError(502, `GitHub answered ${res.status}`);
+    };
   }
 
   /**
@@ -346,6 +421,20 @@ export class DemoGitHub extends GitHubConnector {
       url: i === 1 ? `https://github.com/${fullName}/pull/12` : `https://github.com/${fullName}/compare/main...${name}?expand=1`,
     }));
     return { repo: fullName, defaultBranch: "main", branches, prsKnown: true };
+  }
+  /** Sample: one Claude Code on the web branch with a PR, one pushed from a PC. */
+  override async otherBranches(repo: string): Promise<RepoActivity> {
+    const fullName = parseRepo(repo);
+    const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    return {
+      repo: fullName, defaultBranch: "main", prsKnown: true,
+      branches: [
+        { name: "claude/fix-refund-rounding-x7k2", aheadBy: 2, behindBy: 0, lastCommitAt: at(2), lastCommitMessage: "Round refunds to the cent before comparing", origin: "claude-web",
+          pr: { number: 14, url: `https://github.com/${fullName}/pull/14`, draft: false, title: "Fix refund rounding" }, url: `https://github.com/${fullName}/pull/14` },
+        { name: "feature/webhook-retries", aheadBy: 5, behindBy: 3, lastCommitAt: at(20), lastCommitMessage: "Retry failed webhooks with backoff", origin: "pushed",
+          pr: null, url: `https://github.com/${fullName}/compare/main...feature/webhook-retries?expand=1` },
+      ],
+    };
   }
   override async clone(repo: string, parentDir: string, folderName?: string): Promise<{ path: string; fullName: string }> {
     const fullName = parseRepo(repo);

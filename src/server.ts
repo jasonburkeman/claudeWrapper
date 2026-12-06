@@ -18,6 +18,8 @@ import { authStatus, type AuthInfo } from "./auth.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
 import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, workBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
+import { branchItems, claudeCodeItems, coworkItems, demoOutside, scanCowork, type CoworkSession, type OutsideItem } from "./outside.js";
+import { syncedItems, validateSnapshot } from "./sync.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WEB = join(here, "..", "web");
@@ -32,6 +34,8 @@ export interface ServerOptions {
   auth?: () => Promise<AuthInfo>;
   /** GitHub connector (tests). Default: demo sample data in demo mode, else the local secrets file. */
   github?: GitHubConnector;
+  /** Override the Cowork scan (tests). Default: the desktop app's folders on this computer. */
+  cowork?: () => CoworkSession[];
   /** Hosted mode (Cloudflare container): see src/hosted.ts. */
   hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
 }
@@ -116,6 +120,63 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     return { checkedAt: new Date().toISOString(), projects: results };
   };
 
+  // Work outside the dashboard: GitHub branches (everywhere), plus Claude Code and Cowork sessions on
+  // this computer (local) or as last sent by `cw sync` from the PC (hosted). See src/outside.ts.
+  let outsideGhCache: { at: number; items: OutsideItem[]; errors: { projectId: string; error: string }[]; prsKnown: boolean } | null = null;
+  const outside = async (fresh: boolean) => {
+    const projects = manager.listProjects();
+    const refs = projects.map((p) => ({ id: p.id, path: p.path, repo: p.repo ?? null }));
+    if (fresh || !outsideGhCache || Date.now() - outsideGhCache.at > BRANCH_TTL_MS) {
+      const items: OutsideItem[] = [];
+      const errors: { projectId: string; error: string }[] = [];
+      let prsKnown = true;
+      // One repo at a time: each makes one compare call per branch.
+      for (const p of projects) {
+        if (!p.repo) continue;
+        try {
+          const r = await withTimeout(github.otherBranches(p.repo), 30_000, "GitHub didn't answer in 30 s");
+          items.push(...branchItems(p.id, r.branches));
+          prsKnown &&= r.prsKnown;
+        } catch (e) {
+          errors.push({ projectId: p.id, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      outsideGhCache = { at: Date.now(), items, errors, prsKnown };
+    }
+    let local: OutsideItem[] = [];
+    let localError: string | null = null;
+    let pc: { mode: "this-pc" | "synced" | "none"; device: string | null; syncedAt: string | null; coworkFound: boolean | null } = { mode: "none", device: null, syncedAt: null, coworkFound: null };
+    if (hosted) {
+      const snap = manager.synced();
+      local = syncedItems(snap, refs);
+      pc = { mode: snap ? "synced" : "none", device: snap?.device ?? null, syncedAt: snap?.receivedAt ?? null, coworkFound: null };
+    } else if (opts.demo && !opts.discover) {
+      local = demoOutside(refs);
+      pc = { mode: "this-pc", device: "this computer", syncedAt: null, coworkFound: true };
+    } else {
+      const all = manager.listSessions();
+      const own = new Set(all.map((x) => x.claudeSessionId).filter((x): x is string => Boolean(x)));
+      const continued = new Set(all.map((x) => x.importedFrom).filter(Boolean));
+      try {
+        const { projects: found } = await discover();
+        local.push(...claudeCodeItems(found, refs, own).map((x) => ({ ...x, continued: continued.has(x.sessionId) })));
+      } catch (e) { localError = e instanceof Error ? e.message : String(e); }
+      let coworkFound = false;
+      try {
+        const cw = opts.cowork ? { sessions: opts.cowork(), rootsFound: ["(test)"] } : scanCowork();
+        coworkFound = cw.rootsFound.length > 0;
+        local.push(...coworkItems(cw.sessions, refs));
+      } catch (e) { localError ??= e instanceof Error ? e.message : String(e); }
+      pc = { mode: "this-pc", device: "this computer", syncedAt: null, coworkFound };
+    }
+    const items = [...outsideGhCache.items, ...local].sort((a, b) => b.at.localeCompare(a.at));
+    return {
+      checkedAt: new Date(outsideGhCache.at).toISOString(), items,
+      github: { errors: outsideGhCache.errors, prsKnown: outsideGhCache.prsKnown, unlinked: projects.filter((p) => !p.repo).map((p) => p.id) },
+      pc: { ...pc, error: localError },
+    };
+  };
+
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
       const status = e instanceof HttpError ? e.status : 500;
@@ -150,6 +211,17 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
 
     if (!path.startsWith("/api/")) throw new HttpError(404, "not found");
+    // POST /api/outside/sync : the PC's session list from `cw sync`. The Worker sets x-cw-service only
+    // after checking the Cloudflare Access service token, and only for this path (it removes any
+    // x-cw-service a client sent). It doesn't have the page token, so this is checked before it.
+    if (hosted && req.headers["x-cw-service"] === "sync") {
+      if (req.method !== "POST" || path !== "/api/outside/sync") throw new HttpError(403, "the sync token can only send the session list");
+      let snap;
+      try { snap = validateSnapshot(await readJson(req)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "bad snapshot"); }
+      manager.setSynced(snap);
+      broadcast("outside", { syncedAt: snap.receivedAt, count: snap.sessions.length });
+      return send(res, 200, { ok: true, received: snap.sessions.length });
+    }
     const given = req.headers["x-cw-token"] ?? url.searchParams.get("token");
     if (given !== token) throw new HttpError(401, "missing or wrong token; reload the page");
 
@@ -314,6 +386,12 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       }
       return send(res, 200, branchCache.data);
     }
+
+    // GET /api/outside[?fresh=1] : sessions and branches from outside the dashboard (read-only)
+    if (req.method === "GET" && path === "/api/outside") {
+      return send(res, 200, await outside(url.searchParams.get("fresh") === "1"));
+    }
+    if (path === "/api/outside/sync") throw new HttpError(400, hosted ? "send this with `cw sync` from your PC (it uses a Cloudflare service token)" : "sync is for the hosted dashboard; this dashboard reads this computer directly");
 
     // ---------- unified chat ----------
     // GET /api/feed : every project's chat session, merged in time order
