@@ -43,6 +43,9 @@ const PORT = 8080;
 /** How long a forwarded request may take to start answering before the app's health is checked. */
 const ANSWER_WAIT_MS = 45_000;
 const HEALTH_WAIT_MS = 5_000;
+/** Before restarting a slow app: this many more health checks, this far apart (about 2 more minutes). */
+const HEALTH_RETRIES = 6;
+const HEALTH_RETRY_GAP_MS = 15_000;
 const STATE_HOST = "state.cw.internal";
 const STATE_KEY = "state.json";
 const MAX_STATE_BYTES = 50 * 1024 * 1024;
@@ -150,10 +153,17 @@ export class Dashboard extends DurableObject<Env> {
     // is alive; a hung app is restarted instead of leaving every page load spinning forever.
     const first = await withTimeout(answer, ANSWER_WAIT_MS);
     if (first !== TIMED_OUT) return first;
+    // A busy container (a clone, Claude Code starting) can miss one health check. Restarting it then
+    // wipes the clone and starts the same work again, so give it a few more chances first.
+    for (let i = 0; i < HEALTH_RETRIES; i++) {
+      if (await this.healthy(container)) return answer;
+      console.warn(`[dashboard] app slow to answer (health check ${i + 1} of ${HEALTH_RETRIES} failed); waiting before restarting`);
+      await new Promise((done) => setTimeout(done, HEALTH_RETRY_GAP_MS));
+    }
     if (await this.healthy(container)) return answer;
     console.error(`[dashboard] app stopped answering (no reply in ${ANSWER_WAIT_MS / 1000} s, health check failed): restarting the container`);
     answer.catch(() => undefined);
-    await this.noteExit(`restarted by the dashboard: the app gave no answer in ${ANSWER_WAIT_MS / 1000} s and failed its health check`);
+    await this.noteExit(`restarted by the dashboard: the app gave no answer in ${ANSWER_WAIT_MS / 1000} s and failed ${HEALTH_RETRIES + 1} health checks over about 2 minutes`);
     try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
     return new Response("The dashboard stopped responding, so it is restarting. Reload in about a minute.\n", { status: 503, headers: { "retry-after": "30", "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   }

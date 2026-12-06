@@ -19,4 +19,7 @@ mkdir -p /workspace /tmp/claudewrapper
 chown -R cw:cw /workspace /tmp/claudewrapper
 
 cd /app
-exec runuser -u cw -- env HOME=/home/cw node --import tsx src/cli.ts serve --hosted --port 8080
+# Run the web app slightly ahead of git and Claude Code for CPU, so it keeps answering (and passes the
+# dashboard's health check) while a big clone or a Claude turn is busy. If raising priority isn't
+# allowed, nice prints a warning and starts the app at normal priority.
+exec nice -n -5 runuser -u cw -- env HOME=/home/cw node --import tsx src/cli.ts serve --hosted --port 8080
