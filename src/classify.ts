@@ -39,7 +39,12 @@ const w = (...words: string[]) => words.map((x) => new RegExp(`\\b${x}\\b`, "i")
 const ROWS: Row[] = [
   {
     type: "security", tier: 2, effort: "high", sticky: true,
-    patterns: w("auth", "oauth", "jwt", "secrets?", "credentials?", "passwords?", "iam", "rbac", "certs?", "certificates?", "tls", "ssl", "firewall", "dns", "cve", "injection", "xss", "csrf", "encrypt(ion)?", "pii", "api[ -]?keys?", "permissions?"),
+    patterns: w("auth", "oauth", "jwt", "secrets?", "credentials?", "passwords?", "iam", "rbac", "certs?", "certificates?", "tls", "ssl", "firewall", "dns", "cve", "injection", "xss", "csrf", "encrypt(ion)?", "pii", "api[ -]?keys?", "permissions?",
+      // Found by the model eval (docs/model-eval.md): security work phrased without the words above.
+      "(service|access|auth|bearer|api|session|refresh|github|gh) tokens?", "authori[sz]\\w*", "authenticat\\w*", "unauthori[sz]ed",
+      "access control", "cloudflare access", "privilege\\w*", "path traversal", "traversal", "sandbox(ed|ing)?",
+      "(read|reach|access|write|open)\\w* (any )?(files? )?outside", "outside (the|a|its|this|their) (project'?s? )?(folder|directory|root|repo)",
+      "signed urls?", "cors", "ssrf", "rce"),
   },
   {
     type: "schema", tier: 2, effort: "high", sticky: true,

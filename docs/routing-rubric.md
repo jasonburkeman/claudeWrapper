@@ -43,7 +43,7 @@ Evaluate top to bottom; first matching row sets the **floor**. A floor can be ra
 
 | Floor | Hint terms |
 |---|---|
-| T2 (rule 1) | auth, oauth, jwt, token, secret, credential, password, IAM, RBAC, policy, cert, TLS, firewall, CVE, injection, XSS, CSRF, encryption, PII |
+| T2 (rule 1) | auth, oauth, jwt, service/access/bearer/API/GitHub token, authorize, authentication, access control, privilege, path traversal, files outside the project folder, sandbox, secret, credential, password, IAM, RBAC, policy, cert, TLS, firewall, CVE, injection, XSS, CSRF, CORS, SSRF, RCE, encryption, PII |
 | T2 (rule 2) | schema, migration, ALTER, DROP, TRUNCATE, index, replication, backfill, prod, production, customer data, retention, backup |
 | T2 (rule 3) | architecture, design, tradeoff, approach, should we, compare, RFC, spec |
 | T0 | rename, format, convert, list, what is, typo, lint, sort, regex for |

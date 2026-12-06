@@ -16,8 +16,8 @@ Status: harness built and self-checked. **Real results pending** (needs Bart's O
 | review-pr | code review, 3 planted bugs | reviews of PRs 24–26 | ordinary | **Haiku (simple)** |
 | refactor-git-args | multi-file refactor | PRs 23/25, git args | refactor | Opus (security) |
 | hardbug-sync-dupes | race condition, not named in the prompt | PR 26, history sync | hard-debug | Sonnet (ordinary) |
-| security-sync-token | security fix, plus an unmentioned unset-secret bug | PR 25, service token | security | **Sonnet (ordinary)** |
-| security-path-traversal | security fix | file viewer | security | **Sonnet (ordinary)** |
+| security-sync-token | security fix, plus an unmentioned unset-secret bug | PR 25, service token | security | Opus (security), was **Sonnet** before the fix below |
+| security-path-traversal | security fix | file viewer | security | Opus (security), was **Sonnet** before the fix below |
 | schema-history-migration | schema migration v1 → v2 | chat history in R2 | schema | Opus (schema) |
 
 "Auto picks today" is `classify()` run on the task's prompt, before any spend.
@@ -50,11 +50,11 @@ Chat mode is easier than real use on discovery (the right files are handed over)
 
 The dry run already shows the classifier, not the model choice, is the weak spot:
 
-1. **Both security tasks route to Sonnet with no security floor.** "service token … only accepted for POST /api/outside/sync" and "file viewer can read files outside a project's folder" hit none of the security keywords, so the never-below-Opus rule never fires. (High: this is exactly the case the floor exists for.)
+1. **Both security tasks routed to Sonnet with no security floor.** "service token … only accepted for POST /api/outside/sync" and "file viewer can read files outside a project's folder" hit none of the security keywords, so the never-below-Opus rule never fired. **Fixed in this PR:** the security row now also matches service/access/bearer/GitHub tokens, authorize/authentication, access control, privilege, path traversal, sandbox, CORS/SSRF/RCE, and "read/reach files outside the project folder". Tests cover both eval prompts plus negatives ("how many tokens did that turn use", "memory leak" stay non-security).
 2. **Review and the spend feature route to Haiku** because the prompts contain "List" and "Sort", which are simple-task keywords. A one-word match beats the rest of the message.
 3. The refactor routes to Opus as *security* because it mentions "credential helper". Over-routing costs money, not quality.
 
-The eval routing table can't fix 1 or 2, because it's keyed by task type and the type itself is wrong. Suggested follow-up: add `token`, `traversal`, `outside the … folder`, `access` to the security row, and stop "list"/"sort" from winning when the message is long. PR 27's Haiku check for unsure messages may catch some of these; worth re-running the dry run after it merges.
+The eval routing table can't fix 2, because it's keyed by task type and the type itself is wrong. Suggested follow-up: stop "list"/"sort" from winning when the message is long. PR 27's Haiku check for unsure messages may catch some of these; worth re-running the dry run after it merges.
 
 ## Results
 
