@@ -112,3 +112,21 @@ test("API: send answers 400 right away for a missing folder; selfcheck reports e
     await srv.close();
   }
 });
+
+test("a restart mid-turn marks the session stopped and says so in the chat", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "cw-restart-"));
+  const store = join(dir, "state.json");
+  const m1 = new SessionManager(mockQuery(), store, { validatePaths: false });
+  const p = m1.createProject("p", dir);
+  const s = m1.createSession(p.id);
+  // What the saved file looks like when the container dies while a turn (or a re-clone) runs.
+  const raw = { version: 1, projects: m1.listProjects(), sessions: [{ ...m1.session(s.id), status: "running", messages: [{ role: "system", text: "Cloning…", at: new Date().toISOString() }] }] };
+  writeFileSync(store, JSON.stringify(raw));
+  const m2 = new SessionManager(mockQuery(), store, { validatePaths: false });
+  const after = m2.session(s.id);
+  assert.equal(after.status, "stopped");
+  assert.match(after.messages[after.messages.length - 1]!.text, /restarted while Claude was working/);
+});

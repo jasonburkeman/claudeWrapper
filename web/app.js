@@ -1236,10 +1236,18 @@ function connect() {
       if (last) { (last.steps ??= []).push(d.text); renderChat(S.session); }
     }
   });
+  // Updates sent while the connection was down (server restart, deploy, laptop asleep) are lost,
+  // so fetch the real state every time it (re)connects instead of showing a stale "working…" forever.
+  es.onopen = () => scheduleRefresh();
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
 }
 
 refresh().then(connect).catch((e) => toast(e.message));
+// Safety net: while anything shows as running, re-check with the server every 15 s.
+setInterval(() => {
+  if (document.hidden || !S.state) return;
+  if (S.state.sessions.some((x) => x.status === "running") || S.session?.progress) scheduleRefresh();
+}, 15_000);
 checkAuth(false);
 $("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("composer").requestSubmit(); } });
 
