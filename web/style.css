@@ -328,3 +328,12 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 .src-pushed { color: var(--muted); }
 .outside-filter { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
 .outside-filter .btn.active { outline: 2px solid var(--t2); }
+
+/* Other models picker */
+.tier.ext { background: var(--muted); }
+.model-list { max-height: 55vh; overflow: auto; margin: 8px 0; min-width: min(560px, 80vw); }
+.model-group { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 4px; }
+.model-row { display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; background: none; color: inherit; cursor: pointer; }
+.model-row:hover, .model-row:focus { border-color: var(--border); }
+.model-row.current { border-color: var(--accent); }
+.model-name { font-weight: 600; }

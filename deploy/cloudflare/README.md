@@ -151,6 +151,22 @@ npx wrangler secret delete SYNC_CLIENT_ID
 
 Then in Zero Trust delete the Service Auth policy and revoke the `claudewrapper-pc-sync` token. The last list the PC sent stays on the dashboard until the next sync would replace it; it is only titles and folders.
 
+## Other models (optional): GPT, Gemini, Llama and more in Chat
+
+The Chat tab's model list can include non-Claude models through OpenRouter (plain chat, no tools or files). The key stays a Worker secret: the container only gets a placeholder, and the Worker adds the real key to requests for `openrouter.ai`, the one extra host the container may reach.
+
+1. Create a key at openrouter.ai (Keys). Set a credit limit on the key there if you want a hard cap; spend also counts toward `CW_MONTHLY_BUDGET_USD`.
+2. In PowerShell, in your claudeWrapper folder:
+
+```powershell
+npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler deploy
+```
+
+3. Open https://dash.claudecommandcenter.com/cw-config-check: `openRouterKeySet` should be `true`. The app picks the key up the next time its container starts (after it goes to sleep, or a deploy that restarts it).
+
+Undo: `npx wrangler secret delete OPENROUTER_API_KEY`, then `npx wrangler deploy`.
+
 ## Everyday use
 
 | Task | Command (PowerShell, in the claudeWrapper folder) |

@@ -11,6 +11,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
 import type { TaskType } from "./classify.js";
+import { externalSystemPrompt, historyFor, type ExternalModel, type ExternalProvider } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
@@ -82,6 +83,8 @@ export interface TurnRecord {
   classifiedBy?: "rules" | "haiku";
   /** USD of the Haiku check, included in costUSD. */
   classifierCostUSD?: number;
+  /** A non-Claude model answered this turn (OpenRouter id). `tier` is then just the session's Claude tier. */
+  externalModel?: string;
 }
 
 export interface ChatMessage {
@@ -94,6 +97,8 @@ export interface ChatMessage {
   costUSD?: number;
   /** Assistant replies: what Claude did along the way ("Read README.md", "Ran npm test"), in order. */
   steps?: string[];
+  /** Assistant replies from a non-Claude model: its display name. */
+  model?: string;
 }
 
 export type SessionStatus = "idle" | "running" | "stopped";
@@ -128,6 +133,10 @@ export interface SessionRecord {
   progress?: { phase: string; detail: string; since: string } | null;
   /** Today view: messages[0..seenUpTo) have been seen by the user. Anything after a finished turn is "waiting". */
   seenUpTo?: number;
+  /** Chat with a non-Claude model (plain chat, no tools). null/absent = Claude. */
+  external?: { model: string; label: string } | null;
+  /** messages[from..] were exchanged with other models; Claude's next turn is told about them. */
+  claudeMissedFrom?: number | null;
 }
 
 /** What a session needs from the user, for the Today view. */
@@ -186,7 +195,7 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null } = {},
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; external?: ExternalProvider | null } = {},
   ) {
     super();
     // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
@@ -195,6 +204,7 @@ export class SessionManager extends EventEmitter {
   }
 
   private readonly side: SideClassifier | null;
+  private externalAbort = new Map<string, AbortController>();
 
   // ---------- persistence ----------
 
@@ -322,7 +332,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Unified chat history: every project's chat session, merged in time order (newest last). */
-  feed(limit = 300): { projectId: string; sessionId: string; role: ChatMessage["role"]; text: string; at: string; tier?: Tier; effort?: Effort; costUSD?: number; steps?: string[] }[] {
+  feed(limit = 300): { projectId: string; sessionId: string; role: ChatMessage["role"]; text: string; at: string; tier?: Tier; effort?: Effort; costUSD?: number; steps?: string[]; model?: string }[] {
     const out: ReturnType<SessionManager["feed"]> = [];
     for (const [projectId, sessionId] of Object.entries(this.ui.chatSessions)) {
       const s = this.sessions.get(sessionId);
@@ -563,6 +573,7 @@ export class SessionManager extends EventEmitter {
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     if (!text.trim()) throw new HttpError(400, "message is empty");
     this.precheck(sessionId);
+    if (s.external) return this.sendExternal(s, text);
     if (s.linked) await this.syncLinked(s.id).catch(() => 0); // pick up anything sent in Claude Code first
     const project = this.project(s.projectId);
     const hosted = this.opts.hosted;
@@ -630,7 +641,10 @@ export class SessionManager extends EventEmitter {
     if (ws.pendingSeed) {
       outgoing = seedMessage(ws.pendingSeed, text);
       ws.pendingSeed = null;
+    } else if (s.claudeMissedFrom != null) {
+      outgoing = otherModelsNote(s.messages.slice(s.claudeMissedFrom), text);
     }
+    s.claudeMissedFrom = null;
 
     r.tier = d.tier;
     r.effort = d.effort;
@@ -812,6 +826,7 @@ export class SessionManager extends EventEmitter {
     const s = this.session(sessionId);
     const ws = this.live.get(s.id);
     if (ws && s.status === "running") await ws.interrupt();
+    this.externalAbort.get(s.id)?.abort();
     s.status = "stopped";
     s.messages.push({ role: "system", text: "Force stopped by user. If a file edit or command was running, check its result before continuing.", at: new Date().toISOString() });
     s.seenUpTo = s.messages.length; // the user stopped it, so there's nothing new to tell them
@@ -872,6 +887,92 @@ export class SessionManager extends EventEmitter {
     s.messages.push({ role: "system", text: effort === null ? "Effort back to automatic." : `Effort set to ${effort} for this session.`, at: new Date().toISOString() });
     this.changed(s.id);
     return s;
+  }
+
+  // ---------- other models (OpenRouter) ----------
+
+  /** Is a non-Claude provider set up, and which models does it offer? */
+  async externalModels(): Promise<{ configured: boolean; models: ExternalModel[]; error?: string }> {
+    const x = this.opts.external;
+    if (!x) return { configured: false, models: [] };
+    try {
+      return { configured: x.configured(), models: await x.models() };
+    } catch (e) {
+      return { configured: x.configured(), models: [], error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** Move this chat to a non-Claude model (plain chat), or back to Claude with model = null. */
+  async setExternal(sessionId: string, model: string | null): Promise<SessionRecord> {
+    const s = this.session(sessionId);
+    if (s.status === "running") throw new HttpError(409, "a turn is running; stop it first");
+    const at = new Date().toISOString();
+    if (model === null) {
+      if (!s.external) return s;
+      s.external = null;
+      s.messages.push({ role: "system", text: "Back to Claude, with tools and the project's files. Claude is told what the other model said.", at });
+    } else {
+      const x = this.opts.external;
+      if (!x?.configured()) throw new HttpError(400, "Other models need an OpenRouter key. See Help › Other models.");
+      const m = (await x.models()).find((y) => y.id === model);
+      if (!m) throw new HttpError(404, `model ${model} isn't offered`);
+      if (!s.external && s.claudeMissedFrom == null) s.claudeMissedFrom = s.messages.length;
+      s.external = { model: m.id, label: m.name };
+      s.messages.push({ role: "system", text: `Now chatting with ${m.name} (plain chat: no tools, can't see or change files). Auto and the security floor apply only to Claude. Pick a Claude model or Auto to go back.`, at });
+    }
+    s.lastReason = s.external ? `other model: ${s.external.label}` : "back to Claude";
+    this.changed(s.id);
+    return s;
+  }
+
+  private async sendExternal(s: SessionRecord, text: string): Promise<TurnRecord> {
+    const x = this.opts.external;
+    const ext = s.external!;
+    if (!x?.configured()) throw new HttpError(400, "Other models need an OpenRouter key. See Help › Other models.");
+    const project = this.project(s.projectId);
+    if (s.title === "New session") s.title = text.trim().slice(0, 60);
+    s.status = "running";
+    s.messages.push({ role: "user", text, at: new Date().toISOString() });
+    s.seenUpTo = s.messages.length;
+    const history = historyFor(s.messages);
+    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), model: ext.label };
+    s.messages.push(reply);
+    s.progress = { phase: "thinking", detail: "", since: new Date().toISOString() };
+    this.emit("progress", { sessionId: s.id, ...s.progress });
+    this.changed(s.id);
+    const abort = new AbortController();
+    this.externalAbort.set(s.id, abort);
+    let ok = true;
+    let res = { text: "", inputTokens: 0, outputTokens: 0, costUSD: 0 };
+    try {
+      res = await x.chat(ext.model, history, {
+        system: externalSystemPrompt(project.name),
+        signal: abort.signal,
+        onDelta: (t) => {
+          if (s.progress?.phase !== "writing") { s.progress = { phase: "writing", detail: "", since: new Date().toISOString() }; this.emit("progress", { sessionId: s.id, ...s.progress }); }
+          reply.text += t;
+          this.emit("delta", { sessionId: s.id, text: t });
+        },
+      });
+    } catch (e) {
+      ok = false;
+      if (!abort.signal.aborted) s.messages.push({ role: "system", text: `${ext.label} didn't answer: ${(e instanceof Error ? e.message : String(e)).slice(0, 400)}. Send again, or pick another model.`, at: new Date().toISOString() });
+    } finally {
+      this.externalAbort.delete(s.id);
+    }
+    const rec: TurnRecord = {
+      at: new Date().toISOString(), tier: s.router.tier, effort: s.router.effort, reason: `other model: ${ext.label}`, switched: false,
+      direction: "none", handoff: null, tokens: { input: res.inputTokens, cacheRead: 0, cacheWrite: 0, output: res.outputTokens },
+      costUSD: res.costUSD, cacheHit: 0, ok, auto: false, externalModel: ext.model,
+    };
+    s.turns.push(rec);
+    s.costUSD += rec.costUSD;
+    reply.costUSD = rec.costUSD;
+    if (s.status === "running") s.status = "idle";
+    s.progress = null;
+    s.lastReason = rec.reason;
+    this.changed(s.id);
+    return rec;
   }
 
   /** You moved a session off Auto's pick: remember it for that kind of work in this project. */
@@ -1015,7 +1116,7 @@ export class SessionManager extends EventEmitter {
       for (const t of s.turns) {
         p.total += t.costUSD;
         p.turns += 1;
-        const label = MODELS[t.tier].label;
+        const label = t.externalModel ?? MODELS[t.tier].label;
         p.byModel[label] = (p.byModel[label] ?? 0) + t.costUSD;
         total += t.costUSD;
       }
@@ -1138,4 +1239,15 @@ function preview(text: string, max = 220): string {
 
 function lastActivity(s: SessionRecord): string {
   return s.messages[s.messages.length - 1]?.at ?? s.createdAt;
+}
+
+/** Claude's next message, prefixed with what was said to other models since its last turn. */
+export function otherModelsNote(missed: ChatMessage[], text: string, maxChars = 12_000): string {
+  const lines = missed
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .map((m) => `${m.role === "user" ? "User" : m.model ?? "Assistant"}: ${m.text}`);
+  if (!lines.length) return text;
+  let body = lines.join("\n\n");
+  if (body.length > maxChars) body = `…${body.slice(-maxChars)}`;
+  return `<other-models>\nWhile you were away, the user chatted with other models in this conversation:\n\n${body}\n</other-models>\n\n${text}`;
 }
