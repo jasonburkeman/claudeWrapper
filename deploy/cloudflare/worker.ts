@@ -32,6 +32,8 @@ export interface Env {
   ALLOWED_EMAIL: string;
   /** Optional: Client ID of the Access service token `cw sync` uses (only POST /api/outside/sync). */
   SYNC_CLIENT_ID?: string;
+  /** Optional: OpenRouter key for the Chat tab's non-Claude models. Never sent into the container. */
+  OPENROUTER_API_KEY?: string;
   // Plain settings (wrangler.jsonc "vars")
   DASH_HOSTNAME: string;
   CW_MONTHLY_BUDGET_USD: string;
@@ -52,7 +54,7 @@ const STATE_HOST = "state.cw.internal";
 const STATE_KEY = "state.json";
 const MAX_STATE_BYTES = 50 * 1024 * 1024;
 /** Hosts the container may reach over HTTPS. */
-const ALLOWED_HTTPS = ["api.anthropic.com", "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"];
+const ALLOWED_HTTPS = ["api.anthropic.com", "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com", "openrouter.ai"];
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -109,6 +111,8 @@ export function configCheck(env: Env) {
     secretsSet,
     /** Optional: set when the PC sync (cw sync) is configured. */
     syncClientIdSet: typeof env.SYNC_CLIENT_ID === "string" && env.SYNC_CLIENT_ID.trim() !== "",
+    /** Optional: set when other models (OpenRouter) are turned on for the Chat tab. */
+    openRouterKeySet: typeof env.OPENROUTER_API_KEY === "string" && env.OPENROUTER_API_KEY.trim() !== "",
     hint: Object.values(secretsSet).every(Boolean)
       ? "All five secrets are set on this version."
       : "Any false: run  npx wrangler secret put <NAME>  from the folder with wrangler.jsonc, using the same Cloudflare account that owns this domain (npx wrangler whoami).",
@@ -232,6 +236,8 @@ export class Dashboard extends DurableObject<Env> {
         CW_WORKSPACE: "/workspace",
         // A placeholder: Egress swaps in the real key on the way out.
         ANTHROPIC_API_KEY: "sk-ant-placeholder-added-by-worker",
+        // Only when the secret is set, so the picker can say "no key" otherwise. Egress swaps in the real one.
+        ...(this.env.OPENROUTER_API_KEY ? { OPENROUTER_API_KEY: "sk-or-placeholder-added-by-worker" } : {}),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         DISABLE_AUTOUPDATER: "1",
       },
@@ -273,6 +279,9 @@ export class Egress extends WorkerEntrypoint<Env> {
       headers.set("x-api-key", this.env.ANTHROPIC_API_KEY);
     } else if (url.hostname === "github.com" && this.env.GITHUB_TOKEN) {
       headers.set("authorization", `Basic ${btoa(`x-access-token:${this.env.GITHUB_TOKEN}`)}`);
+    } else if (url.hostname === "openrouter.ai") {
+      if (this.env.OPENROUTER_API_KEY) headers.set("authorization", `Bearer ${this.env.OPENROUTER_API_KEY}`);
+      else headers.delete("authorization");
     } else if (url.hostname === "api.github.com" && this.env.GITHUB_TOKEN) {
       headers.set("authorization", `Bearer ${this.env.GITHUB_TOKEN}`);
     } else {

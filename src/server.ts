@@ -21,6 +21,7 @@ import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredPro
 import { demoTranscript, readTranscript, type ReadTranscript } from "./transcript.js";
 import { branchItems, claudeCodeItems, coworkItems, demoOutside, scanCowork, type CoworkSession, type OutsideItem } from "./outside.js";
 import { syncedItems, validateSnapshot } from "./sync.js";
+import { DemoProvider, OpenRouter, type ExternalProvider } from "./providers.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WEB = join(here, "..", "web");
@@ -41,14 +42,21 @@ export interface ServerOptions {
   readTranscript?: ReadTranscript;
   /** Hosted mode (Cloudflare container): see src/hosted.ts. */
   hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
+  /** Non-Claude models (tests). Default: demo models in demo mode, else OpenRouter if OPENROUTER_API_KEY is set. */
+  external?: ExternalProvider | null;
 }
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
   const hosted = opts.hosted ?? null;
   const github = opts.github ?? (hosted ? new ManagedGitHub() : opts.demo ? new DemoGitHub() : new GitHubConnector(opts.storePath ? defaultSecretsPath() : null));
   if (hosted) mkdirSync(hosted.workspace, { recursive: true });
+  // Read the OpenRouter key once and take it out of the environment, so Claude Code (and its Bash tool) never sees it.
+  const orKey = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  const external = opts.external !== undefined ? opts.external : opts.demo ? new DemoProvider() : new OpenRouter(() => orKey);
   const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, {
     validatePaths: !opts.demo,
+    external,
     // PC only: continuing a Claude Code session reads its conversation from this computer's disk.
     ...(hosted ? {} : { readTranscript: opts.readTranscript ?? (opts.demo ? demoTranscript : readTranscript) }),
     ...(hosted ? {
@@ -393,6 +401,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       manager.resetLearning(parts[2]);
       return send(res, 200, manager.learning(parts[2]));
     }
+    // GET /api/models/external : non-Claude models for the picker (OpenRouter), and whether a key is set
+    if (req.method === "GET" && path === "/api/models/external") {
+      return send(res, 200, await manager.externalModels());
+    }
     // ---------- Today view ----------
     // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
     if (req.method === "GET" && path === "/api/today") {
@@ -462,6 +474,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "stop") { await manager.stop(id); return send(res, 200, manager.session(id)); }
       if (req.method === "POST" && action === "switch") return send(res, 200, await manager.forceSwitch(id, tier(body.tier), body.mode === "summary" ? "summary" : "full"));
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
+      // POST /api/sessions/:id/external {model: "openai/…" | null} : chat with a non-Claude model, or back to Claude
+      if (req.method === "POST" && action === "external") return send(res, 200, await manager.setExternal(id, typeof body.model === "string" && body.model ? body.model : null));
       if (req.method === "POST" && action === "effort") return send(res, 200, manager.setEffort(id, effortOrNull(body.effort)));
       if (req.method === "POST" && action === "chat") { await manager.syncLinked(id).catch(() => 0); return send(res, 200, manager.setChatSession(id)); }
       if (req.method === "POST" && action === "seen") { const s = manager.markSeen(id); return send(res, 200, { id: s.id, seenUpTo: s.seenUpTo }); }

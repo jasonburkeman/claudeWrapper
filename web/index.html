@@ -110,7 +110,8 @@
           <div class="cv-controls">
             <label class="muted small-text" for="cv-model">Model</label>
             <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
-              <option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option>
+              <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
+              <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
             </select>
             <label class="muted small-text" for="cv-effort">Effort</label>
             <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">

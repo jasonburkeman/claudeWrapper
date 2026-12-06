@@ -1042,16 +1042,22 @@ function renderChatView() {
   const running = cs?.status === "running";
   $("cv-stop").classList.toggle("hidden", !running);
   const ms = $("cv-model"), ef = $("cv-effort");
-  if (document.activeElement !== ms) ms.value = cs?.router.pinned == null ? "off" : String(cs.router.pinned);
+  const extGroup = $("cv-model-ext");
+  extGroup.replaceChildren(
+    ...(cs?.external ? [h("option", { value: `ext:${cs.external.model}` }, cs.external.label)] : []),
+    h("option", { value: "ext:pick" }, "Choose another model…"));
+  if (document.activeElement !== ms) ms.value = cs?.external ? `ext:${cs.external.model}` : cs?.router.pinned == null ? "off" : String(cs.router.pinned);
   if (document.activeElement !== ef) ef.value = cs?.effortPin ?? "auto";
-  ms.disabled = ef.disabled = !p;
+  ms.disabled = !p;
+  ef.disabled = !p || Boolean(cs?.external);
   const spent = p ? st.spend.byProject[p.id]?.total ?? 0 : 0;
   const budget = p?.policy.budgetUSD;
   $("cv-costs").replaceChildren(
     p ? h("span", {}, h("strong", {}, usd(cs?.costUSD ?? 0)), " this chat · ", h("strong", {}, usd(spent)), ` ${p.name}${budget ? ` of ${usd(budget)}` : ""}`) : "",
     p ? " · " : "", h("span", {}, h("strong", {}, usd(st.spend.total)), " all projects"),
     st.hosted ? h("span", {}, ` · month ${usd(st.hosted.monthSpend)} of ${usd(st.hosted.monthlyBudgetUSD)}`) : "",
-    cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
+    cs?.external ? h("span", { class: "muted" }, " · now on ", h("span", { class: "tier ext" }, cs.external.label), " (chat only)")
+      : cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
   renderFeed();
   markChatSeen();
   const n = st.projects.length;
@@ -1077,7 +1083,7 @@ function renderFeed() {
     if (m.role === "assistant" && !m.text && !m.steps?.length && streaming) continue;
     const meta = m.role === "assistant"
       ? h("div", { class: "meta" }, projTag(m.projectId),
-          m.tier !== undefined ? h("span", { class: `tier t${m.tier}` }, TIERS[m.tier]) : null,
+          m.model ? h("span", { class: "tier ext" }, m.model) : m.tier !== undefined ? h("span", { class: `tier t${m.tier}` }, TIERS[m.tier]) : null,
           m.effort ? h("span", {}, m.effort) : null,
           typeof m.costUSD === "number" ? h("span", {}, usd(m.costUSD)) : null)
       : h("div", { class: "meta" }, projTag(m.projectId));
@@ -1133,11 +1139,56 @@ async function ensureChatSession() {
 $("cv-model").onchange = () => guard(async () => {
   const v = $("cv-model").value;
   const cs = await ensureChatSession();
+  if (v === "ext:pick") { $("cv-model").blur(); renderChatView(); return openModelPicker(cs); }
+  if (v.startsWith("ext:")) return;
+  if (cs.external) await api("POST", `/api/sessions/${cs.id}/external`, { model: null });
   await api("POST", `/api/sessions/${cs.id}/pin`, { tier: v === "off" ? null : Number(v) });
   toast(v === "off" ? "Model: Auto (the router picks per message)" : `Model: ${TIERS[Number(v)]} for ${projName(S.projectId)} until you set Auto`);
   $("cv-model").blur();
   await refresh();
 });
+// Venice-style picker for non-Claude models: search, grouped by company, price per 1M tokens.
+async function openModelPicker(cs) {
+  const r = await api("GET", "/api/models/external");
+  const d = $("dlg");
+  $("dlg-title").textContent = "Other models";
+  if (!r.configured) {
+    $("dlg-body").replaceChildren(
+      h("p", {}, "Other models (GPT, Gemini, Llama, Grok, DeepSeek and more) come through OpenRouter, and need an OpenRouter key."),
+      window.CW.mode === "hosted"
+        ? h("p", {}, "Hosted: in PowerShell, in the claudeWrapper folder, run ", h("code", {}, "npx wrangler secret put OPENROUTER_API_KEY"), ", paste the key, then reload this page in a minute.")
+        : h("p", {}, "On this PC: in PowerShell run ", h("code", {}, '[Environment]::SetEnvironmentVariable("OPENROUTER_API_KEY", "<key>", "User")'), ", then restart the app."),
+      h("p", { class: "muted small-text" }, "The app never saves the key or passes it to Claude. Chats with other models have no tools: they can't see or change your files."));
+    return d.showModal();
+  }
+  const search = h("input", { type: "search", placeholder: "Search models, e.g. gpt, gemini, llama", autocomplete: "off" });
+  const list = h("div", { class: "model-list" });
+  const price = (n) => (n === 0 ? "free" : `$${n < 1 ? n.toFixed(2) : n.toFixed(n < 10 ? 2 : 0)}`);
+  const ctx = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, "")}M` : `${Math.round(n / 1000)}K`);
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const ms = r.models.filter((m) => (q ? `${m.name} ${m.id}`.toLowerCase().includes(q) : m.featured)).slice(0, 150);
+    const groups = new Map();
+    for (const m of ms) { if (!groups.has(m.provider)) groups.set(m.provider, []); groups.get(m.provider).push(m); }
+    list.replaceChildren(...(ms.length ? [...groups].flatMap(([prov, rows]) => [
+      h("div", { class: "model-group" }, prov),
+      ...rows.map((m) => h("button", { type: "button", class: `model-row${cs.external?.model === m.id ? " current" : ""}`, onclick: () => guard(async () => {
+        await api("POST", `/api/sessions/${cs.id}/external`, { model: m.id });
+        d.close();
+        toast(`${projName(cs.projectId)} chat: ${m.name} (chat only, no tools). Pick Auto to go back to Claude.`);
+        await refresh();
+      }) }, h("span", { class: "model-name" }, m.name), h("span", { class: "muted small-text" }, `${price(m.inPerM)} in · ${price(m.outPerM)} out per 1M · ${ctx(m.contextLength)} context`))),
+    ]) : [h("p", { class: "muted" }, q ? "No model matches." : "No models listed.")]));
+  };
+  search.addEventListener("input", draw);
+  draw();
+  $("dlg-body").replaceChildren(search, list,
+    r.error ? h("p", { class: "send-error" }, r.error) : "",
+    h("p", { class: "muted small-text" }, "Chat only: no tools, no files, no Auto or security floor. Claude is told what was said here when you switch back. Costs count toward your budgets."));
+  d.showModal();
+  search.focus();
+}
+
 $("cv-effort").onchange = () => guard(async () => {
   const v = $("cv-effort").value;
   const cs = await ensureChatSession();
