@@ -154,7 +154,12 @@ export class SessionManager extends EventEmitter {
       chatSessions: data.ui.chatSessions && typeof data.ui.chatSessions === "object" ? { ...data.ui.chatSessions } : {},
     };
     for (const s of data.sessions) {
-      s.status = s.status === "running" ? "stopped" : s.status; // a restart ends running turns
+      if (s.status === "running") {
+        // A restart (deploy, crash, container sleep) ends running turns. Say so in the chat, or the
+        // last thing it shows is "Copying the repo…" / "thinking" with nothing after it.
+        s.status = "stopped";
+        s.messages.push({ role: "system", text: "The dashboard restarted while Claude was working on this, so that message was cut off. Send it again to continue.", at: new Date().toISOString() });
+      }
       s.router.turnsSinceSwitch ??= Infinity;
       s.claudeSessionId ??= null;
       s.importedFrom ??= null;
