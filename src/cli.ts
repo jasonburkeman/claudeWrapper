@@ -16,6 +16,7 @@ import { seedMessage, WrappedSession } from "./session.js";
 import { spawn } from "node:child_process";
 import { defaultStorePath, startServer } from "./server.js";
 import { hostedConfigFromEnv, pullState, stateUploader } from "./hosted.js";
+import { collectLocal, loadSyncConfig, pushSnapshot, saveSyncConfig, syncConfigPath } from "./sync.js";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -188,6 +189,49 @@ async function cmdServeHosted(args: string[]): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
+/**
+ * cw sync: send this PC's Claude Code and Cowork session list (titles, folders, times; no chat text)
+ * to the hosted dashboard, so its Today view shows them.
+ *   cw sync --setup          save the dashboard address and the Cloudflare service token
+ *   cw sync --dry-run        print exactly what would be sent, send nothing
+ *   cw sync                  send once
+ *   cw sync --every 10       send now and every 10 minutes until stopped (for a logon task)
+ */
+async function cmdSync(args: string[]): Promise<void> {
+  if (args.includes("--setup")) {
+    const rl = createInterface({ input: stdin, output: stdout });
+    const url = (await rl.question("Dashboard address [https://dash.claudecommandcenter.com]: ")).trim() || "https://dash.claudecommandcenter.com";
+    const clientId = (await rl.question("Service token Client ID: ")).trim();
+    const clientSecret = (await rl.question("Service token Client Secret: ")).trim();
+    rl.close();
+    if (!clientId || !clientSecret) throw new Error("both the Client ID and the Client Secret are needed");
+    saveSyncConfig({ url, clientId, clientSecret });
+    stdout.write(`Saved to ${syncConfigPath()} (readable only by you). Try it with:  cw sync --dry-run  then  cw sync\n`);
+    return;
+  }
+  const dry = args.includes("--dry-run") || args.includes("--whatif");
+  const cfg = loadSyncConfig();
+  if (!cfg && !dry) throw new Error("not set up yet: run  cw sync --setup  (or set CW_SYNC_URL, CW_SYNC_CLIENT_ID and CW_SYNC_CLIENT_SECRET)");
+  const once = async () => {
+    const snap = await collectLocal();
+    if (dry) {
+      stdout.write(JSON.stringify(snap, null, 2) + "\n");
+      stdout.write(`Dry run: ${snap.sessions.length} session(s) would be sent to ${cfg?.url ?? "(not set up)"}. Nothing was sent.\n`);
+      return;
+    }
+    const r = await pushSnapshot(cfg!, snap);
+    stdout.write(`${new Date().toLocaleTimeString()} ${r} to ${cfg!.url}\n`);
+  };
+  const every = Number(flag(args, "--every") ?? 0);
+  if (!every || dry) return once();
+  if (!(every >= 1 && every <= 1440)) throw new Error("--every takes minutes, 1 to 1440");
+  for (;;) {
+    // Keep going after a failure (PC offline, dashboard asleep); the next round tries again.
+    await once().catch((e: unknown) => console.error(`${new Date().toLocaleTimeString()} sync failed: ${e instanceof Error ? e.message : e}`));
+    await new Promise((r) => setTimeout(r, every * 60_000));
+  }
+}
+
 function openBrowser(url: string): void {
   try {
     const [cmd, cmdArgs] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
@@ -203,7 +247,8 @@ async function main(): Promise<void> {
   if (cmd === "chat") return cmdChat(rest);
   if (cmd === "serve") return cmdServe(rest);
   if (cmd === "login") return cmdLogin();
-  stdout.write('usage:\n  cw serve [--demo | --live | --hosted] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n');
+  if (cmd === "sync") return cmdSync(rest);
+  stdout.write('usage:\n  cw serve [--demo | --live | --hosted] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n  cw sync [--setup | --dry-run | --every MINUTES]\n');
   exit(cmd ? 1 : 0);
 }
 

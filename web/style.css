@@ -318,3 +318,13 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 .branch-proj:first-child { margin-top: 0; }
 @media (max-width: 800px) { .today-grid { grid-template-columns: 1fr; } }
 .today-item a.btn { text-decoration: none; display: inline-block; }
+
+/* Outside the wrapper */
+.today-wide { grid-column: 1 / -1; }
+.src { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); background: var(--chip); white-space: nowrap; }
+.src-claude-web { color: var(--t2); border-color: currentColor; }
+.src-claude-code { color: var(--ok); border-color: currentColor; }
+.src-cowork { color: var(--warn); border-color: currentColor; }
+.src-pushed { color: var(--muted); }
+.outside-filter { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+.outside-filter .btn.active { outline: 2px solid var(--t2); }

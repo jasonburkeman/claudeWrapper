@@ -508,6 +508,7 @@ function renderSessions() {
   }
   if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? `No sessions in ${p.name} yet. Click the blue + New session to start one.` : "No project chosen yet. Click Project ▾ at the top to pick one.")));
   renderClaudeCode(p);
+  renderOutsideProject(p);
 }
 
 function renderClaudeCode(p) {
@@ -987,6 +988,7 @@ function setView(v) {
   touchView();
   if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
   if (v === "today") { loadToday().then(render).catch((e) => toast(e.message)); loadBranches(false); }
+  if (v === "sessions" && !S.outside) loadOutside(false);
   render();
 }
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
@@ -1218,6 +1220,97 @@ document.addEventListener("keydown", (e) => {
 });
 
 
+// ---------- Outside the wrapper ----------
+// Sessions run directly in Claude Code, Claude Code on the web or Cowork, and branches pushed to
+// GitHub by them. Read-only: each row links to where the work lives (GitHub), or, for a Claude Code
+// session on this computer, offers "Continue with routing" like the Sessions tab does.
+const SRC = {
+  "claude-web": ["Claude Code on the web", "A claude/ branch: Claude Code on the web or a project thread pushed it"],
+  pushed: ["Pushed branch", "A branch pushed to GitHub from a computer (Claude Code in a terminal or the desktop app, or by hand)"],
+  "claude-code": ["Claude Code", "A Claude Code session on your PC (terminal, desktop app or IDE)"],
+  cowork: ["Cowork", "A Cowork task in the Claude desktop app on your PC"],
+};
+const VIA = { cli: "terminal", "claude-desktop": "desktop app", "claude-vscode": "VS Code", "sdk-ts": "SDK", "sdk-py": "SDK" };
+async function loadOutside(fresh) {
+  if (S.outsideLoading) return;
+  S.outsideLoading = true;
+  S.outsideError = null;
+  try { S.outside = await api("GET", `/api/outside${fresh ? "?fresh=1" : ""}`); }
+  catch (e) { S.outsideError = e.message; }
+  finally { S.outsideLoading = false; }
+  if (S.view === "today") renderToday();
+  else if (S.view === "sessions") { const p = S.state?.projects.find((x) => x.id === S.projectId); if (p) renderOutsideProject(p); }
+}
+function srcChip(src) { const [label, title] = SRC[src] ?? [src, ""]; return h("span", { class: `src src-${src}`, title }, label); }
+function outsideRow(x, showProject) {
+  const meta = [
+    x.branch ? h("code", {}, x.branch) : null,
+    x.aheadBy ? `${x.aheadBy} commit${x.aheadBy === 1 ? "" : "s"} ahead` : null,
+    x.pr ? `PR #${x.pr.number}${x.pr.draft ? " (draft)" : ""}` : (x.source === "claude-web" || x.source === "pushed") ? "no PR yet" : null,
+    x.via ? (VIA[x.via] ?? x.via) : null,
+    ago(Date.parse(x.at)),
+  ].filter(Boolean);
+  const metaKids = meta.flatMap((m, i) => (i ? [" · ", m] : [m]));
+  const actions = [];
+  if (x.url) actions.push(h("a", { class: "btn small", href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.pr ? "Open PR on GitHub" : "Compare on GitHub"));
+  if (x.source === "claude-code" && x.sessionId && x.projectId && !x.continued && S.state?.mode !== "hosted") {
+    actions.push(h("button", { class: "btn small", title: "Pick this session up in the dashboard on a copy; the original stays as it was", onclick: () => guard(async () => {
+      const s = await api("POST", "/api/sessions", { projectId: x.projectId, resumeFrom: x.sessionId, title: x.title.slice(0, 60) });
+      x.continued = true;
+      await refresh();
+      await openInChat(x.projectId, s.id);
+    }) }, "Continue with routing"));
+  }
+  if (x.continued) actions.push(h("span", { class: "muted small-text" }, "continued here"));
+  return h("div", { class: "today-item" },
+    h("div", { class: "ti-head" }, srcChip(x.source), showProject ? (x.projectId ? projTag(x.projectId) : h("span", { class: "muted small-text" }, "no project")) : null, h("span", { class: "ti-title" }, x.title)),
+    x.detail ? h("div", { class: "ti-preview small-text" }, x.detail) : null,
+    h("div", { class: "muted small-text" }, ...metaKids),
+    actions.length ? h("div", { class: "row-actions" }, ...actions) : null);
+}
+function outsideNote(o) {
+  const parts = [];
+  if (o.pc.mode === "synced") parts.push(`PC sessions from ${o.pc.device}, sent ${ago(Date.parse(o.pc.syncedAt))}.`);
+  else if (o.pc.mode === "none") parts.push("Claude Code and Cowork sessions on your PC show here once  cw sync  runs on it (see Help › PC sync).");
+  else if (o.pc.coworkFound === false) parts.push("No Cowork sessions folder found on this computer.");
+  if (o.pc.error) parts.push(`Couldn't read Claude Code sessions: ${o.pc.error}.`);
+  for (const e of o.github.errors) parts.push(`${projName(e.projectId)}: ${e.error}.`);
+  if (!o.github.prsKnown) parts.push("PR status needs the token's Pull requests: Read permission.");
+  parts.push(`GitHub checked ${ago(Date.parse(o.checkedAt))}.`);
+  return h("p", { class: "muted small-text" }, parts.join(" "));
+}
+function renderTodayOutside(projectIds) {
+  const box = $("today-outside");
+  if (!S.outside) { box.replaceChildren(h("p", { class: "today-empty" }, S.outsideError ? `Couldn't check: ${S.outsideError}` : "Checking GitHub and this computer…")); $("outside-count").textContent = ""; return; }
+  const week = Date.now() - 7 * 86_400_000;
+  const all = S.outside.items.filter((x) => (!x.projectId || projectIds.has(x.projectId)) && (x.url || Date.parse(x.at) >= week));
+  const f = S.outsideFilter ?? "all";
+  const shown = all.filter((x) => f === "all" || (f === "github" ? x.url : f === "unmatched" ? !x.projectId : x.source === f));
+  $("outside-count").textContent = all.length ? `(${all.length})` : "";
+  const counts = { all: all.length, "claude-code": 0, cowork: 0, github: 0, unmatched: 0 };
+  for (const x of all) { if (x.url) counts.github++; else counts[x.source] = (counts[x.source] ?? 0) + 1; if (!x.projectId) counts.unmatched++; }
+  const filters = [["all", "All"], ["github", "GitHub branches"], ["claude-code", "Claude Code"], ["cowork", "Cowork"], ["unmatched", "No project"]]
+    .filter(([k]) => k === "all" || counts[k])
+    .map(([k, label]) => h("button", { class: `btn small${f === k ? " active" : ""}`, onclick: () => { S.outsideFilter = k; renderToday(); } }, `${label} ${counts[k]}`));
+  const LIMIT = S.outsideMore ? 200 : 12;
+  box.replaceChildren(
+    all.length > 3 ? h("div", { class: "outside-filter" }, ...filters) : "",
+    ...(shown.length ? shown.slice(0, LIMIT).map((x) => outsideRow(x, true)) : [h("p", { class: "today-empty" }, "Nothing outside the dashboard in the last week.")]),
+    shown.length > LIMIT ? h("button", { class: "btn small", onclick: () => { S.outsideMore = true; renderToday(); } }, `Show all ${shown.length}`) : "",
+    outsideNote(S.outside),
+    S.outsideLoading ? h("p", { class: "muted small-text" }, "Checking again…") : "");
+}
+function renderOutsideProject(p) {
+  const box = $("outside-sessions");
+  if (!p || !S.outside) { box.classList.add("hidden"); return; }
+  // Claude Code sessions on this computer already have their own list above (with Continue).
+  const local = S.state?.mode !== "hosted";
+  const items = S.outside.items.filter((x) => x.projectId === p.id && !(local && x.source === "claude-code"));
+  box.classList.toggle("hidden", items.length === 0);
+  $("outside-proj-count").textContent = `(${items.length})`;
+  $("outside-proj").replaceChildren(...items.slice(0, 50).map((x) => outsideRow(x, false)));
+}
+
 // ---------- Today (home screen) ----------
 // What needs you across every project: replies you haven't read, sessions that stopped, cw/ branches
 // on GitHub waiting to be merged, and spend. A reply counts as read once you open it here, in the
@@ -1227,6 +1320,7 @@ async function loadToday() {
   S.today = await api("GET", `/api/today?tz=${tzOffset()}`);
 }
 async function loadBranches(fresh) {
+  loadOutside(fresh);
   if (S.branchesLoading) return;
   S.branchesLoading = true;
   S.branchesError = null;
@@ -1339,6 +1433,8 @@ function renderToday() {
     bx.replaceChildren(...rows);
   }
 
+  renderTodayOutside(projectIds);
+
   // Spend
   const sp = t?.spend;
   if (!sp) { $("today-spend").replaceChildren(h("p", { class: "today-empty" }, "Loading…")); return; }
@@ -1418,6 +1514,7 @@ function connect() {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(window.CW.token)}`);
   es.addEventListener("update", scheduleRefresh);
   es.addEventListener("auth", () => checkAuth(true));
+  es.addEventListener("outside", () => loadOutside(false)); // the PC just sent its session list
   es.addEventListener("progress", (e) => {
     const d = JSON.parse(e.data);
     feedProgress(d);
@@ -1445,7 +1542,7 @@ function connect() {
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
 }
 
-refresh().then(() => { connect(); if (S.view === "today") loadBranches(false); }).catch((e) => toast(e.message));
+refresh().then(() => { connect(); if (S.view === "today") loadBranches(false); else loadOutside(false); }).catch((e) => toast(e.message));
 touchView();
 // Safety net: while anything shows as running, re-check with the server every 15 s.
 setInterval(() => {

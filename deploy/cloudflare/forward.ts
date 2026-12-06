@@ -17,3 +17,8 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TI
   const late = new Promise<typeof TIMED_OUT>((done) => { timer = setTimeout(() => done(TIMED_OUT), ms); });
   return Promise.race([p, late]).finally(() => { if (timer !== null) clearTimeout(timer); });
 }
+
+/** The only request the PC's sync service token (`cw sync`) may make. */
+export function isSyncRequest(method: string, pathname: string): boolean {
+  return method === "POST" && pathname === "/api/outside/sync";
+}
