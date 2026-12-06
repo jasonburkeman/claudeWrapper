@@ -384,6 +384,15 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "DELETE" && parts[1] === "projects" && parts[2] && parts.length === 3) {
       return send(res, 200, manager.removeProject(parts[2]));
     }
+    // GET /api/projects/:id/learning : what Auto has learned from your overrides here
+    if (req.method === "GET" && parts[1] === "projects" && parts[2] && parts[3] === "learning" && parts.length === 4) {
+      return send(res, 200, manager.learning(parts[2]));
+    }
+    // DELETE /api/projects/:id/learning : forget it
+    if (req.method === "DELETE" && parts[1] === "projects" && parts[2] && parts[3] === "learning" && parts.length === 4) {
+      manager.resetLearning(parts[2]);
+      return send(res, 200, manager.learning(parts[2]));
+    }
     // ---------- Today view ----------
     // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
     if (req.method === "GET" && path === "/api/today") {

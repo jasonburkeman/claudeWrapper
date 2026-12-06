@@ -454,6 +454,20 @@ function renderPolicy() {
   const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
   const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
   const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
+  const smartIn = h("input", { type: "checkbox", checked: p.policy.smartAuto !== false, style: "width:auto", title: "When the quick rules aren't sure how hard a message is, Haiku takes a look first (a fraction of a cent)." });
+  const learnBox = h("div", { class: "muted small-text" });
+  api("GET", `/api/projects/${p.id}/learning`).then((l) => {
+    if (!l.corrections) { learnBox.textContent = "Auto learns from your manual switches, pins and \"that's wrong\" replies. Nothing learned yet."; return; }
+    learnBox.replaceChildren(
+      `Auto has learned from ${l.corrections} correction${l.corrections === 1 ? "" : "s"}${l.adjustments.length ? ": " + l.adjustments.join("; ") : " (not enough in one direction to change anything yet)"}. `,
+      h("a", { href: "#", onclick: (e) => { e.preventDefault(); guard(async () => {
+        if (!window.confirm(`Forget what Auto learned in ${p.name}?`)) return;
+        await api("DELETE", `/api/projects/${p.id}/learning`);
+        toast("Auto's learning reset");
+        renderPolicy();
+      }); } }, "Reset"),
+    );
+  }).catch(() => { /* older server */ });
   let open = false;
   try { open = localStorage.getItem("cw.policyOpen") === "1"; } catch { /* ignore */ }
   const det = h("details", { open: open ? "" : null, ontoggle: (e) => { try { localStorage.setItem("cw.policyOpen", e.target.open ? "1" : "0"); } catch { /* ignore */ } } },
@@ -466,11 +480,13 @@ function renderPolicy() {
     field("Turns between switches", turnsIn),
     field("Budget (USD)", budgetIn),
     field("Save transcripts", logIn),
+    field("Haiku checks hard messages", smartIn),
+    learnBox,
     h("p", { class: "muted small-text" }, "Security and schema work always gets Opus or higher, even above the highest auto model."),
     h("button", { class: "btn small", onclick: () => guard(async () => {
       await api("PATCH", `/api/projects/${p.id}`, {
         path: pathIn.value, logTranscripts: logIn.checked,
-        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value) },
+        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked },
       });
       toast("Policy saved");
       await refresh();

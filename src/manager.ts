@@ -7,7 +7,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { classify } from "./classify.js";
+import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
+import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
+import type { TaskType } from "./classify.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
@@ -24,6 +27,8 @@ export interface Policy {
   maxTier: Tier;
   /** Monthly budget in USD; 0 = none. Shown against spend. */
   budgetUSD: number;
+  /** Ask Haiku how hard a message is when the free rules aren't sure (fractions of a cent per check). */
+  smartAuto: boolean;
 }
 
 export interface Project {
@@ -36,6 +41,8 @@ export interface Project {
   createdAt: string;
   /** GitHub repo (owner/name) this folder was cloned from. Hosted mode clones it again after a restart. */
   repo?: string | null;
+  /** What Auto has learned from your manual switches and pushback in this project. */
+  learned?: Learned;
 }
 
 /** Hosted mode (src/hosted.ts): what the manager does differently in a Cloudflare container. */
@@ -67,6 +74,14 @@ export interface TurnRecord {
   /** cacheRead / all input tokens for the turn, 0–1. */
   cacheHit: number;
   ok: boolean;
+  /** What kind of work the router thought this was. */
+  taskType?: TaskType;
+  /** true when Auto picked the model (not pinned). */
+  auto?: boolean;
+  /** Who judged the message: the free rules or the Haiku check. */
+  classifiedBy?: "rules" | "haiku";
+  /** USD of the Haiku check, included in costUSD. */
+  classifierCostUSD?: number;
 }
 
 export interface ChatMessage {
@@ -154,7 +169,7 @@ interface Persisted {
   synced?: SyncSnapshot | null;
 }
 
-export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0 };
+export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, smartAuto: true };
 
 const PUSHBACK = /\b(that'?s wrong|still (failing|broken|wrong)|doesn'?t work|not working|same error|try again)\b/i;
 
@@ -171,18 +186,25 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript } = {},
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null } = {},
   ) {
     super();
+    // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
+    this.side = opts.sideClassifier !== undefined ? opts.sideClassifier : queryFn ? null : haikuClassifier(sdkQuery as unknown as QueryFn);
     this.load();
   }
+
+  private readonly side: SideClassifier | null;
 
   // ---------- persistence ----------
 
   private load(): void {
     if (!this.storePath || !existsSync(this.storePath)) return;
     const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Persisted;
-    for (const p of data.projects) this.projects.set(p.id, p);
+    for (const p of data.projects) {
+      p.policy = sanitizePolicy({ ...DEFAULT_POLICY, ...p.policy }); // fills settings added since it was saved
+      this.projects.set(p.id, p);
+    }
     this.syncedSnapshot = data.synced && Array.isArray(data.synced.sessions) ? data.synced : null;
     if (data.ui) this.ui = {
       lastProjectId: data.ui.lastProjectId ?? null,
@@ -531,7 +553,8 @@ export class SessionManager extends EventEmitter {
 
   routerConfig(projectId: string): RouterConfig {
     const p = this.project(projectId).policy;
-    return { ...DEFAULT_CONFIG, margin: p.margin, minTurnsBetweenSwitches: p.minTurnsBetweenSwitches };
+    const turns = [...this.sessions.values()].filter((s) => s.projectId === projectId).map((s) => s.turns);
+    return learnedConfig({ ...DEFAULT_CONFIG, margin: p.margin, minTurnsBetweenSwitches: p.minTurnsBetweenSwitches }, turns);
   }
 
   /** Classify, route, apply the decision, and run one turn. Resolves when the turn ends. */
@@ -560,12 +583,20 @@ export class SessionManager extends EventEmitter {
     }
     if (s.title === "New session") s.title = text.trim().slice(0, 60);
 
-    const c = classify(text);
     const r = s.router;
+    const pushback = PUSHBACK.test(text);
+    // You said the last answer was wrong: Auto's pick for that kind of work was too low.
+    const prev = s.turns[s.turns.length - 1];
+    if (pushback && prev?.auto && prev.taskType && prev.tier < 3) this.learn(project, { taskType: prev.taskType, auto: prev.tier, chosen: (prev.tier + 1) as Tier, kind: "pushback" });
+    const recent = s.messages.filter((m) => m.role === "user").slice(-3).map((m) => m.text.replace(/\s+/g, " ").slice(0, 200));
+    const smart = await smartClassify(text, recent, project.policy.smartAuto && r.pinned === null ? this.side : null);
+    const c = r.pinned === null ? applyLearning(smart, project.learned) : smart;
     if (c.sessionFloor !== null) r.floor = (r.floor === null ? c.sessionFloor : Math.max(r.floor, c.sessionFloor)) as Tier;
-    r.escalationSignal = PUSHBACK.test(text) || r.escalationSignal;
+    r.escalationSignal = pushback || r.escalationSignal;
 
     let d = route(r, c, this.routerConfig(s.projectId));
+    const notes = [c.by === "haiku" ? `Haiku check: ${c.why || c.taskType}` : "", "learned" in c && c.learned ? c.learned : ""].filter(Boolean);
+    if (notes.length) d = { ...d, reason: `${d.reason} (${notes.join("; ")})` };
     const floor = r.floorOverride ? null : r.floor;
     if (d.tier > project.policy.maxTier && (floor === null || floor <= project.policy.maxTier) && r.pinned === null) {
       const cap = project.policy.maxTier;
@@ -679,11 +710,12 @@ export class SessionManager extends EventEmitter {
       const allInput = t.input + t.cacheRead + t.cacheWrite;
       const rec: TurnRecord = {
         at: new Date().toISOString(), tier: d.tier, effort: d.effort, reason: d.reason, switched: d.switched,
-        direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD,
+        direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD + c.costUSD,
         cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
+        taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD,
       };
       s.turns.push(rec);
-      s.costUSD += end.costUSD;
+      s.costUSD += rec.costUSD;
       reply.effort = d.effort;
       reply.costUSD = end.costUSD;
       if (ws.sessionId) s.claudeSessionId = ws.sessionId;
@@ -815,6 +847,7 @@ export class SessionManager extends EventEmitter {
     if (mode === "summary") r.contextTokens = DEFAULT_CONFIG.summaryTokens;
     r.tier = tier;
     r.turnsSinceSwitch = 0;
+    this.learnFromManual(s, tier, "switch");
     if (r.pinned !== null) r.pinned = tier; // a manual switch on a pinned session moves the pin
     s.status = "idle";
     s.lastReason = `manual switch to ${MODELS[tier].label} (${mode})`;
@@ -825,6 +858,7 @@ export class SessionManager extends EventEmitter {
 
   pin(sessionId: string, tier: Tier | null): SessionRecord {
     const s = this.session(sessionId);
+    if (tier !== null) this.learnFromManual(s, tier, "pin");
     s.router.pinned = tier;
     s.messages.push({ role: "system", text: tier === null ? "Pin removed; automatic routing is on." : `Pinned to ${MODELS[tier].label}. Automatic routing is off (the security/schema floor still applies).`, at: new Date().toISOString() });
     this.changed(s.id);
@@ -838,6 +872,32 @@ export class SessionManager extends EventEmitter {
     s.messages.push({ role: "system", text: effort === null ? "Effort back to automatic." : `Effort set to ${effort} for this session.`, at: new Date().toISOString() });
     this.changed(s.id);
     return s;
+  }
+
+  /** You moved a session off Auto's pick: remember it for that kind of work in this project. */
+  private learnFromManual(s: SessionRecord, chosen: Tier, kind: LearnEvent["kind"]): void {
+    const last = s.turns[s.turns.length - 1];
+    if (!last?.auto || !last.taskType || last.tier === chosen || s.parentId) return;
+    this.learn(this.project(s.projectId), { taskType: last.taskType, auto: last.tier, chosen, kind });
+  }
+
+  private learn(p: Project, e: Omit<LearnEvent, "at">): void {
+    p.learned = addEvent(p.learned, { ...e, at: new Date().toISOString() });
+    this.save();
+  }
+
+  /** What Auto has learned in this project, for the Settings panel. */
+  learning(projectId: string): { corrections: number; adjustments: string[] } {
+    const p = this.project(projectId);
+    return { corrections: p.learned?.events.length ?? 0, adjustments: describeLearning(p.learned) };
+  }
+
+  /** Forget what Auto learned in this project. */
+  resetLearning(projectId: string): Project {
+    const p = this.project(projectId);
+    p.learned = { events: [] };
+    this.changed();
+    return p;
   }
 
   overrideFloor(sessionId: string, on: boolean): SessionRecord {
@@ -1042,6 +1102,7 @@ function sanitizePolicy(p: Policy): Policy {
     minTurnsBetweenSwitches: Math.round(num(p.minTurnsBetweenSwitches, 0, 50, DEFAULT_POLICY.minTurnsBetweenSwitches)),
     maxTier: Math.round(num(p.maxTier, 0, 3, 3)) as Tier,
     budgetUSD: num(p.budgetUSD, 0, 1e6, 0),
+    smartAuto: p.smartAuto !== false,
   };
 }
 
