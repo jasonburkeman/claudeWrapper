@@ -9,7 +9,7 @@ import { parseCompletion, ScriptedModel, type AgentMessage } from "../src/agent/
 import { estimateTaskUSD, MemoryLedger, MoneyGuard } from "../src/agent/money.ts";
 import { commandEnv, isReadOnlyCommand, type PermissionAnswer } from "../src/agent/permissions.ts";
 import { applyToProject, closeScratch, createScratch, scratchDiff } from "../src/agent/scratch.ts";
-import { insideRoot, ToolBox, type Runner } from "../src/agent/tools.ts";
+import { insideRoot, shellRunner, ToolBox, type Runner } from "../src/agent/tools.ts";
 
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), "cw-agent-test-"));
@@ -97,6 +97,12 @@ test("ToolBox: commands that run code ask; no → refused; always → not asked 
   await tb.call("run", JSON.stringify({ command: "npm test" }));
   assert.deepEqual(asked, ["npm test", "npm test"]); // asked once more, then remembered
   assert.deepEqual(ran, ["git status", "npm test", "npm test"]);
+});
+
+test("shellRunner: commands run in bash, so the model's shell syntax works", async () => {
+  const r = await shellRunner("x=$((1+1)); echo \"v=$x\" 2>/dev/null | head -1", tmp(), 10_000);
+  assert.equal(r.code, 0);
+  assert.match(r.output, /v=2/);
 });
 
 // ------------------------------------------------------------------ money guard
@@ -254,6 +260,24 @@ test("parseCompletion: text, tool calls and cost from an OpenAI-style body", () 
 });
 
 // ------------------------------------------------------------------ scratch checkout
+
+test("scratch: the project's node_modules is linked in so tests can run, and only the link is removed", () => {
+  const d = repo();
+  mkdirSync(join(d, "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(d, "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+  mkdirSync(join(d, "src", "node_modules")); // one folder down (e.g. web/node_modules) is linked too
+  const s = createScratch(d, "nm1", tmp());
+  assert.deepEqual(s.links!.sort(), ["node_modules", join("src", "node_modules")]);
+  assert.equal(readFileSync(join(s.dir, "node_modules", "dep", "index.js"), "utf8"), "module.exports = 1;\n");
+  writeFileSync(join(s.dir, "a.ts"), "export const x = 5;\n");
+  // node_modules isn't ignored in this repo, yet it never shows up as the agent's work.
+  assert.doesNotMatch(scratchDiff(s), /node_modules/);
+  // The file tools can't write through the link.
+  assert.throws(() => insideRoot(s.dir, "node_modules/dep/index.js"), /outside/);
+  closeScratch(s);
+  assert.equal(existsSync(join(d, "node_modules", "dep", "index.js")), true, "project's node_modules must survive");
+  assert.doesNotMatch(execFileSync("git", ["show", "--stat", s.branch], { cwd: d, encoding: "utf8" }), /node_modules/);
+});
 
 test("scratch: work happens in a worktree; the project only changes when applied", () => {
   const d = repo();

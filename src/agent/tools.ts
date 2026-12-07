@@ -1,7 +1,7 @@
 // The shared tool set for the wrapper's own agent loop (docs/agent-harness.md §2).
 // Every tool works inside one folder (the scratch checkout) and can't reach outside it.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { commandEnv, isReadOnlyCommand, type Asker } from "./permissions.js";
@@ -70,12 +70,33 @@ function clip(s: string, max = MAX_RESULT_CHARS): string {
 export interface RunResult { code: number | null; output: string; timedOut: boolean }
 export type Runner = (command: string, cwd: string, timeoutMs: number) => Promise<RunResult>;
 
-/** Real command runner: the platform shell, a scrubbed environment, output capped. */
+let bashPath: string | null | undefined;
+/**
+ * Models write bash. On Windows use Git for Windows' bash (next to git.exe), not cmd.exe and not
+ * WSL's bash launcher. null = not found: fall back to the platform shell.
+ */
+export function windowsBash(): string | null {
+  if (bashPath !== undefined) return bashPath;
+  bashPath = null;
+  if (process.platform !== "win32") return bashPath;
+  const r = spawnSync("where", ["git"], { encoding: "utf8", windowsHide: true });
+  const git = r.stdout?.split(/\r?\n/).find((l) => /git\.exe$/i.test(l.trim()))?.trim();
+  if (git) {
+    const bash = join(dirname(dirname(git)), "bin", "bash.exe");
+    if (existsSync(bash)) bashPath = bash;
+  }
+  return bashPath;
+}
+
+/** Real command runner: bash (Git Bash on Windows), a scrubbed environment, output capped. */
 export const shellRunner: Runner = (command, cwd, timeoutMs) =>
   new Promise((done) => {
     let out = "";
     let timedOut = false;
-    const p = spawn(command, { cwd, shell: true, env: commandEnv(), windowsHide: true });
+    const bash = windowsBash();
+    const p = bash
+      ? spawn(bash, ["-c", command], { cwd, env: commandEnv(), windowsHide: true })
+      : spawn(command, { cwd, shell: process.platform === "win32" ? true : "/bin/bash", env: commandEnv(), windowsHide: true });
     const add = (d: Buffer) => { out = (out + d.toString()).slice(-200_000); };
     p.stdout.on("data", add);
     p.stderr.on("data", add);
