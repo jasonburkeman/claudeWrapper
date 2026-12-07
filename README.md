@@ -1,6 +1,8 @@
 # claudeWrapper
 wrapper around claude to control model
 
+**New here? Start with the [setup guide](docs/SETUP-FOR-FRIEND.md).**
+
 ## Docs (draft)
 - [Routing rubric](docs/routing-rubric.md): task type → model + effort
 - [Design](docs/design.md): Agent SDK sessions, command center, two-way switching with hysteresis, force stop + switch, cost tracking
