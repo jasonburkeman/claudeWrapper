@@ -1,0 +1,112 @@
+// Models the agent loop can drive. One interface, so the loop doesn't care who answers.
+//
+// OpenRouter tool calling (checked against openrouter.ai/docs/features/tool-calling, Dec 2026):
+//   request:  tools: [{ type: "function", function: { name, description, parameters } }] on every request
+//   reply:    choices[0].message.tool_calls: [{ id, type: "function", function: { name, arguments: "<json string>" } }]
+//   results:  { role: "tool", tool_call_id, content: "<string>" }
+//   usage:    { prompt_tokens, completion_tokens, cost } (cost in USD credits)
+
+import { OPENROUTER_BASE } from "../providers.js";
+import type { ToolSpec } from "./tools.js";
+
+export interface ToolCall { id: string; name: string; arguments: string }
+
+export type AgentMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export interface Completion {
+  text: string;
+  toolCalls: ToolCall[];
+  inputTokens: number;
+  outputTokens: number;
+  /** What the provider says the call cost, USD. null when it didn't say. */
+  costUSD: number | null;
+}
+
+export interface Price { inPerM: number; outPerM: number }
+
+export interface ChatModel {
+  /** Provider id, e.g. "openai/gpt-5.1". */
+  id: string;
+  label: string;
+  /** USD per 1M tokens; null when unknown or variable. */
+  price: Price | null;
+  /** True when calls cost real money (needs approval, counts against caps). */
+  paid: boolean;
+  complete(messages: AgentMessage[], tools: ToolSpec[], opts: { maxTokens: number; signal?: AbortSignal }): Promise<Completion>;
+}
+
+export class OpenRouterAgentModel implements ChatModel {
+  readonly paid = true;
+
+  constructor(
+    readonly id: string,
+    readonly label: string,
+    readonly price: Price | null,
+    private readonly key: () => string | undefined = () => process.env.OPENROUTER_API_KEY,
+    private readonly fetchFn: typeof fetch = fetch,
+  ) {}
+
+  async complete(messages: AgentMessage[], tools: ToolSpec[], opts: { maxTokens: number; signal?: AbortSignal }): Promise<Completion> {
+    const k = this.key();
+    if (!k) throw new Error("No OpenRouter key set (OPENROUTER_API_KEY)");
+    const r = await this.fetchFn(`${OPENROUTER_BASE}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${k}`, "content-type": "application/json", "x-title": "claudeWrapper" },
+      body: JSON.stringify({ model: this.id, messages, tools, max_tokens: opts.maxTokens, usage: { include: true } }),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    if (!r.ok) {
+      const detail = await r.text().catch(() => "");
+      throw new Error(`OpenRouter answered HTTP ${r.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
+    }
+    return parseCompletion(await r.json());
+  }
+}
+
+/** Parse an OpenAI-style chat completion body. Exported for tests. */
+export function parseCompletion(body: unknown): Completion {
+  const b = body as {
+    error?: { message?: string };
+    choices?: { message?: { content?: string | null; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] } }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+  };
+  if (b?.error) throw new Error(`OpenRouter: ${b.error.message ?? "error"}`);
+  const msg = b?.choices?.[0]?.message;
+  if (!msg) throw new Error("OpenRouter sent no answer");
+  const toolCalls: ToolCall[] = (msg.tool_calls ?? [])
+    .filter((t) => t.function?.name)
+    .map((t, i) => ({ id: t.id || `call_${i}`, name: t.function!.name!, arguments: t.function!.arguments ?? "{}" }));
+  return {
+    text: typeof msg.content === "string" ? msg.content : "",
+    toolCalls,
+    inputTokens: b.usage?.prompt_tokens ?? 0,
+    outputTokens: b.usage?.completion_tokens ?? 0,
+    costUSD: typeof b.usage?.cost === "number" ? b.usage.cost : null,
+  };
+}
+
+/** Scripted model for tests and demo mode: plays back the turns it was given. */
+export class ScriptedModel implements ChatModel {
+  readonly label: string;
+  calls = 0;
+  readonly seen: AgentMessage[][] = [];
+
+  constructor(
+    readonly id: string,
+    private readonly script: (Partial<Completion> | ((messages: AgentMessage[]) => Partial<Completion>))[],
+    readonly price: Price | null = null,
+    readonly paid = false,
+  ) {
+    this.label = id;
+  }
+
+  async complete(messages: AgentMessage[]): Promise<Completion> {
+    this.seen.push(messages.slice());
+    const step = this.script[Math.min(this.calls++, this.script.length - 1)];
+    const c = typeof step === "function" ? step(messages) : step ?? {};
+    return { text: "", toolCalls: [], inputTokens: 1000, outputTokens: 100, costUSD: null, ...c };
+  }
+}

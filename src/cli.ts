@@ -5,6 +5,8 @@
 //   cw chat [--cwd DIR] [--pin T]
 //        Interactive session. Each line is classified and routed before it is sent.
 //        Commands: /stop, /switch <tier> [full|summary], /pin <tier|off>, /override-floor, /status, /quit
+//   cw agent "<task>" --model <openrouter id> [--cwd DIR]
+//        A non-Claude model does the task with the wrapper's own tools in a scratch checkout (docs/agent-harness.md).
 
 import { authStatus, claudeBinary, loginCommand } from "./auth.js";
 import { createInterface } from "node:readline/promises";
@@ -16,6 +18,7 @@ import { seedMessage, WrappedSession } from "./session.js";
 import { spawn } from "node:child_process";
 import { defaultStorePath, startServer } from "./server.js";
 import { hostedConfigFromEnv, pullState, stateUploader } from "./hosted.js";
+import { cmdAgent } from "./agent/cli.js";
 import { collectLocal, loadSyncConfig, pushSnapshot, saveSyncConfig, syncConfigPath } from "./sync.js";
 
 function flag(args: string[], name: string): string | undefined {
@@ -248,7 +251,8 @@ async function main(): Promise<void> {
   if (cmd === "serve") return cmdServe(rest);
   if (cmd === "login") return cmdLogin();
   if (cmd === "sync") return cmdSync(rest);
-  stdout.write('usage:\n  cw serve [--demo | --live | --hosted] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n  cw sync [--setup | --dry-run | --every MINUTES]\n');
+  if (cmd === "agent") return cmdAgent(rest);
+  stdout.write('usage:\n  cw serve [--demo | --live | --hosted] [--port N] [--no-open]\n  cw route "<prompt>" [--tier T] [--context N] [--floor T] [--mid-task] [--turns-since N]\n  cw chat [--cwd DIR] [--pin T]\n  cw sync [--setup | --dry-run | --every MINUTES]\n  cw agent "<task>" --model <openrouter id> [--cwd DIR] [--max-steps N] [--cap-session USD] [--cap-day USD]\n');
   exit(cmd ? 1 : 0);
 }
 
