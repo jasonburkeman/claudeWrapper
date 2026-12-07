@@ -54,3 +54,8 @@ export function parseTier(s: string): Tier | undefined {
   if (["3", "t3", "fable"].includes(k)) return 3;
   return tierOfModel(s);
 }
+
+/** USD per 1M tokens for writing the 5-minute prompt cache. */
+export function cacheWriteRate(tier: Tier, contextTokens: number): number {
+  return inputPrice(tier, contextTokens) * MODELS[tier].cacheWriteMultiplier;
+}

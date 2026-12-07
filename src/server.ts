@@ -424,6 +424,12 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "GET" && path === "/api/models/external") {
       return send(res, 200, await manager.externalModels());
     }
+    // GET /api/costs?tz=<Date.getTimezoneOffset()>&days=30 : spend per project, model, task type and day, plus savings vs the top model
+    if (req.method === "GET" && path === "/api/costs") {
+      const tz = Number(url.searchParams.get("tz"));
+      const days = Number(url.searchParams.get("days"));
+      return send(res, 200, manager.costs(Number.isFinite(tz) && Math.abs(tz) <= 14 * 60 ? tz : 0, Number.isFinite(days) && days > 0 ? days : 30));
+    }
     // ---------- Today view ----------
     // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
     if (req.method === "GET" && path === "/api/today") {

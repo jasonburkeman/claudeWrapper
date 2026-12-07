@@ -55,7 +55,7 @@ What's in it:
 - **Projects:** working folder, spend vs budget, and a routing policy (highest auto model, down-switch margin, turns between switches, save transcripts).
 - **Sessions:** model, effort, status, cache hit rate, cost and the last routing decision for each session.
 - **Session view:** chat, per-turn table (tokens, cache hit, cost), and controls: **Force stop**, **Switch…** (shows the cost of full history vs a summary first), **Set pin**, **Sub-session…** (runs one task on another model and posts the result back), **Override floor** (lifts the security/schema rule for that session; logged).
-- **Costs:** spend per project and model, and the top sessions.
+- **Costs:** spend today, this month and all time; spend per day (7, 30 or 90 days); spend per project, model and kind of work; and "Saved vs Fable": what the same tokens would have cost on the top model (an estimate). On the plan sign-in, Claude costs are list-price value, not charges.
 
 Live state is saved to `%USERPROFILE%\.claudewrapper\state.json` (chat text only for projects with "Save transcripts" on). Demo mode keeps nothing.
 

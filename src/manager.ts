@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { costReport, type CostReport } from "./costs.js";
 import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
 import { TestWatch } from "./agent/turnwatch.js";
@@ -1377,6 +1378,11 @@ export class SessionManager extends EventEmitter {
       }
     }
     return { byProject, total };
+  }
+
+  /** Cost dashboard (src/costs.ts). `claudeBilled`: false when Claude runs on the plan sign-in, so its costs are list-price value, not charges. */
+  costs(tzOffsetMin = 0, days = 30): CostReport & { claudeBilled: boolean } {
+    return { ...costReport([...this.sessions.values()], { tzOffsetMin, days }), claudeBilled: this.opts.claudePaid?.() ?? false };
   }
 
   /** USD spent in the current calendar month (UTC), for one project or all. */

@@ -686,23 +686,67 @@ function renderPreview() {
   );
 }
 
+// Cost dashboard: spend per project, model, kind of work and day, and what the same tokens would
+// have cost on the top model (Fable). Loaded on open; the totals elsewhere come from /api/state.
+async function loadCosts() {
+  if (S.costsLoading) return;
+  S.costsLoading = true;
+  try {
+    S.costs = await api("GET", `/api/costs?tz=${tzOffset()}&days=${S.costDays || 30}`);
+    S.costsAt = Date.now();
+  } finally { S.costsLoading = false; }
+  if (S.view === "costs") renderCosts();
+}
+
 function renderCosts() {
   const box = $("costs");
-  const st = S.state;
-  const cards = st.projects.map((p) => {
-    const sp = st.spend.byProject[p.id] ?? { total: 0, sessions: 0, turns: 0, byModel: {} };
-    const sessions = st.sessions.filter((s) => s.projectId === p.id).sort((a, b) => b.costUSD - a.costUSD).slice(0, 5);
-    return h("div", { class: "card" },
-      h("h3", {}, p.name),
-      h("div", { class: "big" }, usd(sp.total)),
-      h("div", { class: "muted small-text" }, `${sp.sessions} sessions · ${sp.turns} turns${p.policy.budgetUSD ? ` · budget ${usd(p.policy.budgetUSD)}` : ""}`),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "Spend"))),
-        h("tbody", {}, Object.entries(sp.byModel).sort((a, b) => b[1] - a[1]).map(([m, v]) => h("tr", {}, h("td", {}, m), h("td", {}, usd(v)))))),
-      h("h4", { style: "margin-top:12px" }, "Top sessions"),
-      h("table", {}, h("tbody", {}, sessions.map((s) => h("tr", { onclick: () => { S.view = "sessions"; S.projectId = p.id; openSession(s.id); } }, h("td", {}, s.title), h("td", {}, usd(s.costUSD)))))),
-    );
-  });
-  box.replaceChildren(h("div", { class: "grid" }, cards.length ? cards : h("p", { class: "muted" }, "No projects yet.")));
+  const st = S.state, c = S.costs;
+  // Fetch when missing or more than 15 seconds old; live updates redraw this view often.
+  if (!c || Date.now() - (S.costsAt || 0) > 15_000) loadCosts().catch((e) => toast(e.message));
+  if (!c) { box.replaceChildren(h("p", { class: "muted" }, "Loading…")); return; }
+  const pct = (b) => (b.topUSD > 0 ? ` (${Math.round((b.savedUSD / b.topUSD) * 100)}%)` : "");
+  const tile = (label, value, note) => h("div", { class: "card cost-tile" }, h("div", { class: "muted small-text" }, label), h("div", { class: "big" }, value), note ? h("div", { class: "muted small-text" }, note) : "");
+  const t = c.totals;
+  const tiles = h("div", { class: "cost-tiles" },
+    tile("Today", usd(t.todayUSD)),
+    tile("This month", usd(t.monthUSD), "calendar month, UTC"),
+    tile("All time", usd(t.spentUSD), `${t.turns} turns`),
+    tile(`Saved vs ${c.topModel}`, usd(t.savedUSD) + pct(t), `all on ${c.topModel}: ${usd(t.topUSD)}`));
+
+  // Spend per day: one series, so one color and no legend; hover a bar for the numbers.
+  const max = Math.max(...c.byDay.map((d) => d.spentUSD), 0);
+  const fmtDay = (d) => new Date(d + "T12:00:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  const tip = (d) => `${fmtDay(d.day)}: ${usd(d.spentUSD)} · ${d.turns} turns` + (d.turns ? ` · saved ${usd(d.savedUSD)}` : "") +
+    Object.entries(d.byModel).sort((a, b) => b[1] - a[1]).map(([m, v]) => `\n  ${m}: ${usd(v)}`).join("");
+  const chart = h("div", { class: "card" },
+    h("div", { class: "row-head" }, h("h3", {}, "Spend per day"),
+      h("select", { onchange: (e) => { S.costDays = Number(e.target.value); S.costs = null; render(); } },
+        ...[7, 30, 90].map((n) => h("option", { value: String(n), ...(n === (S.costDays || 30) ? { selected: "" } : {}) }, `Last ${n} days`)))),
+    max > 0
+      ? h("div", { class: "day-chart", role: "img", "aria-label": `Spend per day, highest ${usd(max)}` },
+        ...c.byDay.map((d) => h("div", { class: "day-col", title: tip(d) },
+          h("div", { class: "day-bar", style: `height:${d.spentUSD > 0 ? Math.max(2, (d.spentUSD / max) * 100).toFixed(1) : 0}%` }))))
+      : h("p", { class: "muted" }, "No spend in this range."),
+    max > 0 ? h("div", { class: "day-axis muted small-text" }, h("span", {}, fmtDay(c.byDay[0].day)), h("span", {}, `max ${usd(max)}`), h("span", {}, fmtDay(c.byDay[c.byDay.length - 1].day))) : "");
+
+  const table = (title, first, rows) => h("div", { class: "card" }, h("h3", {}, title),
+    h("table", { class: "cost-table" },
+      h("thead", {}, h("tr", {}, h("th", {}, first), h("th", {}, "Spend"), h("th", {}, "Turns"), h("th", {}, `On ${c.topModel}`), h("th", {}, "Saved"))),
+      h("tbody", {}, ...rows.sort((a, b) => b[1].spentUSD - a[1].spentUSD).map(([name, b, onclick]) => h("tr", onclick ? { onclick, class: "clickable" } : {},
+        h("td", {}, name), h("td", {}, usd(b.spentUSD)), h("td", {}, String(b.turns)), h("td", { class: "muted" }, usd(b.topUSD)), h("td", {}, usd(b.savedUSD) + pct(b)))))));
+  const projName = (id) => st.projects.find((p) => p.id === id)?.name ?? "(removed project)";
+  const notes = [
+    `"Saved" re-prices each turn's own tokens at ${c.topModel}'s list price (prices ${st.priceTable}). It assumes ${c.topModel} would have used the same tokens, so it's an estimate.`,
+    c.claudeBilled ? "Claude is billed to an API key here, so Claude costs are real charges." : "Claude runs on your plan sign-in here, so Claude costs are list-price value, not charges. Other models (OpenRouter) are real charges.",
+    t.turnsWithoutTokens ? `${t.turnsWithoutTokens} agent-mode turns have no token counts and are left out of the savings.` : "",
+  ].filter(Boolean);
+  box.replaceChildren(h("div", { class: "costs-view" },
+    tiles, chart,
+    h("div", { class: "cost-tables" },
+      table("By project", "Project", Object.entries(c.byProject).map(([id, b]) => [projName(id), b, () => { S.view = "sessions"; S.projectId = id; render(); }])),
+      table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
+      table("By kind of work", "Kind", Object.entries(c.byTaskType).map(([k, b]) => [k, b]))),
+    ...notes.map((n) => h("p", { class: "muted small-text" }, n))));
 }
 
 // ---------- actions ----------
@@ -1416,7 +1460,7 @@ function renderOutsideProject(p) {
 // What needs you across every project: replies you haven't read, sessions that stopped, cw/ branches
 // on GitHub waiting to be merged, and spend. A reply counts as read once you open it here, in the
 // Chat tab (while the page is on screen) or in the Sessions tab, or press Done.
-const tzOffset = () => new Date().getTimezoneOffset();
+function tzOffset() { return new Date().getTimezoneOffset(); }
 async function loadToday() {
   S.today = await api("GET", `/api/today?tz=${tzOffset()}`);
 }
