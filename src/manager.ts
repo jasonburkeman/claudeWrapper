@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { compactWindow, DEFAULT_TRIM_AT, haikuSummarizer, MIN_COMPACT_WINDOW, withSummary, type Summarizer } from "./trim.js";
 import { costReport, type CostReport } from "./costs.js";
+import { currentAlerts, newAlerts, type Alert, type CapUse } from "./alerts.js";
 import { addOutcome, describeOutcomes, outcomeShift, type Outcomes } from "./outcomes.js";
 import { addEvent, applyLearning, bias, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
@@ -212,6 +213,8 @@ interface Persisted {
   ui?: UiState;
   /** Hosted: the session list last sent by `cw sync` on the PC (titles, folders, times only). */
   synced?: SyncSnapshot | null;
+  /** Spend alerts already sent (src/alerts.ts keys), so each fires once. */
+  alertsFired?: string[];
 }
 
 export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, smartAuto: true, trimContext: true, trimAtTokens: DEFAULT_TRIM_AT };
@@ -244,6 +247,7 @@ export class SessionManager extends EventEmitter {
 
   private readonly side: SideClassifier | null;
   private readonly summarizer: Summarizer | null;
+  private alertsFired: string[] = [];
   private externalAbort = new Map<string, AbortController>();
   /** Agent mode: open scratch checkouts and conversation per session (not saved; a restart starts fresh). */
   private scratches = new Map<string, Scratch>();
@@ -261,6 +265,7 @@ export class SessionManager extends EventEmitter {
       this.projects.set(p.id, p);
     }
     this.syncedSnapshot = data.synced && Array.isArray(data.synced.sessions) ? data.synced : null;
+    this.alertsFired = Array.isArray(data.alertsFired) ? data.alertsFired.filter((k) => typeof k === "string") : [];
     if (data.ui) this.ui = {
       lastProjectId: data.ui.lastProjectId ?? null,
       projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [],
@@ -304,6 +309,7 @@ export class SessionManager extends EventEmitter {
       version: 1,
       ui: this.ui,
       synced: this.syncedSnapshot,
+      alertsFired: this.alertsFired,
       projects: [...this.projects.values()],
       sessions: [...this.sessions.values()].map((s) => {
         const p = this.projects.get(s.projectId);
@@ -812,6 +818,7 @@ export class SessionManager extends EventEmitter {
       if (ws.tier > d.tier) this.recordOutcome(project, { tier: d.tier, taskType: c.taskType }, false);
       s.turns.push(rec);
       s.costUSD += rec.costUSD;
+      this.checkAlerts(s);
       reply.effort = d.effort;
       reply.costUSD = end.costUSD;
       if (ws.sessionId) s.claudeSessionId = ws.sessionId;
@@ -1075,6 +1082,7 @@ export class SessionManager extends EventEmitter {
     s.turns.push(rec);
     s.costUSD += rec.costUSD;
     reply.costUSD = rec.costUSD;
+    this.checkAlerts(s);
     if (s.status === "running") s.status = "idle";
     s.progress = null;
     s.lastReason = rec.reason;
@@ -1204,7 +1212,7 @@ export class SessionManager extends EventEmitter {
             const step = describeAgentTool(e.name, args);
             if (step) { shown().steps!.push(step); this.emit("step", { sessionId: s.id, text: step }); progress("tool", step); }
           }
-          if (e.type === "cost") { shown().costUSD = (reply.costUSD ?? 0) + e.costUSD; }
+          if (e.type === "cost") { shown().costUSD = (reply.costUSD ?? 0) + e.costUSD; this.checkAlerts(s); }
           if (e.type === "checkpoint") sys(`Checkpoint (${e.reason}): ${e.why}.`);
           this.changed(s.id);
         },
@@ -1241,6 +1249,7 @@ export class SessionManager extends EventEmitter {
     };
     s.turns.push(rec);
     s.costUSD += cost;
+    this.checkAlerts(s);
     if (s.status === "running") s.status = "idle";
     s.progress = null;
     s.lastReason = rec.reason;
@@ -1455,6 +1464,50 @@ export class SessionManager extends EventEmitter {
   /** Cost dashboard (src/costs.ts). `claudeBilled`: false when Claude runs on the plan sign-in, so its costs are list-price value, not charges. */
   costs(tzOffsetMin = 0, days = 30): CostReport & { claudeBilled: boolean } {
     return { ...costReport([...this.sessions.values()], { tzOffsetMin, days }), claudeBilled: this.opts.claudePaid?.() ?? false };
+  }
+
+  // ---------- spend alerts (src/alerts.ts) ----------
+
+  /** How much of each cap that applies to this session (or to everything) is used. */
+  private capUses(s?: SessionRecord): CapUse[] {
+    const uses: CapUse[] = [];
+    const month = new Date().toISOString().slice(0, 7);
+    const guard = this.opts.agent?.guard;
+    if (guard) {
+      const d = new Date();
+      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      uses.push({ scope: "day", id: "all", period: day, spentUSD: guard.spentToday(), capUSD: guard.caps.perDayUSD, label: "today's paid-model spend" });
+      const chats = s ? [s] : [...this.sessions.values()];
+      for (const c of chats) {
+        if (!c.external?.agent) continue;
+        const spent = guard.spentInSession(c.id);
+        if (spent > 0) uses.push({ scope: "chat", id: c.id, period: "chat", spentUSD: spent, capUSD: guard.caps.perSessionUSD, label: s ? "this chat" : `"${c.title}"` });
+      }
+    }
+    const projects = s ? [this.project(s.projectId)] : [...this.projects.values()];
+    for (const p of projects) {
+      if (p.policy.budgetUSD > 0) uses.push({ scope: "project", id: p.id, period: month, spentUSD: this.monthSpend(p.id), capUSD: p.policy.budgetUSD, label: `${p.name} this month` });
+    }
+    const h = this.opts.hosted;
+    if (h && h.monthlyBudgetUSD > 0) uses.push({ scope: "hosted", id: "all", period: month, spentUSD: this.monthSpend(), capUSD: h.monthlyBudgetUSD, label: "the dashboard this month" });
+    return uses;
+  }
+
+  /** Alerts in effect right now, for the Today view. */
+  alerts(): Alert[] {
+    return currentAlerts(this.capUses()).sort((a, b) => b.fraction - a.fraction);
+  }
+
+  /** After spending in a session: say so in its chat the first time a cap passes 80% or 100%. */
+  private checkAlerts(s: SessionRecord): void {
+    const { fresh, fired } = newAlerts(this.capUses(s), this.alertsFired);
+    if (!fresh.length) return;
+    this.alertsFired = fired;
+    for (const a of fresh) {
+      s.messages.push({ role: "system", text: a.text, at: new Date().toISOString() });
+      this.emit("alert", { sessionId: s.id, projectId: s.projectId, level: a.level, scope: a.scope, text: a.text });
+    }
+    this.changed(s.id);
   }
 
   /** USD spent in the current calendar month (UTC), for one project or all. */
