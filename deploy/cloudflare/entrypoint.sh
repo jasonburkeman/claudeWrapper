@@ -19,7 +19,33 @@ mkdir -p /workspace /tmp/claudewrapper
 chown -R cw:cw /workspace /tmp/claudewrapper
 
 cd /app
-# Run the web app slightly ahead of git and Claude Code for CPU, so it keeps answering (and passes the
-# dashboard's health check) while a big clone or a Claude turn is busy. If raising priority isn't
-# allowed, nice prints a warning and starts the app at normal priority.
-exec nice -n -5 runuser -u cw -- env HOME=/home/cw node --import tsx src/cli.ts serve --hosted --port 8080
+# The app runs under this small supervisor instead of replacing it, so the container (and its disk,
+# which holds the repo clones) outlives the app:
+#  - if the app exits or crashes, it is started again here;
+#  - SIGUSR2 from the Worker (container.signal) restarts only the app when it stops answering;
+#  - SIGTERM (Cloudflare stopping the container) is passed on so the app saves its state first.
+# The app runs slightly ahead of git and Claude Code for CPU (they run under `nice` themselves), so it
+# keeps answering the dashboard's health check while a clone or a Claude turn is busy. If raising
+# priority isn't allowed, nice prints a warning and starts the app at normal priority.
+# setpriv execs (unlike runuser, which stays as the parent), so $child is the app itself.
+child=0
+stopping=0
+stop_app() {
+  [ "$child" -gt 0 ] || return 0
+  kill -TERM "$child" 2>/dev/null || return 0
+  n=0
+  while kill -0 "$child" 2>/dev/null && [ $n -lt 20 ]; do sleep 0.25; n=$((n + 1)); done
+  kill -KILL "$child" 2>/dev/null || true
+}
+trap 'echo "[supervisor] restart requested: restarting the app (container and disk stay)" >&2; stop_app' USR2
+trap 'stopping=1; stop_app; exit 0' TERM INT
+while :; do
+  nice -n -5 setpriv --reuid=cw --regid=cw --init-groups env HOME=/home/cw node --import tsx src/cli.ts serve --hosted --port 8080 &
+  child=$!
+  # `wait` also returns when a trapped signal arrives; keep waiting until the app has really exited.
+  while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+  [ "$stopping" = 1 ] && exit 0
+  echo "[supervisor] app exited; starting it again in 2 s" >&2
+  child=0
+  sleep 2
+done

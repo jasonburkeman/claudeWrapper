@@ -14,7 +14,7 @@ Browser ─► Cloudflare Access (your email only)
 - **What's saved.** Projects, sessions, **chat history** and costs are saved in a **private R2 bucket** called `claudewrapper-state`.
   - The bucket has no public access, Cloudflare encrypts it at rest, and only this Worker can read it.
   - A rolling daily copy is kept under `backups/` in the same bucket.
-- **What's wiped.** The container's disk is wiped when it sleeps, which happens after 60 idle minutes. When you come back, it wakes in a few seconds. Repos are cloned again the next time you send a message, and Claude continues from your saved chat.
+- **What's wiped.** The container's disk is wiped when it sleeps, which happens after 60 idle minutes. When you come back, it wakes in a few seconds. Repos are cloned again the next time you send a message, and Claude continues from your saved chat. If the app inside the container stops answering, the dashboard restarts only the app, so your clones are kept; the whole container (and its disk) is restarted only if that doesn't help. To see when and why it last restarted, open `/cw-container-status`.
 - **Where the secrets live.** The container has **no secrets**. The Worker adds your Anthropic API key and GitHub token to the container's outgoing requests. The container can only reach Anthropic and GitHub.
 - **Spend cap.** Sends stop once this month's spend reaches **$50**. That is `CW_MONTHLY_BUDGET_USD` in `wrangler.jsonc`. Per-project budgets in the Policy box are enforced too.
 - **What's kept out of logs and commits.** Commit messages contain only the session id and turn number, never chat text. Logs contain no chat text or secrets.

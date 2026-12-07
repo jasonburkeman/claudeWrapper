@@ -180,6 +180,8 @@ async function cmdServeHosted(args: string[]): Promise<void> {
   const cfg = hostedConfigFromEnv();
   // Claude Code runs as a child of this process; keep the Worker's secret out of its environment.
   delete process.env.CW_UPSTREAM_SECRET;
+  // Claude Code runs at lower CPU priority than this app, so the app keeps answering (src/session.ts).
+  process.env.CW_CLAUDE_NICE ??= "15";
   const loaded = await pullState(cfg);
   const uploader = stateUploader(cfg);
   const port = Number(flag(args, "--port") ?? process.env.CW_PORT ?? 8080);

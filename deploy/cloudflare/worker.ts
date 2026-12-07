@@ -17,7 +17,7 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AccessError, verifyAccessJwt } from "./access";
-import { containerUrl, isSyncRequest, TIMED_OUT, withTimeout } from "./forward";
+import { containerUrl, isSyncRequest, restartPhrase, sleepMinutes, TIMED_OUT, withTimeout } from "./forward";
 
 export interface Env {
   DASH: DurableObjectNamespace<Dashboard>;
@@ -50,6 +50,10 @@ const HEALTH_WAIT_MS = 5_000;
 /** Before restarting a slow app: this many more health checks, this far apart (about 2 more minutes). */
 const HEALTH_RETRIES = 6;
 const HEALTH_RETRY_GAP_MS = 15_000;
+/** After asking the container to restart only the app (keeping its disk), how long to wait for it. */
+const APP_RESTART_WAIT_MS = 60_000;
+/** Signal the container's entrypoint treats as "restart the app, keep the container" (SIGUSR2). */
+const RESTART_APP_SIGNAL = 12;
 const STATE_HOST = "state.cw.internal";
 const STATE_KEY = "state.json";
 const MAX_STATE_BYTES = 50 * 1024 * 1024;
@@ -130,6 +134,8 @@ function deny(why: string): Response {
 
 export class Dashboard extends DurableObject<Env> {
   private booting: Promise<void> | null = null;
+  /** The sleep timer belongs to this object's instance: a restarted Durable Object starts without one. */
+  private sleepTimerSet = false;
 
   async fetch(request: Request): Promise<Response> {
     const secret = await this.secret();
@@ -160,6 +166,11 @@ export class Dashboard extends DurableObject<Env> {
         return new Response(`The dashboard is starting but didn't come up: ${msg}\nReload in a few seconds.\n`, { status: 503, headers: { "retry-after": "5", "content-type": "text/plain; charset=utf-8" } });
       }
     }
+    if (!this.sleepTimerSet) {
+      // Cloudflare stops the container soon after the Durable Object goes idle unless this is set,
+      // and it is lost whenever the Durable Object restarts. Set it again for this instance.
+      try { await container.setInactivityTimeout(sleepMinutes(this.env.SLEEP_AFTER_MINUTES) * 60_000); this.sleepTimerSet = true; } catch (e) { console.warn(`[dashboard] sleep timer: ${errText(e)}`); }
+    }
     const headers = new Headers(request.headers);
     headers.set("x-cw-upstream", secret);
     headers.delete("cf-access-jwt-assertion"); // the app doesn't need the login token
@@ -178,11 +189,39 @@ export class Dashboard extends DurableObject<Env> {
       await new Promise((done) => setTimeout(done, HEALTH_RETRY_GAP_MS));
     }
     if (await this.healthy(container)) return answer;
-    console.error(`[dashboard] app stopped answering (no reply in ${ANSWER_WAIT_MS / 1000} s, health check failed): restarting the container`);
     answer.catch(() => undefined);
-    await this.noteExit(`restarted by the dashboard: the app gave no answer in ${ANSWER_WAIT_MS / 1000} s and failed ${HEALTH_RETRIES + 1} health checks over about 2 minutes`);
+    // First restart only the app inside the container. The disk, and so the repo clones, survive that;
+    // restarting the whole container wipes them and the next message has to clone again.
+    if (await this.restartApp(container)) {
+      return new Response("The dashboard stopped responding, so its app was restarted (your repos were kept). Reload the page.\n", { status: 503, headers: { "retry-after": "5", "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
+    console.error(`[dashboard] app stopped answering (no reply in ${ANSWER_WAIT_MS / 1000} s, health check failed, app restart didn't help): restarting the container`);
+    await this.noteExit(`restarted by the dashboard: the app gave no answer in ${ANSWER_WAIT_MS / 1000} s, failed ${HEALTH_RETRIES + 1} health checks over about 2 minutes, and restarting only the app didn't help`);
     try { await container.destroy(); } catch (e) { console.warn(`[dashboard] restart: ${errText(e)}`); }
     return new Response("The dashboard stopped responding, so it is restarting. Reload in about a minute.\n", { status: 503, headers: { "retry-after": "30", "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+
+  /**
+   * Ask the entrypoint to restart only the app (deploy/cloudflare/entrypoint.sh), then wait for it to
+   * answer. Several stuck requests can reach this at once; they share one restart.
+   */
+  private appRestart: Promise<boolean> | null = null;
+  private restartApp(container: Container): Promise<boolean> {
+    this.appRestart ??= (async () => {
+      console.warn("[dashboard] app stopped answering: restarting only the app (the container and its disk stay)");
+      try { container.signal(RESTART_APP_SIGNAL); } catch (e) { console.warn(`[dashboard] app restart: ${errText(e)}`); return false; }
+      const history = (await this.ctx.storage.get<BootRecord[]>("boots")) ?? [];
+      const record: BootRecord = { at: new Date().toISOString(), why: "app restarted inside the container (it stopped answering); repo clones kept", version: this.env.CF_VERSION_METADATA?.id ?? "?", previousStop: null };
+      await this.ctx.storage.put("boots", [record, ...history].slice(0, 20));
+      const until = Date.now() + APP_RESTART_WAIT_MS;
+      await new Promise((done) => setTimeout(done, 3_000)); // let the old app go first
+      while (Date.now() < until) {
+        if (await this.healthy(container)) return true;
+        await new Promise((done) => setTimeout(done, 2_000));
+      }
+      return false;
+    })().finally(() => { this.appRestart = null; });
+    return this.appRestart;
   }
 
   /** True if the app answers /healthz within a few seconds. */
@@ -239,6 +278,8 @@ export class Dashboard extends DurableObject<Env> {
         // Only when the secret is set, so the picker can say "no key" otherwise. Egress swaps in the real one.
         ...(this.env.OPENROUTER_API_KEY ? { OPENROUTER_API_KEY: "sk-or-placeholder-added-by-worker" } : {}),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        // Fixed wording only (see restartPhrase): the app shows it if it has to clone a repo again.
+        CW_RESTART_REASON: restartPhrase(why, lastExit, sleepMinutes(this.env.SLEEP_AFTER_MINUTES)),
         DISABLE_AUTOUPDATER: "1",
       },
     });
@@ -248,8 +289,8 @@ export class Dashboard extends DurableObject<Env> {
       (e) => this.noteExit(`stopped: ${errText(e)}`),
     ).catch(() => undefined);
     if (this.env.CF_VERSION_METADATA?.id) await this.ctx.storage.put("bootedVersion", this.env.CF_VERSION_METADATA.id);
-    const minutes = Number(this.env.SLEEP_AFTER_MINUTES || 60);
-    await container.setInactivityTimeout(Math.min(Math.max(minutes, 5), 360) * 60_000);
+    await container.setInactivityTimeout(sleepMinutes(this.env.SLEEP_AFTER_MINUTES) * 60_000);
+    this.sleepTimerSet = true;
     // Wait until the app answers (cold start plus Node start-up).
     for (let i = 0; i < 120; i++) {
       try {
