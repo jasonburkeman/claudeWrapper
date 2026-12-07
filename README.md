@@ -106,3 +106,20 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."      # this window only
 npx tsx src/cli.ts route "rename this variable" --tier opus --context 150000   # dry run, no API call
 npx tsx src/cli.ts chat --cwd C:\dev\claudeWrapper
 ```
+
+### Agent mode: non-Claude models with tools (PC only)
+
+An OpenRouter model works on a task in a scratch copy of the project, with the wrapper's own tools. Read-only commands run freely; anything that runs code (including `npm test`) asks you first; spending asks you first with an estimate and stops at $1 per session and $5 per day. If the model gets stuck (tests fail twice in a row), Claude takes over in the same copy. At the end you see the changed files and choose whether to apply them. Design: [docs/agent-harness.md](docs/agent-harness.md).
+
+There is no `cw` command unless you build and link the package; run it with `npx tsx src/cli.ts` from the claudeWrapper folder (PowerShell):
+
+```powershell
+cd C:\Users\shock\Documents\projects\claudeWrapper
+git pull
+npm install
+npx tsx src/cli.ts agent --list-models                # models that can run as agents, cheapest first (no key needed)
+$env:OPENROUTER_API_KEY = "<your OpenRouter key>"     # this window only; the app never saves it
+npx tsx src/cli.ts agent "add a unit test for parseTier" --model <id from the list> --cwd C:\Users\shock\Documents\projects\claudeWrapper
+```
+
+The `--cwd` folder must be a git repository; its uncommitted changes aren't in the scratch copy. Options: `--max-steps N`, `--cap-session USD`, `--cap-day USD`, `--max-tier 0-3` (Haiku to Fable), `--override-floor` (lets an unrated model take security/schema work; printed in the output). Paid calls are logged to `%USERPROFILE%\.claudewrapper\paid-spend.jsonl`.

@@ -69,10 +69,19 @@ async function yes(rl: Interface, q: string): Promise<boolean> {
   return /^y(es)?$/i.test((await rl.question(q)).trim());
 }
 
+/** Models that can run as agents (tool calling on OpenRouter), cheapest output first. No key needed. */
+async function listAgentModels(all: boolean): Promise<void> {
+  const ms = (await new OpenRouter().models()).filter((m) => m.supportsTools && (all || m.featured)).sort((a, b) => a.outPerM - b.outPerM);
+  stdout.write(`Models that can run as agents${all ? "" : " (featured; --all for every one)"}, cheapest first. USD per 1M tokens in / out:\n`);
+  for (const m of ms) stdout.write(`  ${m.id.padEnd(48)} ${usd(m.inPerM).padStart(7)} / ${usd(m.outPerM).padEnd(7)} ${m.name}\n`);
+  stdout.write(`\nRun one:  npx tsx src/cli.ts agent "<task>" --model <id> --cwd <project folder>\n`);
+}
+
 export async function cmdAgent(args: string[]): Promise<void> {
+  if (args.includes("--list-models")) return listAgentModels(args.includes("--all"));
   const task = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--"));
   const modelId = flag(args, "--model");
-  if (!task || !modelId) throw new Error('usage: cw agent "<task>" --model <openrouter model id> [--cwd DIR] [--max-steps N] [--cap-session USD] [--cap-day USD]');
+  if (!task || !modelId) throw new Error('usage: npx tsx src/cli.ts agent "<task>" --model <openrouter model id> [--cwd DIR] [--max-steps N] [--cap-session USD] [--cap-day USD] [--max-tier T] [--override-floor]\n       npx tsx src/cli.ts agent --list-models [--all]     models that can run as agents, with prices');
   if (process.env.CW_WORKSPACE) throw new Error("agent mode runs on your PC only for now (docs/agent-harness.md, H5)");
   if (!process.env.OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY isn't set. PowerShell: $env:OPENROUTER_API_KEY = \"<your key>\" (this window only), then run again.");
   const cwd = flag(args, "--cwd") ?? process.cwd();
