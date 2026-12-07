@@ -233,23 +233,27 @@ export function externalSystemPrompt(projectName: string): string {
 }
 
 /**
- * Last part of the chat as plain turns, within a rough character budget.
+ * Last part of the chat as plain turns, within a rough character budget, and the older turns left out.
  *
  * The cut moves in steps of a third of the budget, not one message at a time, so the start of the
  * history (and the provider's prompt cache for it) stays the same for several turns in a row.
  */
-export function historyFor(messages: { role: string; text: string }[], maxChars = 60_000): ChatTurn[] {
-  const all = messages.filter((m) => (m.role === "user" || m.role === "assistant") && m.text.trim());
-  const total = all.reduce((n, m) => n + m.text.length, 0);
+export function historyCut(messages: { role: string; text: string }[], maxChars = 60_000): { turns: ChatTurn[]; dropped: ChatTurn[] } {
+  const all = messages.filter((m) => (m.role === "user" || m.role === "assistant") && m.text.trim())
+    .map((m) => ({ role: m.role as ChatTurn["role"], content: m.text }));
+  const total = all.reduce((n, m) => n + m.content.length, 0);
   let skip = 0;
   if (total > maxChars) {
     const step = Math.max(1, Math.floor(maxChars / 3));
     // Drop whole steps from the front: the cut only moves when the total crosses the next step.
     const drop = Math.ceil((total - maxChars) / step) * step;
     let seen = 0;
-    while (skip < all.length - 1 && seen < drop) seen += all[skip++]!.text.length;
+    while (skip < all.length - 1 && seen < drop) seen += all[skip++]!.content.length;
   }
-  const out: ChatTurn[] = all.slice(skip).map((m) => ({ role: m.role as ChatTurn["role"], content: m.text }));
-  while (out[0]?.role === "assistant") out.shift();
-  return out;
+  while (all[skip]?.role === "assistant") skip++;
+  return { turns: all.slice(skip), dropped: all.slice(0, skip) };
+}
+
+export function historyFor(messages: { role: string; text: string }[], maxChars = 60_000): ChatTurn[] {
+  return historyCut(messages, maxChars).turns;
 }
