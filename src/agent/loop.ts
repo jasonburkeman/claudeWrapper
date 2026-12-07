@@ -4,6 +4,7 @@
 import type { AgentMessage, ChatModel, Completion } from "./model.js";
 import { callCostUSD, type MoneyGuard } from "./money.js";
 import { TOOL_SPECS, type ToolBox, type ToolCallResult } from "./tools.js";
+import type { Effort, Tier } from "../models.js";
 
 export const AGENT_SYSTEM = `You are a coding agent working in a copy of the user's project. Use the tools to look around, make the change, and check it.
 - Read before you edit. Keep changes small and in the project's style.
@@ -35,13 +36,21 @@ export interface CheckpointInput {
   contextTokens: number;
 }
 
-/** Returns the model to continue with (the same one to stay), with a reason for the log. */
-export type Checkpoint = (c: CheckpointInput) => Promise<{ model: ChatModel; reason: string }>;
+/**
+ * What a checkpoint decides: keep going, switch to another model in this loop, or hand the task
+ * to Claude (Agent SDK) at a tier, in the same checkout.
+ */
+export type CheckpointDecision =
+  | { action: "stay"; reason: string }
+  | { action: "switch"; model: ChatModel; reason: string }
+  | { action: "handoff"; tier: Tier; effort: Effort; reason: string };
+
+export type Checkpoint = (c: CheckpointInput) => Promise<CheckpointDecision>;
 
 export interface ApprovalRequest {
   model: ChatModel;
-  /** "start": first paid call of the session; "more": the approved amount is used up. */
-  kind: "start" | "more";
+  /** "start": first paid call of the session; "more": the approved amount is used up; "switch": a checkpoint moved to this paid model. */
+  kind: "start" | "more" | "switch";
   spentUSD: number;
   approvedUSD: number;
   /** Most that can be approved without breaking a cap. */
@@ -61,6 +70,7 @@ export type AgentEvent =
   | { type: "tool-result"; name: string; result: ToolCallResult }
   | { type: "cost"; model: string; costUSD: number; sessionUSD: number }
   | { type: "checkpoint"; reason: CheckpointReason; from: string; to: string; why: string }
+  | { type: "checkpoint-stay"; reason: CheckpointReason; model: string; why: string }
   | { type: "stopped"; why: string };
 
 export interface AgentOptions {
@@ -84,7 +94,7 @@ export interface AgentOptions {
   history?: AgentMessage[];
 }
 
-export type AgentStatus = "done" | "answered" | "max-steps" | "declined" | "cap" | "aborted" | "error";
+export type AgentStatus = "done" | "answered" | "max-steps" | "declined" | "cap" | "aborted" | "error" | "handoff";
 
 export interface AgentResult {
   status: AgentStatus;
@@ -94,6 +104,8 @@ export interface AgentResult {
   model: string;
   messages: AgentMessage[];
   error?: string;
+  /** status "handoff": continue on Claude at this tier and effort. */
+  handoff?: { tier: Tier; effort: Effort; reason: string };
 }
 
 const TEST_CMD = /(^|\s)(npm( run)? test|npx (jest|vitest|mocha)|jest|vitest|mocha|pytest|go test|cargo test|dotnet test|node --test|tsx --test)\b/;
@@ -137,10 +149,12 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
   let sinceCheckpoint = 0;
   let pending: CheckpointReason | null = null;
   let askedOnce = false;
+  /** A checkpoint moved to a paid model: Bart approves that model before its first call. */
+  let switchedToPaid = false;
 
-  const end = (status: AgentStatus, summary: string, error?: string): AgentResult => {
-    if (status !== "done" && status !== "answered") emit({ type: "stopped", why: summary });
-    return { status, summary, steps: step, costUSD: cost, model: model.id, messages, ...(error ? { error } : {}) };
+  const end = (status: AgentStatus, summary: string, error?: string, handoff?: AgentResult["handoff"]): AgentResult => {
+    if (status !== "done" && status !== "answered" && status !== "handoff") emit({ type: "stopped", why: summary });
+    return { status, summary, steps: step, costUSD: cost, model: model.id, messages, ...(error ? { error } : {}), ...(handoff ? { handoff } : {}) };
   };
 
   let step = 0;
@@ -151,11 +165,18 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
     if (o.checkpoint && step > 0 && (pending || sinceCheckpoint >= every)) {
       const reason = pending ?? "periodic";
       const next = await o.checkpoint({ reason, step, model, signals: { ...signals }, contextTokens: approxTokens(messages) });
-      if (next.model.id !== model.id) {
+      if (next.action === "handoff") {
+        emit({ type: "checkpoint", reason, from: model.label, to: `Claude tier ${next.tier}`, why: next.reason });
+        return end("handoff", next.reason, undefined, { tier: next.tier, effort: next.effort, reason: next.reason });
+      }
+      if (next.action === "switch" && next.model.id !== model.id) {
         emit({ type: "checkpoint", reason, from: model.label, to: next.model.label, why: next.reason });
         model = next.model;
+        switchedToPaid = model.paid;
         signals.testFailStreak = 0;
         signals.repeatedError = 0;
+      } else {
+        emit({ type: "checkpoint-stay", reason, model: model.label, why: next.reason });
       }
       pending = null;
       sinceCheckpoint = 0;
@@ -165,15 +186,18 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
     if (model.paid) {
       const worst = model.price ? callCostUSD(model.price, approxTokens(messages), maxOut) : UNKNOWN_PRICE_CALL_USD;
       let v = o.guard.check(o.sessionId, worst);
+      if (v.ok && switchedToPaid) v = { ok: false, why: "needs-approval", approvedUSD: o.guard.approvedFor(o.sessionId), spentUSD: o.guard.spentInSession(o.sessionId) };
       while (!v.ok && v.why === "needs-approval") {
         const headroom = o.guard.headroom(o.sessionId);
         if (headroom < worst) { v = { ok: false, why: "session-cap", capUSD: o.guard.caps.perSessionUSD, spentUSD: v.spentUSD }; break; }
         const total = await o.approve({
-          model, kind: askedOnce ? "more" : "start", spentUSD: v.spentUSD, approvedUSD: v.approvedUSD, headroomUSD: headroom,
+          model, kind: switchedToPaid ? "switch" : askedOnce ? "more" : "start", spentUSD: v.spentUSD, approvedUSD: v.approvedUSD, headroomUSD: headroom,
           nextCallUSD: worst, estimate: o.estimate?.(model) ?? null,
         });
         askedOnce = true;
-        if (total === null || total <= v.approvedUSD) return end("declined", `Paused: spending on ${model.label} was not approved.`);
+        const wasSwitch = switchedToPaid;
+        switchedToPaid = false;
+        if (total === null || (total <= v.approvedUSD && !wasSwitch)) return end("declined", `Paused: spending on ${model.label} was not approved.`);
         o.guard.approve(o.sessionId, total);
         v = o.guard.check(o.sessionId, worst);
       }
