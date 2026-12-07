@@ -459,9 +459,11 @@ function renderPolicy() {
   const trimAtIn = h("input", { type: "number", step: "10000", min: "100000", value: p.policy.trimAtTokens ?? 120000, title: "Claude: summarize older turns once the conversation nears this many tokens (100,000 or more)." });
   const learnBox = h("div", { class: "muted small-text" });
   api("GET", `/api/projects/${p.id}/learning`).then((l) => {
-    if (!l.corrections) { learnBox.textContent = "Auto learns from your manual switches, pins and \"that's wrong\" replies. Nothing learned yet."; return; }
+    const results = l.outcomes ? ` Results so far (cheapest model that keeps passing gets used): ${l.results.join("; ")}.` : "";
+    if (!l.corrections && !l.outcomes) { learnBox.textContent = "Auto learns from your manual switches, pins and \"that's wrong\" replies, and from which model gets each kind of task right. Nothing learned yet."; return; }
     learnBox.replaceChildren(
-      `Auto has learned from ${l.corrections} correction${l.corrections === 1 ? "" : "s"}${l.adjustments.length ? ": " + l.adjustments.join("; ") : " (not enough in one direction to change anything yet)"}. `,
+      l.corrections ? `Auto has learned from ${l.corrections} correction${l.corrections === 1 ? "" : "s"}${l.adjustments.length ? ": " + l.adjustments.join("; ") : " (not enough in one direction to change anything yet)"}.` : "",
+      results, " ",
       h("a", { href: "#", onclick: (e) => { e.preventDefault(); guard(async () => {
         if (!window.confirm(`Forget what Auto learned in ${p.name}?`)) return;
         await api("DELETE", `/api/projects/${p.id}/learning`);

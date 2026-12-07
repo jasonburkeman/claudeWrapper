@@ -10,7 +10,8 @@ import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { compactWindow, DEFAULT_TRIM_AT, haikuSummarizer, MIN_COMPACT_WINDOW, withSummary, type Summarizer } from "./trim.js";
 import { costReport, type CostReport } from "./costs.js";
-import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
+import { addOutcome, describeOutcomes, outcomeShift, type Outcomes } from "./outcomes.js";
+import { addEvent, applyLearning, bias, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
 import { TestWatch } from "./agent/turnwatch.js";
 import { handoffBrief, loopCheckpoint, planStart, ratedTier } from "./agent/auto.js";
@@ -59,6 +60,8 @@ export interface Project {
   repo?: string | null;
   /** What Auto has learned from your manual switches and pushback in this project. */
   learned?: Learned;
+  /** Which Claude model passed or failed which kind of task here (src/outcomes.ts). */
+  outcomes?: Outcomes;
 }
 
 /** Hosted mode (src/hosted.ts): what the manager does differently in a Cloudflare container. */
@@ -100,6 +103,10 @@ export interface TurnRecord {
   classifierCostUSD?: number;
   /** A non-Claude model answered this turn (OpenRouter id). `tier` is then just the session's Claude tier. */
   externalModel?: string;
+  /** The last test run in this turn failed. */
+  testsFailed?: boolean;
+  /** Outcome learning: recorded once your next message (or a switch) shows how this turn went. */
+  outcome?: "pass" | "fail";
   /** Other models: what the provider's prompt cache saved on this turn, USD, when it said. */
   cacheSavedUSD?: number;
 }
@@ -639,15 +646,24 @@ export class SessionManager extends EventEmitter {
     // You said the last answer was wrong: Auto's pick for that kind of work was too low.
     const prev = s.turns[s.turns.length - 1];
     if (pushback && prev?.auto && prev.taskType && prev.tier < 3) this.learn(project, { taskType: prev.taskType, auto: prev.tier, chosen: (prev.tier + 1) as Tier, kind: "pushback" });
+    if (prev) this.recordOutcome(project, prev, prev.ok && !prev.testsFailed && !pushback);
     const recent = s.messages.filter((m) => m.role === "user").slice(-3).map((m) => m.text.replace(/\s+/g, " ").slice(0, 200));
     // Start checkpoint: the first message of a session always gets the Haiku check, not only when the rules are unsure.
     const smart = await smartClassify(text, recent, project.policy.smartAuto && r.pinned === null ? this.side : null, { force: s.turns.length === 0 });
-    const c = r.pinned === null ? applyLearning(smart, project.learned) : smart;
+    let c = r.pinned === null ? applyLearning(smart, project.learned) : smart;
     if (c.sessionFloor !== null) r.floor = (r.floor === null ? c.sessionFloor : Math.max(r.floor, c.sessionFloor)) as Tier;
     r.escalationSignal = pushback || r.escalationSignal;
+    // Outcome learning: the cheapest model that keeps passing this kind of work here. Auto only,
+    // only downward from Auto's pick, never below the floor, never on pushback.
+    let outcomeNote = "";
+    if (r.pinned === null && !pushback) {
+      const sh = outcomeShift(project.outcomes, c.taskType, c.tier, r.floorOverride ? null : r.floor, bias(project.learned, c.taskType).delta > 0);
+      // Results here back the pick, so the router acts on it rather than hedging to Sonnet.
+      if (sh.tier !== c.tier) { c = { ...c, tier: sh.tier, confidence: Math.max(c.confidence, 0.85) }; outcomeNote = sh.note ?? ""; }
+    }
 
     let d = route(r, c, this.routerConfig(s.projectId));
-    const notes = [c.by === "haiku" ? `Haiku check: ${c.why || c.taskType}` : "", "learned" in c && c.learned ? c.learned : ""].filter(Boolean);
+    const notes = [c.by === "haiku" ? `Haiku check: ${c.why || c.taskType}` : "", "learned" in c && c.learned ? c.learned : "", outcomeNote].filter(Boolean);
     if (notes.length) d = { ...d, reason: `${d.reason} (${notes.join("; ")})` };
     const floor = r.floorOverride ? null : r.floor;
     if (d.tier > project.policy.maxTier && (floor === null || floor <= project.policy.maxTier) && r.pinned === null) {
@@ -790,7 +806,10 @@ export class SessionManager extends EventEmitter {
         direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD + c.costUSD,
         cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
         taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD,
+        ...(watch.streak > 0 ? { testsFailed: true } : {}),
       };
+      // A checkpoint had to move this turn up: the model it started on didn't manage it.
+      if (ws.tier > d.tier) this.recordOutcome(project, { tier: d.tier, taskType: c.taskType }, false);
       s.turns.push(rec);
       s.costUSD += rec.costUSD;
       reply.effort = d.effort;
@@ -1276,8 +1295,18 @@ export class SessionManager extends EventEmitter {
   /** You moved a session off Auto's pick: remember it for that kind of work in this project. */
   private learnFromManual(s: SessionRecord, chosen: Tier, kind: LearnEvent["kind"]): void {
     const last = s.turns[s.turns.length - 1];
-    if (!last?.auto || !last.taskType || last.tier === chosen || s.parentId) return;
+    if (!last?.taskType || last.tier === chosen || s.parentId) return;
+    if (chosen > last.tier) this.recordOutcome(this.project(s.projectId), last, false); // you wanted a bigger model for it
+    if (!last.auto) return;
     this.learn(this.project(s.projectId), { taskType: last.taskType, auto: last.tier, chosen, kind });
+  }
+
+  /** Record how a Claude turn went, once. Other models and agent turns are left out. */
+  private recordOutcome(p: Project, t: Pick<TurnRecord, "tier" | "taskType"> & { outcome?: TurnRecord["outcome"]; externalModel?: string }, passed: boolean): void {
+    if (!t.taskType || t.externalModel || t.outcome) return;
+    if ("ok" in t) t.outcome = passed ? "pass" : "fail";
+    p.outcomes = addOutcome(p.outcomes, { at: new Date().toISOString(), taskType: t.taskType, tier: t.tier, passed });
+    this.save();
   }
 
   private learn(p: Project, e: Omit<LearnEvent, "at">): void {
@@ -1286,15 +1315,16 @@ export class SessionManager extends EventEmitter {
   }
 
   /** What Auto has learned in this project, for the Settings panel. */
-  learning(projectId: string): { corrections: number; adjustments: string[] } {
+  learning(projectId: string): { corrections: number; adjustments: string[]; outcomes: number; results: string[] } {
     const p = this.project(projectId);
-    return { corrections: p.learned?.events.length ?? 0, adjustments: describeLearning(p.learned) };
+    return { corrections: p.learned?.events.length ?? 0, adjustments: describeLearning(p.learned), outcomes: p.outcomes?.events.length ?? 0, results: describeOutcomes(p.outcomes) };
   }
 
   /** Forget what Auto learned in this project. */
   resetLearning(projectId: string): Project {
     const p = this.project(projectId);
     p.learned = { events: [] };
+    p.outcomes = { events: [] };
     this.changed();
     return p;
   }
