@@ -6,7 +6,7 @@
 //   results:  { role: "tool", tool_call_id, content: "<string>" }
 //   usage:    { prompt_tokens, completion_tokens, cost } (cost in USD credits)
 
-import { OPENROUTER_BASE } from "../providers.js";
+import { cacheUsage, needsCacheBreakpoint, OPENROUTER_BASE, routingSession, systemMessage } from "../providers.js";
 import type { ToolSpec } from "./tools.js";
 
 export interface ToolCall { id: string; name: string; arguments: string }
@@ -23,6 +23,16 @@ export interface Completion {
   outputTokens: number;
   /** What the provider says the call cost, USD. null when it didn't say. */
   costUSD: number | null;
+  /** Prompt tokens read from / written to the provider's cache, when it says. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+export interface CompleteOpts {
+  maxTokens: number;
+  signal?: AbortSignal;
+  /** Keeps a conversation on one provider so its prompt cache gets hits (OpenRouter session_id). */
+  sessionId?: string;
 }
 
 export interface Price { inPerM: number; outPerM: number }
@@ -35,7 +45,7 @@ export interface ChatModel {
   price: Price | null;
   /** True when calls cost real money (needs approval, counts against caps). */
   paid: boolean;
-  complete(messages: AgentMessage[], tools: ToolSpec[], opts: { maxTokens: number; signal?: AbortSignal }): Promise<Completion>;
+  complete(messages: AgentMessage[], tools: ToolSpec[], opts: CompleteOpts): Promise<Completion>;
 }
 
 /**
@@ -79,13 +89,13 @@ export class OpenRouterAgentModel implements ChatModel {
     private readonly fetchFn: typeof fetch = fetch,
   ) {}
 
-  async complete(messages: AgentMessage[], tools: ToolSpec[], opts: { maxTokens: number; signal?: AbortSignal }): Promise<Completion> {
+  async complete(messages: AgentMessage[], tools: ToolSpec[], opts: CompleteOpts): Promise<Completion> {
     const k = this.key();
     if (!k) throw new Error("No OpenRouter key set (OPENROUTER_API_KEY)");
     const r = await this.fetchFn(`${OPENROUTER_BASE}/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${k}`, "content-type": "application/json", "x-title": "claudeWrapper" },
-      body: JSON.stringify({ model: this.id, messages, tools, max_tokens: opts.maxTokens, usage: { include: true } }),
+      body: JSON.stringify({ model: this.id, messages: withCacheBreakpoint(this.id, messages), tools, max_tokens: opts.maxTokens, usage: { include: true }, ...routingSession(opts.sessionId) }),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (!r.ok) {
@@ -96,12 +106,20 @@ export class OpenRouterAgentModel implements ChatModel {
   }
 }
 
+/** The leading system message gets a cache breakpoint on models that only cache with one. */
+export function withCacheBreakpoint(modelId: string, messages: AgentMessage[]): unknown[] {
+  const first = messages[0];
+  if (first?.role !== "system" || !needsCacheBreakpoint(modelId)) return messages;
+  return [systemMessage(modelId, first.content), ...messages.slice(1)];
+}
+
 /** Parse an OpenAI-style chat completion body. Exported for tests. */
 export function parseCompletion(body: unknown): Completion {
   const b = body as {
     error?: { message?: string };
     choices?: { message?: { content?: string | null; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] } }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+    cache_discount?: number;
   };
   if (b?.error) throw new Error(`OpenRouter: ${b.error.message ?? "error"}`);
   const msg = b?.choices?.[0]?.message;
@@ -115,6 +133,7 @@ export function parseCompletion(body: unknown): Completion {
     inputTokens: b.usage?.prompt_tokens ?? 0,
     outputTokens: b.usage?.completion_tokens ?? 0,
     costUSD: typeof b.usage?.cost === "number" ? b.usage.cost : null,
+    ...cacheUsage(b.usage),
   };
 }
 

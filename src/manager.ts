@@ -21,7 +21,7 @@ import { applyToProject, closeScratch, createScratch, scratchStat, type Scratch 
 import { ToolBox, insideRoot } from "./agent/tools.js";
 import type { Classification } from "./classify.js";
 import type { TaskType } from "./classify.js";
-import { externalSystemPrompt, historyFor, type ExternalModel, type ExternalProvider } from "./providers.js";
+import { externalSystemPrompt, historyFor, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
@@ -95,6 +95,8 @@ export interface TurnRecord {
   classifierCostUSD?: number;
   /** A non-Claude model answered this turn (OpenRouter id). `tier` is then just the session's Claude tier. */
   externalModel?: string;
+  /** Other models: what the provider's prompt cache saved on this turn, USD, when it said. */
+  cacheSavedUSD?: number;
 }
 
 export interface ChatMessage {
@@ -993,10 +995,11 @@ export class SessionManager extends EventEmitter {
     const abort = new AbortController();
     this.externalAbort.set(s.id, abort);
     let ok = true;
-    let res = { text: "", inputTokens: 0, outputTokens: 0, costUSD: 0 };
+    let res: ExternalResult = { text: "", inputTokens: 0, outputTokens: 0, costUSD: 0 };
     try {
       res = await x.chat(ext.model, history, {
         system: externalSystemPrompt(project.name),
+        sessionId: s.id,
         signal: abort.signal,
         onDelta: (t) => {
           if (s.progress?.phase !== "writing") { s.progress = { phase: "writing", detail: "", since: new Date().toISOString() }; this.emit("progress", { sessionId: s.id, ...s.progress }); }
@@ -1012,8 +1015,10 @@ export class SessionManager extends EventEmitter {
     }
     const rec: TurnRecord = {
       at: new Date().toISOString(), tier: s.router.tier, effort: s.router.effort, reason: `other model: ${ext.label}`, switched: false,
-      direction: "none", handoff: null, tokens: { input: res.inputTokens, cacheRead: 0, cacheWrite: 0, output: res.outputTokens },
-      costUSD: res.costUSD, cacheHit: 0, ok, auto: false, externalModel: ext.model,
+      direction: "none", handoff: null,
+      tokens: { input: Math.max(0, res.inputTokens - (res.cacheReadTokens ?? 0) - (res.cacheWriteTokens ?? 0)), cacheRead: res.cacheReadTokens ?? 0, cacheWrite: res.cacheWriteTokens ?? 0, output: res.outputTokens },
+      costUSD: res.costUSD, cacheHit: res.inputTokens > 0 ? (res.cacheReadTokens ?? 0) / res.inputTokens : 0, ok, auto: false, externalModel: ext.model,
+      ...(res.cacheDiscountUSD !== undefined ? { cacheSavedUSD: res.cacheDiscountUSD } : {}),
     };
     s.turns.push(rec);
     s.costUSD += rec.costUSD;
@@ -1094,6 +1099,7 @@ export class SessionManager extends EventEmitter {
     const abort = new AbortController();
     this.externalAbort.set(s.id, abort);
     let cost = 0;
+    let agentTokens: TurnTokens | undefined;
     let ok = true;
     let taskType: TaskType | undefined;
     try {
@@ -1153,6 +1159,8 @@ export class SessionManager extends EventEmitter {
       });
       this.agentHistory.set(s.id, result.messages);
       cost += result.costUSD;
+      // Token counts let the Costs tab compare this turn with the top model; a Claude handoff adds cost without them.
+      if (result.status !== "handoff") agentTokens = result.tokens;
       if (result.steps > 0 || result.summary) shown().text = result.summary || reply.text || "(no reply)";
       ok = result.status === "done" || result.status === "answered" || result.status === "handoff";
       if (result.status === "handoff" && result.handoff) cost += await this.claudeInScratch(s, sc, result.handoff, handoffBrief(text, result.messages, ext.label, result.handoff.reason));
@@ -1169,14 +1177,15 @@ export class SessionManager extends EventEmitter {
     } finally {
       this.externalAbort.delete(s.id);
     }
-    return this.finishAgentTurn(s, ext, cost, ok, taskType);
+    return this.finishAgentTurn(s, ext, cost, ok, taskType, agentTokens);
   }
 
-  private finishAgentTurn(s: SessionRecord, ext: NonNullable<SessionRecord["external"]>, cost: number, ok: boolean, taskType?: TaskType): TurnRecord {
+  private finishAgentTurn(s: SessionRecord, ext: NonNullable<SessionRecord["external"]>, cost: number, ok: boolean, taskType?: TaskType, tokens: TurnTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }): TurnRecord {
+    const allIn = tokens.input + tokens.cacheRead + tokens.cacheWrite;
     const rec: TurnRecord = {
       at: new Date().toISOString(), tier: s.router.tier, effort: s.router.effort, reason: `agent: ${ext.label}`, switched: false,
-      direction: "none", handoff: null, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-      costUSD: cost, cacheHit: 0, ok, auto: false, externalModel: ext.model, ...(taskType ? { taskType } : {}),
+      direction: "none", handoff: null, tokens,
+      costUSD: cost, cacheHit: allIn > 0 ? tokens.cacheRead / allIn : 0, ok, auto: false, externalModel: ext.model, ...(taskType ? { taskType } : {}),
     };
     s.turns.push(rec);
     s.costUSD += cost;

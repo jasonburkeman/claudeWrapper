@@ -347,7 +347,7 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 
 /* Costs view */
 .costs-view { display: flex; flex-direction: column; gap: 14px; }
-.cost-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.cost-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
 .cost-tile .big { margin: 4px 0; }
 .day-chart { display: flex; align-items: flex-end; gap: 2px; height: 160px; padding-top: 8px; border-bottom: 1px solid var(--border); }
 .day-col { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: default; }

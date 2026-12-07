@@ -103,6 +103,8 @@ export interface AgentResult {
   costUSD: number;
   model: string;
   messages: AgentMessage[];
+  /** Tokens over all model calls; input excludes cached tokens. */
+  tokens: { input: number; cacheRead: number; cacheWrite: number; output: number };
   error?: string;
   /** status "handoff": continue on Claude at this tier and effort. */
   handoff?: { tier: Tier; effort: Effort; reason: string };
@@ -123,10 +125,16 @@ export function approxTokens(messages: AgentMessage[]): number {
   return Math.ceil(chars / 4);
 }
 
-/** Keep the conversation under budget: old tool output goes first, the latest 8 messages stay. */
+/**
+ * Keep the conversation under budget: old tool output goes first, the latest 8 messages stay.
+ * Once over budget it trims down to 70% in one go, so the start of the conversation (and the
+ * provider's prompt cache for it) then stays unchanged for several steps instead of shifting every call.
+ */
 export function trimHistory(messages: AgentMessage[], maxChars = TRIM_ABOVE_CHARS): void {
   let total = messages.reduce((s, m) => s + (m.content ?? "").length, 0);
-  for (let i = 0; i < messages.length - 8 && total > maxChars; i++) {
+  if (total <= maxChars) return;
+  const target = Math.floor(maxChars * 0.7);
+  for (let i = 0; i < messages.length - 8 && total > target; i++) {
     const m = messages[i]!;
     if (m.role !== "tool" || m.content.length < 400) continue;
     total -= m.content.length - 40;
@@ -144,6 +152,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
   const signals: Signals = { testFailStreak: 0, repeatedError: 0, refused: 0, testsGreen: false };
   let model = o.model;
   let cost = 0;
+  const tokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   let lastError = "";
   let lastText = "";
   let sinceCheckpoint = 0;
@@ -154,7 +163,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
 
   const end = (status: AgentStatus, summary: string, error?: string, handoff?: AgentResult["handoff"]): AgentResult => {
     if (status !== "done" && status !== "answered" && status !== "handoff") emit({ type: "stopped", why: summary });
-    return { status, summary, steps: step, costUSD: cost, model: model.id, messages, ...(error ? { error } : {}), ...(handoff ? { handoff } : {}) };
+    return { status, summary, steps: step, costUSD: cost, model: model.id, messages, tokens: { ...tokens }, ...(error ? { error } : {}), ...(handoff ? { handoff } : {}) };
   };
 
   let step = 0;
@@ -210,13 +219,18 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
     trimHistory(messages);
     let c: Completion;
     try {
-      c = await model.complete(messages, TOOL_SPECS, { maxTokens: maxOut, ...(o.signal ? { signal: o.signal } : {}) });
+      c = await model.complete(messages, TOOL_SPECS, { maxTokens: maxOut, sessionId: o.sessionId, ...(o.signal ? { signal: o.signal } : {}) });
     } catch (e) {
       if (o.signal?.aborted) return end("aborted", "Stopped by the user.");
       const msg = e instanceof Error ? e.message : String(e);
       return end("error", `${model.label} failed: ${msg.slice(0, 300)}`, msg);
     }
     sinceCheckpoint++;
+    const read = c.cacheReadTokens ?? 0, write = c.cacheWriteTokens ?? 0;
+    tokens.input += Math.max(0, c.inputTokens - read - write);
+    tokens.cacheRead += read;
+    tokens.cacheWrite += write;
+    tokens.output += c.outputTokens;
     if (model.paid) {
       const usd = c.costUSD ?? (model.price ? callCostUSD(model.price, c.inputTokens, c.outputTokens) : UNKNOWN_PRICE_CALL_USD);
       o.guard.record({ sessionId: o.sessionId, model: model.id, inputTokens: c.inputTokens, outputTokens: c.outputTokens, costUSD: usd });

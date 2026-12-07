@@ -32,16 +32,67 @@ export interface ChatTurn { role: "user" | "assistant"; content: string }
 
 export interface ExternalResult {
   text: string;
+  /** All prompt tokens, cached ones included (OpenRouter's prompt_tokens). */
   inputTokens: number;
   outputTokens: number;
   costUSD: number;
+  /** Prompt tokens read from / written to the provider's cache (prompt_tokens_details). */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** What caching saved on this call, USD (OpenRouter's cache_discount; negative when a write cost extra). */
+  cacheDiscountUSD?: number;
 }
 
 export interface ExternalProvider {
   /** False when no key is set: the picker says how to add one. */
   configured(): boolean;
   models(): Promise<ExternalModel[]>;
-  chat(model: string, messages: ChatTurn[], opts: { system: string; onDelta: (t: string) => void; signal?: AbortSignal }): Promise<ExternalResult>;
+  chat(model: string, messages: ChatTurn[], opts: ChatOpts): Promise<ExternalResult>;
+}
+
+export interface ChatOpts {
+  system: string;
+  onDelta: (t: string) => void;
+  signal?: AbortSignal;
+  /** The wrapper's session id: OpenRouter keeps the conversation on one provider so its prompt cache gets hits. */
+  sessionId?: string;
+}
+
+// ---------- prompt caching (openrouter.ai/docs/guides/best-practices/prompt-caching, checked Dec 2026) ----------
+// OpenAI, Grok, Moonshot, DeepSeek, Z.AI and Gemini 2.5+ cache automatically. Alibaba's Qwen models
+// below only cache with a cache_control breakpoint. Claude isn't offered through OpenRouter here.
+// Sticky routing: with session_id set, every request of a conversation goes to the same provider,
+// so its cache is the one that gets read.
+const EXPLICIT_CACHE = /^qwen\/(qwen3-max|qwen-plus|qwen3\.6-plus|qwen3-coder-plus|qwen3-coder-flash)(:|$)/;
+
+/** True when the model only caches with an explicit cache_control breakpoint. */
+export function needsCacheBreakpoint(modelId: string): boolean {
+  return EXPLICIT_CACHE.test(modelId);
+}
+
+/**
+ * The system message, with a cache breakpoint on it for models that need one. The system prompt is
+ * the stable start of every request, so it's where the cache pays. Plain string for everyone else.
+ */
+export function systemMessage(modelId: string, text: string): { role: "system"; content: string | { type: "text"; text: string; cache_control: { type: "ephemeral" } }[] } {
+  return needsCacheBreakpoint(modelId)
+    ? { role: "system", content: [{ type: "text", text, cache_control: { type: "ephemeral" } }] }
+    : { role: "system", content: text };
+}
+
+/** OpenRouter's session_id: at most 256 characters. */
+export function routingSession(id: string | undefined): { session_id: string } | Record<string, never> {
+  return id ? { session_id: id.slice(0, 256) } : {};
+}
+
+/** Cache figures from an OpenRouter usage block (and the response's cache_discount). */
+export function cacheUsage(u: unknown, discount?: unknown): Pick<ExternalResult, "cacheReadTokens" | "cacheWriteTokens" | "cacheDiscountUSD"> {
+  const d = (u as { prompt_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown } } | undefined)?.prompt_tokens_details;
+  const out: Pick<ExternalResult, "cacheReadTokens" | "cacheWriteTokens" | "cacheDiscountUSD"> = {};
+  if (typeof d?.cached_tokens === "number") out.cacheReadTokens = d.cached_tokens;
+  if (typeof d?.cache_write_tokens === "number") out.cacheWriteTokens = d.cache_write_tokens;
+  if (typeof discount === "number" && Number.isFinite(discount)) out.cacheDiscountUSD = discount;
+  return out;
 }
 
 /** Providers shown first. Claude is left out on purpose: it runs natively with tools. */
@@ -122,12 +173,12 @@ export class OpenRouter implements ExternalProvider {
     return models;
   }
 
-  async chat(model: string, messages: ChatTurn[], opts: { system: string; onDelta: (t: string) => void; signal?: AbortSignal }): Promise<ExternalResult> {
+  async chat(model: string, messages: ChatTurn[], opts: ChatOpts): Promise<ExternalResult> {
     if (!this.configured()) throw new Error("No OpenRouter key set");
     const r = await this.fetchFn(`${OPENROUTER_BASE}/chat/completions`, {
       method: "POST",
       headers: { ...this.headers(), "content-type": "application/json" },
-      body: JSON.stringify({ model, stream: true, messages: [{ role: "system", content: opts.system }, ...messages] }),
+      body: JSON.stringify({ model, stream: true, messages: [systemMessage(model, opts.system), ...messages], ...routingSession(opts.sessionId) }),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (!r.ok || !r.body) {
@@ -145,6 +196,7 @@ export class OpenRouter implements ExternalProvider {
         res.inputTokens = u.prompt_tokens ?? res.inputTokens;
         res.outputTokens = u.completion_tokens ?? res.outputTokens;
         res.costUSD = typeof u.cost === "number" ? u.cost : res.costUSD;
+        Object.assign(res, cacheUsage(u, c.cache_discount));
       }
     }
     return res;
@@ -167,7 +219,7 @@ export class DemoProvider implements ExternalProvider {
       { id: "meta-llama/llama-demo", name: "Llama (demo)", provider: "meta-llama", contextLength: 128_000, inPerM: 0.1, outPerM: 0.3, featured: true },
     ];
   }
-  async chat(model: string, messages: ChatTurn[], opts: { onDelta: (t: string) => void }): Promise<ExternalResult> {
+  async chat(model: string, messages: ChatTurn[], opts: ChatOpts): Promise<ExternalResult> {
     const last = messages[messages.length - 1]?.content ?? "";
     const text = `(${model}, simulated) You said: ${last.slice(0, 120)}`;
     for (const w of text.match(/\S+\s*/g) ?? []) opts.onDelta(w);
@@ -180,17 +232,24 @@ export function externalSystemPrompt(projectName: string): string {
   return `You are a general assistant inside a developer's command center, chatting about the project "${projectName}". In this chat you have no tools: you cannot read or change files, run commands, or browse. If the user needs that, say they can switch the model back to Claude (Auto). Earlier assistant turns in this conversation may have come from other models.`;
 }
 
-/** Last part of the chat as plain turns, within a rough character budget. */
+/**
+ * Last part of the chat as plain turns, within a rough character budget.
+ *
+ * The cut moves in steps of a third of the budget, not one message at a time, so the start of the
+ * history (and the provider's prompt cache for it) stays the same for several turns in a row.
+ */
 export function historyFor(messages: { role: string; text: string }[], maxChars = 60_000): ChatTurn[] {
-  const out: ChatTurn[] = [];
-  let used = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]!;
-    if ((m.role !== "user" && m.role !== "assistant") || !m.text.trim()) continue;
-    if (used + m.text.length > maxChars && out.length) break;
-    used += m.text.length;
-    out.unshift({ role: m.role, content: m.text });
+  const all = messages.filter((m) => (m.role === "user" || m.role === "assistant") && m.text.trim());
+  const total = all.reduce((n, m) => n + m.text.length, 0);
+  let skip = 0;
+  if (total > maxChars) {
+    const step = Math.max(1, Math.floor(maxChars / 3));
+    // Drop whole steps from the front: the cut only moves when the total crosses the next step.
+    const drop = Math.ceil((total - maxChars) / step) * step;
+    let seen = 0;
+    while (skip < all.length - 1 && seen < drop) seen += all[skip++]!.text.length;
   }
+  const out: ChatTurn[] = all.slice(skip).map((m) => ({ role: m.role as ChatTurn["role"], content: m.text }));
   while (out[0]?.role === "assistant") out.shift();
   return out;
 }

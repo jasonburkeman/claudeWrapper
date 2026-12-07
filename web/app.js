@@ -704,6 +704,7 @@ function renderCosts() {
   // Fetch when missing or more than 15 seconds old; live updates redraw this view often.
   if (!c || Date.now() - (S.costsAt || 0) > 15_000) loadCosts().catch((e) => toast(e.message));
   if (!c) { box.replaceChildren(h("p", { class: "muted" }, "Loading…")); return; }
+  const cacheShare = (b) => (b.promptTokens > 0 ? `${Math.round((b.cacheReadTokens / b.promptTokens) * 100)}%` : "–");
   const pct = (b) => (b.topUSD > 0 ? ` (${Math.round((b.savedUSD / b.topUSD) * 100)}%)` : "");
   const tile = (label, value, note) => h("div", { class: "card cost-tile" }, h("div", { class: "muted small-text" }, label), h("div", { class: "big" }, value), note ? h("div", { class: "muted small-text" }, note) : "");
   const t = c.totals;
@@ -711,7 +712,8 @@ function renderCosts() {
     tile("Today", usd(t.todayUSD)),
     tile("This month", usd(t.monthUSD), "calendar month, UTC"),
     tile("All time", usd(t.spentUSD), `${t.turns} turns`),
-    tile(`Saved vs ${c.topModel}`, usd(t.savedUSD) + pct(t), `all on ${c.topModel}: ${usd(t.topUSD)}`));
+    tile(`Saved vs ${c.topModel}`, usd(t.savedUSD) + pct(t), `all on ${c.topModel}: ${usd(t.topUSD)}`),
+    tile("Saved by prompt cache", usd(t.cacheSavedUSD), `${cacheShare(t)} of prompt tokens read from cache`));
 
   // Spend per day: one series, so one color and no legend; hover a bar for the numbers.
   const max = Math.max(...c.byDay.map((d) => d.spentUSD), 0);
@@ -731,13 +733,14 @@ function renderCosts() {
 
   const table = (title, first, rows) => h("div", { class: "card" }, h("h3", {}, title),
     h("table", { class: "cost-table" },
-      h("thead", {}, h("tr", {}, h("th", {}, first), h("th", {}, "Spend"), h("th", {}, "Turns"), h("th", {}, `On ${c.topModel}`), h("th", {}, "Saved"))),
+      h("thead", {}, h("tr", {}, h("th", {}, first), h("th", {}, "Spend"), h("th", {}, "Turns"), h("th", { title: "Share of prompt tokens read from the prompt cache" }, "Cached"), h("th", {}, `On ${c.topModel}`), h("th", {}, "Saved"))),
       h("tbody", {}, ...rows.sort((a, b) => b[1].spentUSD - a[1].spentUSD).map(([name, b, onclick]) => h("tr", onclick ? { onclick, class: "clickable" } : {},
-        h("td", {}, name), h("td", {}, usd(b.spentUSD)), h("td", {}, String(b.turns)), h("td", { class: "muted" }, usd(b.topUSD)), h("td", {}, usd(b.savedUSD) + pct(b)))))));
+        h("td", {}, name), h("td", {}, usd(b.spentUSD)), h("td", {}, String(b.turns)), h("td", { class: "muted" }, cacheShare(b)), h("td", { class: "muted" }, usd(b.topUSD)), h("td", {}, usd(b.savedUSD) + pct(b)))))));
   const projName = (id) => st.projects.find((p) => p.id === id)?.name ?? "(removed project)";
   const notes = [
     `"Saved" re-prices each turn's own tokens at ${c.topModel}'s list price (prices ${st.priceTable}). It assumes ${c.topModel} would have used the same tokens, so it's an estimate.`,
     c.claudeBilled ? "Claude is billed to an API key here, so Claude costs are real charges." : "Claude runs on your plan sign-in here, so Claude costs are list-price value, not charges. Other models (OpenRouter) are real charges.",
+    "Prompt cache: Claude Code caches Claude's prompts itself. For other models the app keeps each chat on one OpenRouter provider and keeps the start of the history steady, so the provider's cache gets hits.",
     t.turnsWithoutTokens ? `${t.turnsWithoutTokens} agent-mode turns have no token counts and are left out of the savings.` : "",
   ].filter(Boolean);
   box.replaceChildren(h("div", { class: "costs-view" },

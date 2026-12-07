@@ -19,6 +19,7 @@ export interface CostTurn {
   taskType?: TaskType;
   classifierCostUSD?: number;
   externalModel?: string;
+  cacheSavedUSD?: number;
 }
 
 export interface CostSession { projectId: string; turns: CostTurn[] }
@@ -48,7 +49,13 @@ export function turnSavings(t: CostTurn): { topUSD: number; savedUSD: number } |
   return { topUSD, savedUSD: topUSD - ran };
 }
 
-export interface Bucket { spentUSD: number; turns: number; topUSD: number; savedUSD: number }
+export interface Bucket {
+  spentUSD: number; turns: number; topUSD: number; savedUSD: number;
+  /** Prompt tokens sent, and how many of them were read from the prompt cache. */
+  promptTokens: number; cacheReadTokens: number;
+  /** What the prompt cache saved, USD (reads at the cache price, minus the extra for writes). */
+  cacheSavedUSD: number;
+}
 export interface DayBucket extends Bucket { day: string; byModel: Record<string, number> }
 
 export interface CostReport {
@@ -62,7 +69,19 @@ export interface CostReport {
   byDay: DayBucket[];
 }
 
-const empty = (): Bucket => ({ spentUSD: 0, turns: 0, topUSD: 0, savedUSD: 0 });
+const empty = (): Bucket => ({ spentUSD: 0, turns: 0, topUSD: 0, savedUSD: 0, promptTokens: 0, cacheReadTokens: 0, cacheSavedUSD: 0 });
+
+/**
+ * What the prompt cache saved on a turn, USD. Claude: cache reads at the read price instead of the
+ * input price, less the 25% extra paid to write the cache. Other models: what OpenRouter reported.
+ */
+export function cacheSaved(t: CostTurn): number {
+  if (t.externalModel) return t.cacheSavedUSD ?? 0;
+  const k = t.tokens;
+  const ctx = k.input + k.cacheRead + k.cacheWrite;
+  const inP = inputPrice(t.tier, ctx);
+  return (k.cacheRead * (inP - MODELS[t.tier].cacheRead) - k.cacheWrite * (cacheWriteRate(t.tier, ctx) - inP)) / 1e6;
+}
 
 /** Local calendar day for a time, given the browser's Date.getTimezoneOffset(). */
 export function localDay(at: string | number, tzOffsetMin: number): string {
@@ -91,6 +110,9 @@ export function costReport(sessions: CostSession[], opts: { tzOffsetMin?: number
   const add = (b: Bucket, t: CostTurn, sv: ReturnType<typeof turnSavings>) => {
     b.spentUSD += t.costUSD;
     b.turns += 1;
+    b.promptTokens += t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite;
+    b.cacheReadTokens += t.tokens.cacheRead;
+    b.cacheSavedUSD += cacheSaved(t);
     if (sv) { b.topUSD += sv.topUSD; b.savedUSD += sv.savedUSD; }
   };
 
