@@ -129,6 +129,7 @@ function render() {
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
   $("view-chat").classList.toggle("hidden", S.view !== "chat");
   document.body.classList.toggle("in-chat", S.view === "chat");
+  for (const v of ["today", "chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
   $("view-costs").classList.toggle("hidden", S.view !== "costs");
   $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
   renderProjects();
@@ -1114,13 +1115,39 @@ function renderChatView() {
     st.hosted ? h("span", {}, ` · month ${usd(st.hosted.monthSpend)} of ${usd(st.hosted.monthlyBudgetUSD)}`) : "",
     cs?.external ? h("span", { class: "muted" }, " · now on ", h("span", { class: "tier ext" }, cs.external.label), cs.external.agent ? " (agent)" : " (chat only)")
       : cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
+  renderRouteChip(p, cs);
   renderFeed();
   markChatSeen();
   const n = st.projects.length;
   $("cv-hint").textContent = !n ? "Add a project first (Settings › Clone & add, or + New on the left)."
-    : p ? `Sending to ${p.name}${running ? " (busy: you can still message other projects with @)" : ""}. Type @ to pick another project · Ctrl+K switches.`
+    : p ? `To ${p.name}${running ? " (busy: @ another project to use it meanwhile)" : ""} · type @ to switch project`
     : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
 }
+
+// The chip above the chat: "Auto · Sonnet medium · $0.04". Tapping it shows the model and effort
+// pickers and the cost breakdown, so they're one tap away without filling the screen.
+const ROUTE_KEY = "cw.routeOpen";
+function routeOpen() { try { return localStorage.getItem(ROUTE_KEY) === "1"; } catch { return false; } }
+function renderRouteChip(p, cs) {
+  const chip = $("cv-route");
+  const open = routeOpen();
+  $("cv-details").classList.toggle("hidden", !open);
+  chip.setAttribute("aria-expanded", String(open));
+  chip.disabled = !p;
+  const mode = cs?.external ? cs.external.label : cs?.router.pinned != null ? TIERS[cs.router.pinned] : "Auto";
+  const now = cs?.external ? null : cs?.turns.length ? cs.router.tier : null;
+  const effort = cs?.external ? null : cs?.effortPin ?? (cs?.turns.length ? cs.router.effort : null);
+  chip.replaceChildren(...[
+    h("span", { class: "rc-mode" }, mode),
+    mode === "Auto" && now !== null ? h("span", { class: `rc-tier tc${now}` }, TIERS[now]) : null,
+    effort ? h("span", { class: "rc-dim" }, effort) : null,
+    h("span", { class: "rc-cost" }, usd(cs?.costUSD ?? 0)),
+    h("span", { class: "rc-caret", "aria-hidden": "true" }, open ? "▴" : "▾")].filter(Boolean));
+}
+$("cv-route").onclick = () => {
+  try { localStorage.setItem(ROUTE_KEY, routeOpen() ? "0" : "1"); } catch { /* ignore */ }
+  renderChatView();
+};
 
 // Question cards from agent mode: spend, run a command, apply changes. One press answers it.
 function askCard(m, sessionId) {
@@ -1147,7 +1174,7 @@ function renderFeed() {
   const live = new Set();
   for (const sid of running.keys()) { const m = [...S.feed].reverse().find((x) => x.sessionId === sid && x.role === "assistant"); if (m) live.add(m); }
   for (const m of S.feed) {
-    if (m.role === "user" && lastProject && m.projectId !== lastProject) kids.push(h("div", { class: "proj-divider" }, h("span", {}, "now in ", projTag(m.projectId))));
+    if (m.role === "user" && m.projectId !== lastProject) kids.push(h("div", { class: "proj-divider" }, h("span", {}, lastProject ? "now in " : "", projTag(m.projectId))));
     if (m.role === "user") lastProject = m.projectId;
     if (m.role === "system" && m.ask) { kids.push(h("div", { class: "msg system ask" }, projTag(m.projectId), " ", askCard(m, m.sessionId))); continue; }
     if (m.role === "system") { kids.push(h("div", { class: "msg system" }, projTag(m.projectId), " ", m.text)); continue; }
@@ -1158,7 +1185,7 @@ function renderFeed() {
           m.model ? h("span", { class: "tier ext" }, m.model) : m.tier !== undefined ? h("span", { class: `tier t${m.tier}` }, TIERS[m.tier]) : null,
           m.effort ? h("span", {}, m.effort) : null,
           typeof m.costUSD === "number" ? h("span", {}, usd(m.costUSD)) : null)
-      : h("div", { class: "meta" }, projTag(m.projectId));
+      : null;
     kids.push(h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` }, meta,
       m.role === "assistant" && m.steps?.length ? h("details", { class: "steps", open: streaming ? "" : null },
         h("summary", {}, `${m.steps.length} step${m.steps.length === 1 ? "" : "s"}`), h("ol", {}, ...m.steps.map((t) => h("li", {}, t)))) : null,
