@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { compactWindow, DEFAULT_TRIM_AT, haikuSummarizer, MIN_COMPACT_WINDOW, withSummary, type Summarizer } from "./trim.js";
 import { costReport, type CostReport } from "./costs.js";
 import { currentAlerts, newAlerts, type Alert, type CapUse } from "./alerts.js";
@@ -27,9 +26,9 @@ import type { TaskType } from "./classify.js";
 import { externalSystemPrompt, historyCut, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
-import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
+import { defaultQuery, seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
 import { pathKey } from "./discover.js";
-import { insideWorkspace } from "./hosted.js";
+import { insideWorkspace, workBranch } from "./hosted.js";
 import type { SyncSnapshot } from "./sync.js";
 import { messagesAfter, transcriptToChat, type ReadTranscript } from "./transcript.js";
 
@@ -79,6 +78,8 @@ export interface HostedOptions {
   afterTurn?: (dir: string, sessionId: string, turn: number) => Promise<{ ok: boolean; note: string } | null>;
   /** Text that rebuilds context from the saved chat after a restart. */
   recap?: (messages: ChatMessage[]) => string;
+  /** Why the container last started, in plain words (from the Worker), for the re-clone note. */
+  restartReason?: string | null;
 }
 
 export interface TurnRecord {
@@ -240,8 +241,8 @@ export class SessionManager extends EventEmitter {
   ) {
     super();
     // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
-    this.side = opts.sideClassifier !== undefined ? opts.sideClassifier : queryFn ? null : haikuClassifier(sdkQuery as unknown as QueryFn);
-    this.summarizer = opts.summarizer !== undefined ? opts.summarizer : queryFn ? null : haikuSummarizer(sdkQuery as unknown as QueryFn);
+    this.side = opts.sideClassifier !== undefined ? opts.sideClassifier : queryFn ? null : haikuClassifier(defaultQuery);
+    this.summarizer = opts.summarizer !== undefined ? opts.summarizer : queryFn ? null : haikuSummarizer(defaultQuery);
     this.load();
   }
 
@@ -631,7 +632,7 @@ export class SessionManager extends EventEmitter {
     const project = this.project(s.projectId);
     const hosted = this.opts.hosted;
     if (hosted && project.path && !isDir(project.path) && project.repo && hosted.reclone) {
-      s.messages.push({ role: "system", text: `Cloning ${project.repo} again (the server restarted, so its copy was cleared). This session's earlier work is picked up from its cw/ branch on GitHub.`, at: new Date().toISOString() });
+      s.messages.push({ role: "system", text: recloneNote(project.repo, s.id, hosted.restartReason ?? null), at: new Date().toISOString() });
       s.progress = { phase: "cloning", detail: project.repo, since: new Date().toISOString() };
       this.emit("progress", { sessionId: s.id, ...s.progress });
       this.changed(s.id);
@@ -1693,4 +1694,13 @@ export function otherModelsNote(missed: ChatMessage[], text: string, maxChars = 
   let body = lines.join("\n\n");
   if (body.length > maxChars) body = `…${body.slice(-maxChars)}`;
   return `<other-models>\nWhile you were away, the user chatted with other models in this conversation:\n\n${body}\n</other-models>\n\n${text}`;
+}
+
+/**
+ * Shown once when a hosted session's repo has to be cloned again: the container's disk is wiped
+ * whenever the container stops (it slept, a new version was deployed, or it stopped responding).
+ */
+export function recloneNote(repo: string, sessionId: string, reason: string | null): string {
+  const why = reason?.trim() ? reason.trim() : "the dashboard restarted since your last message";
+  return `Getting ${repo} ready again: ${why}, and a restart clears the dashboard's copy of the repo. This usually takes a few seconds. Earlier changes from this chat are on its ${workBranch(sessionId)} branch on GitHub and carry on from there.`;
 }

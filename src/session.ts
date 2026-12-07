@@ -7,6 +7,7 @@
 //   Query.setModel(model)                     model for subsequent responses (streaming input only)
 //   Query.applyFlagSettings({ effortLevel })  effort mid-session (streaming input only)
 
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   query as sdkQuery,
@@ -19,6 +20,30 @@ import { MODELS, type Effort, type Tier } from "./models.js";
 import type { HandoffMode } from "./router.js";
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => Query;
+
+/**
+ * Hosted mode sets CW_CLAUDE_NICE (see cli.ts). Claude Code processes then start at that much lower
+ * CPU priority than the dashboard itself. On the container's half CPU, two Claude Code processes
+ * starting at once (the Haiku check and the session) used to starve the web app for minutes; the
+ * dashboard then failed its health checks and was restarted, which wiped the clone it had just made.
+ */
+export function claudeNice(env: NodeJS.ProcessEnv = process.env): number | null {
+  const n = Number(env.CW_CLAUDE_NICE);
+  return Number.isInteger(n) && n > 0 && n <= 19 ? n : null;
+}
+
+/** Agent SDK options that run Claude Code under `nice` when claudeNice() is set; otherwise none. */
+export function gentleSpawnOptions(env: NodeJS.ProcessEnv = process.env): Pick<Options, "spawnClaudeCodeProcess"> {
+  const n = claudeNice(env);
+  if (n === null) return {};
+  return {
+    spawnClaudeCodeProcess: ({ command, args, cwd, env: childEnv, signal }) =>
+      spawn("nice", ["-n", String(n), command, ...args], { cwd, env: childEnv, signal, stdio: ["pipe", "pipe", "pipe"] }),
+  };
+}
+
+/** The real Agent SDK query(), with gentleSpawnOptions() applied. */
+export const defaultQuery: QueryFn = (params) => sdkQuery({ ...params, options: { ...gentleSpawnOptions(), ...params.options } });
 
 export interface SessionOptions {
   cwd: string;
@@ -133,7 +158,7 @@ export class WrappedSession extends EventEmitter {
     this.tier = opts.tier;
     this.effort = opts.effort;
     this.compactWindow = opts.compactWindow ?? null;
-    this.queryFn = opts.queryFn ?? (sdkQuery as QueryFn);
+    this.queryFn = opts.queryFn ?? defaultQuery;
     this.q = this.queryFn({
       prompt: this.input,
       options: {

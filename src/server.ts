@@ -89,6 +89,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         },
         afterTurn: (dir, sessionId, turn) => pushWork(dir, sessionId, turn, hosted.git),
         recap: (messages) => recapFromMessages(messages),
+        restartReason: hosted.restartReason ?? null,
       },
     } : {}),
   });

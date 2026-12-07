@@ -30,6 +30,8 @@ export interface HostedConfig {
   upstreamSecret: string | null;
   /** Local copy of the state while the container runs. */
   localStatePath: string;
+  /** Why the container last started, in plain words (the Worker sets CW_RESTART_REASON). */
+  restartReason?: string | null;
 }
 
 export function hostedConfigFromEnv(env: NodeJS.ProcessEnv = process.env): HostedConfig {
@@ -40,7 +42,14 @@ export function hostedConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hoste
     monthlyBudgetUSD: Number.isFinite(budget) && budget > 0 ? budget : 50,
     upstreamSecret: env.CW_UPSTREAM_SECRET || null,
     localStatePath: resolve(env.CW_LOCAL_STATE || "/tmp/claudewrapper/state.json"),
+    restartReason: plainReason(env.CW_RESTART_REASON),
   };
+}
+
+/** A short, single-line reason from the Worker, or null. Anything odd is dropped rather than shown. */
+export function plainReason(v: string | undefined): string | null {
+  const t = (v ?? "").trim();
+  return t && t.length <= 160 && /^[A-Za-z0-9 ,.'()-]+$/.test(t) ? t : null;
 }
 
 /** True when `p` is the workspace itself or a folder inside it. */
