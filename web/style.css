@@ -344,3 +344,18 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 .ask-card.answered { opacity: .75; }
 .ask-card .opts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .badge.agent { font-size: 11px; margin-left: 6px; padding: 0 5px; border-radius: 6px; border: 1px solid currentColor; opacity: .8; }
+
+/* Costs view */
+.costs-view { display: flex; flex-direction: column; gap: 14px; }
+.cost-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.cost-tile .big { margin: 4px 0; }
+.day-chart { display: flex; align-items: flex-end; gap: 2px; height: 160px; padding-top: 8px; border-bottom: 1px solid var(--border); }
+.day-col { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: default; }
+.day-col:hover { background: var(--chip); }
+.day-bar { width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; }
+.day-axis { display: flex; justify-content: space-between; margin-top: 4px; }
+.cost-table td:not(:first-child), .cost-table th:not(:first-child) { text-align: right; }
+.cost-table tr.clickable { cursor: pointer; }
+.cost-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
+.cost-tables .card { overflow-x: auto; }
+.cost-table { width: 100%; }
