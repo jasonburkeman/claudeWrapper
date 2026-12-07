@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { DemoProvider, historyFor, OpenRouter, sseChunks, toModels } from "../src/providers.ts";
+import { DemoProvider, historyFor, isChatModel, OpenRouter, sseChunks, toModels } from "../src/providers.ts";
 import { otherModelsNote, SessionManager } from "../src/manager.ts";
 import { mockQuery, mockSettings } from "../src/mock.ts";
 import type { QueryFn } from "../src/session.ts";
@@ -30,6 +30,19 @@ test("toModels: drops Claude (runs natively) and variable-price routers; prices 
   assert.equal(ms[0]!.featured, true);
   assert.equal(ms[1]!.featured, false);
   assert.deepEqual(toModels({ nope: 1 }), []);
+});
+
+test("toModels: leaves out batch-only variants and models that don't chat in text", () => {
+  const ms = toModels({ data: [
+    { id: "deepseek/deepseek-v4-flash-0731:batch", name: "batch", pricing: { prompt: "0.00000005", completion: "0.00000014" }, supported_parameters: ["tools"] },
+    { id: "deepseek/deepseek-v4-flash-0731", name: "chat", pricing: { prompt: "0.0000001", completion: "0.0000003" }, supported_parameters: ["tools"] },
+    { id: "qwen/qwen-x:free", name: "free", pricing: { prompt: "0", completion: "0" } },
+    { id: "someco/image-gen", name: "image", pricing: { prompt: "0", completion: "0" }, architecture: { input_modalities: ["text"], output_modalities: ["image"] } },
+  ] });
+  assert.deepEqual(ms.map((m) => m.id).sort(), ["deepseek/deepseek-v4-flash-0731", "qwen/qwen-x:free"]);
+  assert.equal(ms.find((m) => m.id.startsWith("deepseek"))!.supportsTools, true);
+  assert.equal(isChatModel("openai/gpt-6.1-terra:batch"), false);
+  assert.equal(isChatModel("openai/gpt-6.1-terra:online"), true);
 });
 
 test("sseChunks: handles split lines, comments and [DONE]", async () => {
