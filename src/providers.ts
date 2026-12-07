@@ -52,8 +52,9 @@ export function toModels(data: unknown): ExternalModel[] {
   if (!Array.isArray(list)) return [];
   const out: ExternalModel[] = [];
   for (const raw of list) {
-    const m = raw as { id?: unknown; name?: unknown; context_length?: unknown; pricing?: { prompt?: unknown; completion?: unknown }; supported_parameters?: unknown };
+    const m = raw as { id?: unknown; name?: unknown; context_length?: unknown; pricing?: { prompt?: unknown; completion?: unknown }; supported_parameters?: unknown; architecture?: { input_modalities?: unknown; output_modalities?: unknown } };
     if (typeof m.id !== "string" || m.id.startsWith("anthropic/")) continue;
+    if (!isChatModel(m.id, m.architecture)) continue;
     const inP = Number(m.pricing?.prompt), outP = Number(m.pricing?.completion);
     if (!Number.isFinite(inP) || !Number.isFinite(outP) || inP < 0 || outP < 0) continue; // "-1" = variable pricing (routers)
     out.push({
@@ -68,6 +69,18 @@ export function toModels(data: unknown): ExternalModel[] {
     });
   }
   return out.sort((a, b) => Number(b.featured) - Number(a.featured) || a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
+}
+
+/**
+ * Can this model answer /chat/completions with text? Leaves out batch-only variants (":batch" ids
+ * answer HTTP 404 "cannot be used with the chat/completions endpoint") and models that don't take
+ * or don't produce text (image, audio or embedding only).
+ */
+export function isChatModel(id: string, arch?: { input_modalities?: unknown; output_modalities?: unknown }): boolean {
+  const variant = id.includes(":") ? id.slice(id.lastIndexOf(":") + 1).toLowerCase() : "";
+  if (variant === "batch" || variant === "async") return false;
+  const has = (v: unknown) => !Array.isArray(v) || v.includes("text");
+  return has(arch?.input_modalities) && has(arch?.output_modalities);
 }
 
 /** Parse an SSE body into chunks. Tolerates comments (": OPENROUTER PROCESSING") and split lines. */
