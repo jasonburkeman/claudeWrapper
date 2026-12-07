@@ -29,6 +29,8 @@ export interface SessionOptions {
   queryFn?: QueryFn;
   /** Extra SDK options (e.g. persistSession: false for the connection test). */
   extra?: Partial<Options>;
+  /** Claude Code's autoCompactWindow: compact (summarize older turns) once the context nears this many tokens. null = Claude Code's default. */
+  compactWindow?: number | null;
 }
 
 export interface TurnUsage {
@@ -54,6 +56,8 @@ export type SessionEvent =
   | { type: "turn-end"; ok: boolean; text: string; costUSD: number; usage: TurnUsage[]; turn: TurnTokens }
   | { type: "model"; tier: Tier; effort: Effort; reason: string }
   | { type: "interrupted" }
+  /** Claude Code summarized older turns to make room (context trimming). */
+  | { type: "compacted"; trigger: "manual" | "auto"; preTokens: number; postTokens: number | null }
   | { type: "closed" };
 
 /** Minimal async queue used as the streaming prompt. */
@@ -107,6 +111,8 @@ export class WrappedSession extends EventEmitter {
   totalCostUSD = 0;
   /** Prompt size of the latest main-thread request (input + cache read + cache write). */
   contextTokens = 0;
+  /** Auto-compact window in effect, null = Claude Code's default. */
+  compactWindow: number | null;
   private turnTokens: TurnTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
   private input = new InputQueue();
@@ -126,6 +132,7 @@ export class WrappedSession extends EventEmitter {
     this.opts = opts;
     this.tier = opts.tier;
     this.effort = opts.effort;
+    this.compactWindow = opts.compactWindow ?? null;
     this.queryFn = opts.queryFn ?? (sdkQuery as QueryFn);
     this.q = this.queryFn({
       prompt: this.input,
@@ -137,6 +144,7 @@ export class WrappedSession extends EventEmitter {
         includePartialMessages: true, // stream text as Claude writes it, not only when a message is complete
         stderr: (d: string) => { this.stderrTail = (this.stderrTail + d).slice(-4000); },
         ...(opts.extra ?? {}),
+        ...(this.compactWindow ? { settings: { ...(typeof opts.extra?.settings === "object" ? opts.extra.settings : {}), autoCompactWindow: this.compactWindow } } : {}),
         ...(resumeFrom ? { resume: resumeFrom.sessionId, forkSession: resumeFrom.fork } : {}),
       },
     });
@@ -177,6 +185,13 @@ export class WrappedSession extends EventEmitter {
     await this.q.applyFlagSettings({ effortLevel: effort });
     this.effort = effort;
     this.emitEvent({ type: "model", tier: this.tier, effort, reason });
+  }
+
+  /** Change when Claude Code compacts this conversation (null = its default). */
+  async setCompactWindow(tokens: number | null): Promise<void> {
+    if (tokens === this.compactWindow) return;
+    await this.q.applyFlagSettings({ autoCompactWindow: tokens });
+    this.compactWindow = tokens;
   }
 
   /** Force stop: interrupt the running turn (D3). The SDK closes open tool calls itself. */
@@ -230,6 +245,10 @@ export class WrappedSession extends EventEmitter {
         this.turnTokens.output += u.output_tokens ?? 0;
       }
       this.emitEvent({ type: "message", message: m });
+      if (m.type === "system" && m.subtype === "compact_boundary") {
+        const md = (m as { compact_metadata?: { trigger?: "manual" | "auto"; pre_tokens?: number; post_tokens?: number } }).compact_metadata;
+        this.emitEvent({ type: "compacted", trigger: md?.trigger ?? "auto", preTokens: md?.pre_tokens ?? 0, postTokens: md?.post_tokens ?? null });
+      }
       if (m.type === "result") {
         // total_cost_usd is cumulative across turns in streaming-input sessions.
         const turnCost = Math.max(0, m.total_cost_usd - this.lastCumulativeCost);
@@ -272,7 +291,7 @@ export class WrappedSession extends EventEmitter {
     if (!this.sessionId) throw new Error("no session id yet; cannot build a summary handoff");
     const summary = await this.writeHandoffSummary();
     await this.close();
-    const next = new WrappedSession({ ...this.opts, tier, effort: this.effort });
+    const next = new WrappedSession({ ...this.opts, tier, effort: this.effort, compactWindow: this.compactWindow });
     next.emitEvent({ type: "model", tier, effort: this.effort, reason: `summary handoff: ${reason}` });
     next.pendingSeed = summary;
     return next;

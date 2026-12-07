@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { compactWindow, DEFAULT_TRIM_AT, haikuSummarizer, MIN_COMPACT_WINDOW, withSummary, type Summarizer } from "./trim.js";
 import { costReport, type CostReport } from "./costs.js";
 import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
@@ -21,7 +22,7 @@ import { applyToProject, closeScratch, createScratch, scratchStat, type Scratch 
 import { ToolBox, insideRoot } from "./agent/tools.js";
 import type { Classification } from "./classify.js";
 import type { TaskType } from "./classify.js";
-import { externalSystemPrompt, historyFor, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
+import { externalSystemPrompt, historyCut, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
 import { seedMessage, WrappedSession, type QueryFn, type TurnTokens } from "./session.js";
@@ -40,6 +41,10 @@ export interface Policy {
   budgetUSD: number;
   /** Ask Haiku how hard a message is when the free rules aren't sure (fractions of a cent per check). */
   smartAuto: boolean;
+  /** Context trimming (src/trim.ts): summarize older turns so each turn sends fewer tokens. */
+  trimContext: boolean;
+  /** Claude: compact once the conversation nears this many tokens (at least 100K). */
+  trimAtTokens: number;
 }
 
 export interface Project {
@@ -157,6 +162,8 @@ export interface SessionRecord {
   seenUpTo?: number;
   /** Chat with a non-Claude model (plain chat, no tools). null/absent = Claude. */
   external?: { model: string; label: string; agent?: boolean } | null;
+  /** Other models: summary of the older chat turns that no longer fit (the first `upTo` of them). */
+  externalSummary?: { upTo: number; text: string } | null;
   /** messages[from..] were exchanged with other models; Claude's next turn is told about them. */
   claudeMissedFrom?: number | null;
 }
@@ -200,7 +207,7 @@ interface Persisted {
   synced?: SyncSnapshot | null;
 }
 
-export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, smartAuto: true };
+export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, smartAuto: true, trimContext: true, trimAtTokens: DEFAULT_TRIM_AT };
 
 const PUSHBACK = /\b(that'?s wrong|still (failing|broken|wrong)|doesn'?t work|not working|same error|try again)\b/i;
 
@@ -217,17 +224,19 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; external?: ExternalProvider | null; claudePaid?: () => boolean;
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; summarizer?: Summarizer | null; external?: ExternalProvider | null; claudePaid?: () => boolean;
       /** Agent mode for non-Claude models (PC only): their own tools in a scratch checkout, with the money guard. */
       agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null } = {},
   ) {
     super();
     // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
     this.side = opts.sideClassifier !== undefined ? opts.sideClassifier : queryFn ? null : haikuClassifier(sdkQuery as unknown as QueryFn);
+    this.summarizer = opts.summarizer !== undefined ? opts.summarizer : queryFn ? null : haikuSummarizer(sdkQuery as unknown as QueryFn);
     this.load();
   }
 
   private readonly side: SideClassifier | null;
+  private readonly summarizer: Summarizer | null;
   private externalAbort = new Map<string, AbortController>();
   /** Agent mode: open scratch checkouts and conversation per session (not saved; a restart starts fresh). */
   private scratches = new Map<string, Scratch>();
@@ -670,6 +679,8 @@ export class SessionManager extends EventEmitter {
       await ws.setTier(d.tier, d.reason);
       await ws.setEffort(d.effort, d.reason);
     }
+    // The floor or the setting may have changed since the session started.
+    await ws.setCompactWindow(this.compactFor(s)).catch(() => undefined);
     if (ws.pendingSeed) {
       outgoing = seedMessage(ws.pendingSeed, text);
       ws.pendingSeed = null;
@@ -701,7 +712,13 @@ export class SessionManager extends EventEmitter {
     let streamed = 0; // characters already shown from partial messages for the current assistant message
     const watch = new TestWatch();
     const onEvent = (e: unknown) => {
-      const ev = e as { type: string; message?: SdkLike };
+      const ev = e as { type: string; message?: SdkLike; preTokens?: number; postTokens?: number | null };
+      if (ev.type === "compacted") {
+        const k = (n: number) => `${Math.round(n / 1000)}K`;
+        s.messages.push({ role: "system", at: new Date().toISOString(), text: `Context trimmed: Claude Code summarized the older turns (${k(ev.preTokens ?? 0)}${ev.postTokens ? ` → ${k(ev.postTokens)}` : ""} tokens), so each turn from here sends less. Turn this off under Settings › Trim long chats.` });
+        this.changed(s.id);
+        return;
+      }
       const m = ev.message;
       if (ev.type !== "message" || !m) return;
       if (m.type === "system" && m.subtype === "init") progress("thinking");
@@ -986,7 +1003,23 @@ export class SessionManager extends EventEmitter {
     s.status = "running";
     s.messages.push({ role: "user", text, at: new Date().toISOString() });
     s.seenUpTo = s.messages.length;
-    const history = historyFor(s.messages);
+    const cut = historyCut(s.messages);
+    const history = cut.turns;
+    let system = externalSystemPrompt(project.name);
+    let summaryCost = 0;
+    if (cut.dropped.length && project.policy.trimContext) {
+      // Older turns fell out of the budget: fold them into a summary (kept, and redone only when the cut moves).
+      const have = s.externalSummary;
+      if (this.summarizer && (!have || have.upTo < cut.dropped.length)) {
+        s.progress = { phase: "thinking", detail: "summarizing older turns", since: new Date().toISOString() };
+        this.emit("progress", { sessionId: s.id, ...s.progress });
+        const fresh = have && have.upTo <= cut.dropped.length ? cut.dropped.slice(have.upTo) : cut.dropped;
+        const r = await this.summarizer(have && have.upTo <= cut.dropped.length ? have.text : null, fresh).catch(() => null);
+        if (r) { s.externalSummary = { upTo: cut.dropped.length, text: r.text }; summaryCost = r.costUSD; }
+      }
+      // A summary that covers more than was dropped (the chat got shorter?) is still about older turns: keep using it.
+      system = withSummary(system, s.externalSummary?.text);
+    }
     const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), model: ext.label };
     s.messages.push(reply);
     s.progress = { phase: "thinking", detail: "", since: new Date().toISOString() };
@@ -998,7 +1031,7 @@ export class SessionManager extends EventEmitter {
     let res: ExternalResult = { text: "", inputTokens: 0, outputTokens: 0, costUSD: 0 };
     try {
       res = await x.chat(ext.model, history, {
-        system: externalSystemPrompt(project.name),
+        system,
         sessionId: s.id,
         signal: abort.signal,
         onDelta: (t) => {
@@ -1017,7 +1050,7 @@ export class SessionManager extends EventEmitter {
       at: new Date().toISOString(), tier: s.router.tier, effort: s.router.effort, reason: `other model: ${ext.label}`, switched: false,
       direction: "none", handoff: null,
       tokens: { input: Math.max(0, res.inputTokens - (res.cacheReadTokens ?? 0) - (res.cacheWriteTokens ?? 0)), cacheRead: res.cacheReadTokens ?? 0, cacheWrite: res.cacheWriteTokens ?? 0, output: res.outputTokens },
-      costUSD: res.costUSD, cacheHit: res.inputTokens > 0 ? (res.cacheReadTokens ?? 0) / res.inputTokens : 0, ok, auto: false, externalModel: ext.model,
+      costUSD: res.costUSD + summaryCost, cacheHit: res.inputTokens > 0 ? (res.cacheReadTokens ?? 0) / res.inputTokens : 0, ok, auto: false, externalModel: ext.model,
       ...(res.cacheDiscountUSD !== undefined ? { cacheSavedUSD: res.cacheDiscountUSD } : {}),
     };
     s.turns.push(rec);
@@ -1448,9 +1481,15 @@ export class SessionManager extends EventEmitter {
       : s.importedFrom
         ? { sessionId: s.importedFrom, fork: true }
         : undefined;
-    const ws = new WrappedSession({ cwd: p.path || process.cwd(), tier, effort, ...(this.queryFn ? { queryFn: this.queryFn } : {}) }, resumeFrom);
+    const ws = new WrappedSession({ cwd: p.path || process.cwd(), tier, effort, compactWindow: this.compactFor(s), ...(this.queryFn ? { queryFn: this.queryFn } : {}) }, resumeFrom);
     this.live.set(s.id, ws);
     return ws;
+  }
+
+  /** Claude Code's auto-compact window for this session: the project's setting, off under a security/schema floor. */
+  private compactFor(s: SessionRecord): number | null {
+    const floor = s.router.floorOverride ? null : s.router.floor;
+    return compactWindow(this.project(s.projectId).policy, floor !== null);
   }
 
   private async replace(s: SessionRecord, ws: WrappedSession, tier: Tier, mode: HandoffMode, reason: string): Promise<WrappedSession> {
@@ -1523,6 +1562,8 @@ function sanitizePolicy(p: Policy): Policy {
     maxTier: Math.round(num(p.maxTier, 0, 3, 3)) as Tier,
     budgetUSD: num(p.budgetUSD, 0, 1e6, 0),
     smartAuto: p.smartAuto !== false,
+    trimContext: p.trimContext !== false,
+    trimAtTokens: Math.round(num(p.trimAtTokens, MIN_COMPACT_WINDOW, 1_000_000, DEFAULT_TRIM_AT)),
   };
 }
 

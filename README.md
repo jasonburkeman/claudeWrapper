@@ -56,6 +56,7 @@ What's in it:
 - **Sessions:** model, effort, status, cache hit rate, cost and the last routing decision for each session.
 - **Session view:** chat, per-turn table (tokens, cache hit, cost), and controls: **Force stop**, **Switch…** (shows the cost of full history vs a summary first), **Set pin**, **Sub-session…** (runs one task on another model and posts the result back), **Override floor** (lifts the security/schema rule for that session; logged).
 - **Costs:** spend today, this month and all time; spend per day (7, 30 or 90 days); spend per project, model and kind of work; and "Saved vs Fable": what the same tokens would have cost on the top model (an estimate). On the plan sign-in, Claude costs are list-price value, not charges.
+- **Trim long chats** (Settings, on by default): Claude Code summarizes older turns once a Claude conversation nears 120K tokens (you can set 100K or more), instead of near the full window, so later turns send fewer tokens. Off automatically during security and schema work. For other models, turns that no longer fit get a short Haiku summary instead of being dropped; if the summary fails, the chat goes on without it.
 
 Live state is saved to `%USERPROFILE%\.claudewrapper\state.json` (chat text only for projects with "Save transcripts" on). Demo mode keeps nothing.
 

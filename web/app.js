@@ -455,6 +455,8 @@ function renderPolicy() {
   const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
   const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
   const smartIn = h("input", { type: "checkbox", checked: p.policy.smartAuto !== false, style: "width:auto", title: "When the quick rules aren't sure how hard a message is, Haiku takes a look first (a fraction of a cent)." });
+  const trimIn = h("input", { type: "checkbox", checked: p.policy.trimContext !== false, style: "width:auto", title: "Long chats: older turns are summarized so each new turn sends fewer tokens. Claude Code does it for Claude (not during security or schema work); Haiku does it for other models." });
+  const trimAtIn = h("input", { type: "number", step: "10000", min: "100000", value: p.policy.trimAtTokens ?? 120000, title: "Claude: summarize older turns once the conversation nears this many tokens (100,000 or more)." });
   const learnBox = h("div", { class: "muted small-text" });
   api("GET", `/api/projects/${p.id}/learning`).then((l) => {
     if (!l.corrections) { learnBox.textContent = "Auto learns from your manual switches, pins and \"that's wrong\" replies. Nothing learned yet."; return; }
@@ -481,12 +483,14 @@ function renderPolicy() {
     field("Budget (USD)", budgetIn),
     field("Save transcripts", logIn),
     field("Haiku checks hard messages", smartIn),
+    field("Trim long chats", trimIn),
+    field("Trim Claude at (tokens)", trimAtIn),
     learnBox,
     h("p", { class: "muted small-text" }, "Security and schema work always gets Opus or higher, even above the highest auto model."),
     h("button", { class: "btn small", onclick: () => guard(async () => {
       await api("PATCH", `/api/projects/${p.id}`, {
         path: pathIn.value, logTranscripts: logIn.checked,
-        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked },
+        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked, trimContext: trimIn.checked, trimAtTokens: Number(trimAtIn.value) },
       });
       toast("Policy saved");
       await refresh();
