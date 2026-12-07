@@ -25,6 +25,13 @@ function recording(sent: string[]): QueryFn {
   };
 }
 
+// Git on Windows usually has core.autocrlf=true globally, which turns "one\n" into "one\r\n" on
+// checkout. These tests are about branches, not line endings: turn it off for every git they start.
+process.env.GIT_CONFIG_COUNT = "1";
+process.env.GIT_CONFIG_KEY_0 = "core.autocrlf";
+process.env.GIT_CONFIG_VALUE_0 = "false";
+const text = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } });
 
 test("workspace check: only the workspace and folders inside it", () => {
@@ -323,9 +330,9 @@ test("after a re-clone, the session continues on its cw/ branch so earlier work 
   // Restart: fresh clone of the default branch, then resume.
   const fresh = join(root, "fresh");
   git(root, "clone", "-q", "-b", "main", remote, fresh);
-  assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "one\n");
+  assert.equal(text(join(fresh, "a.txt")), "one\n");
   assert.equal(await resumeWorkBranch(fresh, sid), true);
-  assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "two\n");
+  assert.equal(text(join(fresh, "a.txt")), "two\n");
   // A session that never pushed stays on the default branch.
   const other = join(root, "other");
   git(root, "clone", "-q", "-b", "main", remote, other);
