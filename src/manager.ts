@@ -4,13 +4,20 @@
 import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
 import { TestWatch } from "./agent/turnwatch.js";
+import { handoffBrief, loopCheckpoint, planStart, ratedTier } from "./agent/auto.js";
+import { runAgent } from "./agent/loop.js";
+import type { AgentMessage, ChatModel } from "./agent/model.js";
+import { estimateTaskUSD, type MoneyGuard } from "./agent/money.js";
+import { MODEL_RATINGS } from "./agent/ratings.js";
+import { applyToProject, closeScratch, createScratch, scratchStat, type Scratch } from "./agent/scratch.js";
+import { ToolBox, insideRoot } from "./agent/tools.js";
 import type { Classification } from "./classify.js";
 import type { TaskType } from "./classify.js";
 import { externalSystemPrompt, historyFor, type ExternalModel, type ExternalProvider } from "./providers.js";
@@ -101,6 +108,16 @@ export interface ChatMessage {
   steps?: string[];
   /** Assistant replies from a non-Claude model: its display name. */
   model?: string;
+  /** A question for the user with buttons (agent mode): spend, a command, applying changes. */
+  ask?: AskCard;
+}
+
+export interface AskCard {
+  id: string;
+  kind: "spend" | "command" | "apply";
+  options: { id: string; label: string }[];
+  /** Option id the user picked, or "expired" when the app restarted or the turn was stopped. */
+  answer?: string;
 }
 
 export type SessionStatus = "idle" | "running" | "stopped";
@@ -136,7 +153,7 @@ export interface SessionRecord {
   /** Today view: messages[0..seenUpTo) have been seen by the user. Anything after a finished turn is "waiting". */
   seenUpTo?: number;
   /** Chat with a non-Claude model (plain chat, no tools). null/absent = Claude. */
-  external?: { model: string; label: string } | null;
+  external?: { model: string; label: string; agent?: boolean } | null;
   /** messages[from..] were exchanged with other models; Claude's next turn is told about them. */
   claudeMissedFrom?: number | null;
 }
@@ -197,7 +214,9 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; external?: ExternalProvider | null; claudePaid?: () => boolean } = {},
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; external?: ExternalProvider | null; claudePaid?: () => boolean;
+      /** Agent mode for non-Claude models (PC only): their own tools in a scratch checkout, with the money guard. */
+      agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null } = {},
   ) {
     super();
     // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
@@ -207,6 +226,11 @@ export class SessionManager extends EventEmitter {
 
   private readonly side: SideClassifier | null;
   private externalAbort = new Map<string, AbortController>();
+  /** Agent mode: open scratch checkouts and conversation per session (not saved; a restart starts fresh). */
+  private scratches = new Map<string, Scratch>();
+  private agentHistory = new Map<string, AgentMessage[]>();
+  /** Questions waiting for a button press: ask id → resolver. */
+  private asks = new Map<string, { sessionId: string; resolve: (answer: string) => void }>();
 
   // ---------- persistence ----------
 
@@ -232,6 +256,8 @@ export class SessionManager extends EventEmitter {
         s.status = "stopped";
         s.messages.push({ role: "system", text: "The dashboard restarted while Claude was working on this, so that message was cut off. Send it again to continue.", at: new Date().toISOString() });
       }
+      // Question cards can't be answered after a restart: their turn (and scratch copy) is gone.
+      for (const m of s.messages) if (m.ask && !m.ask.answer) m.ask.answer = "expired";
       s.router.turnsSinceSwitch ??= Infinity;
       s.claudeSessionId ??= null;
       s.importedFrom ??= null;
@@ -844,6 +870,7 @@ export class SessionManager extends EventEmitter {
     const ws = this.live.get(s.id);
     if (ws && s.status === "running") await ws.interrupt();
     this.externalAbort.get(s.id)?.abort();
+    for (const [id, a] of this.asks) if (a.sessionId === s.id) { this.asks.delete(id); a.resolve("expired"); }
     s.status = "stopped";
     s.messages.push({ role: "system", text: "Force stopped by user. If a file edit or command was running, check its result before continuing.", at: new Date().toISOString() });
     s.seenUpTo = s.messages.length; // the user stopped it, so there's nothing new to tell them
@@ -934,8 +961,12 @@ export class SessionManager extends EventEmitter {
       const m = (await x.models()).find((y) => y.id === model);
       if (!m) throw new HttpError(404, `model ${model} isn't offered`);
       if (!s.external && s.claudeMissedFrom == null) s.claudeMissedFrom = s.messages.length;
-      s.external = { model: m.id, label: m.name };
-      s.messages.push({ role: "system", text: `Now chatting with ${m.name} (plain chat: no tools, can't see or change files). Auto and the security floor apply only to Claude. Pick a Claude model or Auto to go back.`, at });
+      const project = this.project(s.projectId);
+      const agent = Boolean(this.opts.agent && m.supportsTools && project.path && isGitRepo(project.path));
+      s.external = { model: m.id, label: m.name, agent };
+      s.messages.push({ role: "system", at, text: agent
+        ? `Now working with ${m.name} in agent mode: it reads and edits a scratch copy of ${project.name} and asks before running commands or spending. Nothing reaches your folder until you press Apply. If it gets stuck, Claude takes over. Pick Auto to go back to Claude.`
+        : `Now chatting with ${m.name} (plain chat: no tools, can't see or change files${m.supportsTools && this.opts.agent ? "; agent mode needs the project folder to be a git repository" : ""}). Auto and the security floor apply only to Claude. Pick a Claude model or Auto to go back.` });
     }
     s.lastReason = s.external ? `other model: ${s.external.label}` : "back to Claude";
     this.changed(s.id);
@@ -943,6 +974,7 @@ export class SessionManager extends EventEmitter {
   }
 
   private async sendExternal(s: SessionRecord, text: string): Promise<TurnRecord> {
+    if (s.external?.agent && this.opts.agent) return this.sendAgent(s, text);
     const x = this.opts.external;
     const ext = s.external!;
     if (!x?.configured()) throw new HttpError(400, "Other models need an OpenRouter key. See Help › Other models.");
@@ -990,6 +1022,212 @@ export class SessionManager extends EventEmitter {
     s.lastReason = rec.reason;
     this.changed(s.id);
     return rec;
+  }
+
+  // ---------- agent mode (docs/agent-harness.md) ----------
+
+  /** Post a question with buttons in the chat and wait for the press. */
+  private askUser(s: SessionRecord, kind: AskCard["kind"], text: string, options: AskCard["options"]): Promise<string> {
+    const card: AskCard = { id: randomUUID(), kind, options };
+    s.messages.push({ role: "system", text, at: new Date().toISOString(), ask: card });
+    s.progress = { phase: "waiting", detail: "for you", since: new Date().toISOString() };
+    this.emit("progress", { sessionId: s.id, ...s.progress });
+    this.changed(s.id);
+    return new Promise((resolve) => this.asks.set(card.id, { sessionId: s.id, resolve: (a) => { card.answer = a; this.changed(s.id); resolve(a); } }));
+  }
+
+  /** A button was pressed on a question card. */
+  async answer(sessionId: string, askId: string, option: string): Promise<SessionRecord> {
+    const s = this.session(sessionId);
+    const msg = s.messages.find((m) => m.ask?.id === askId);
+    if (!msg?.ask) throw new HttpError(404, "no such question");
+    if (msg.ask.answer) throw new HttpError(409, "already answered");
+    if (!msg.ask.options.some((o) => o.id === option)) throw new HttpError(400, "not one of the options");
+    const waiting = this.asks.get(askId);
+    if (waiting) { this.asks.delete(askId); waiting.resolve(option); return s; }
+    if (msg.ask.kind === "apply") {
+      msg.ask.answer = option;
+      const sc = this.scratches.get(s.id);
+      if (!sc) { s.messages.push({ role: "system", text: "That scratch copy is gone (the app restarted). Its work is on its cw/agent- branch.", at: new Date().toISOString() }); this.changed(s.id); return s; }
+      if (s.status === "running") throw new HttpError(409, "the agent is still working; wait for it to finish");
+      let note: string;
+      try {
+        if (option === "apply") {
+          const { files } = applyToProject(sc);
+          note = `Applied ${files.length} file(s) to ${this.project(s.projectId).name}: ${files.slice(0, 8).join(", ")}${files.length > 8 ? ", …" : ""}. Nothing was committed; review with git diff.`;
+        } else {
+          note = `Not applied. The work is kept on branch ${sc.branch}.`;
+        }
+        closeScratch(sc, "agent work");
+      } catch (e) {
+        msg.ask.answer = undefined;
+        throw new HttpError(409, e instanceof Error ? e.message : String(e));
+      }
+      this.scratches.delete(s.id);
+      this.agentHistory.delete(s.id);
+      s.messages.push({ role: "system", text: note, at: new Date().toISOString() });
+      this.changed(s.id);
+      return s;
+    }
+    msg.ask.answer = "expired";
+    this.changed(s.id);
+    throw new HttpError(410, "this question expired (the app restarted or the turn was stopped)");
+  }
+
+  private async sendAgent(s: SessionRecord, text: string): Promise<TurnRecord> {
+    const project = this.project(s.projectId);
+    const ext = s.external!;
+    const agent = this.opts.agent!;
+    const model = await agent.model(ext.model);
+    if (!model) throw new HttpError(400, `${ext.label} can't run as an agent right now (check the OpenRouter key).`);
+    if (s.title === "New session") s.title = text.trim().slice(0, 60);
+    const at = () => new Date().toISOString();
+    const sys = (t: string) => { s.messages.push({ role: "system", text: t, at: at() }); this.changed(s.id); };
+    const usdS = (n: number) => `$${n < 0.1 ? n.toFixed(3) : n.toFixed(2)}`;
+    s.status = "running";
+    s.messages.push({ role: "user", text, at: at() });
+    s.seenUpTo = s.messages.length;
+    const progress = (phase: string, detail = "") => { s.progress = { phase, detail, since: at() }; this.emit("progress", { sessionId: s.id, ...s.progress }); };
+    progress("thinking");
+    this.changed(s.id);
+    const abort = new AbortController();
+    this.externalAbort.set(s.id, abort);
+    let cost = 0;
+    let ok = true;
+    let taskType: TaskType | undefined;
+    try {
+      // Start check (docs/agent-harness.md §3).
+      const recent = s.messages.filter((m) => m.role === "user").slice(-4, -1).map((m) => m.text.slice(0, 200));
+      const plan = await planStart(text, { maxTier: project.policy.maxTier, claudePaid: this.opts.claudePaid?.() ?? false, side: project.policy.smartAuto ? this.side : null, recent });
+      taskType = plan.assessment.taskType;
+      cost += plan.assessment.costUSD;
+      sys(`Start check: ${plan.line} You picked ${ext.label}.`);
+      if (plan.floor !== null && (ratedTier(MODEL_RATINGS, ext.model, taskType) ?? -1) < plan.floor && !s.router.floorOverride) {
+        sys(`Not run: ${taskType} work stays on ${MODELS[plan.floor].label} or above, and ${ext.label} isn't rated for it. Pick Auto to have Claude do it, or lift the floor for this session (logged).`);
+        ok = false;
+        return this.finishAgentTurn(s, ext, cost, ok, taskType);
+      }
+      let sc = this.scratches.get(s.id);
+      if (!sc) {
+        const created = createScratch(project.path, `${s.id.slice(0, 8)}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9_-]/g, ""));
+        sc = created;
+        this.scratches.set(s.id, sc);
+        sys(`Working in a scratch copy on branch ${sc.branch}${created.snapshot ? ", including your uncommitted changes" : ""}. Your folder changes only when you press Apply.`);
+      }
+      // The reply bubble appears with the model's first step, so it sits after any question cards before it.
+      const reply: ChatMessage = { role: "assistant", text: "", at: at(), model: ext.label, steps: [] };
+      const shown = () => { if (!s.messages.includes(reply)) { reply.at = at(); s.messages.push(reply); } return reply; };
+      const tools = new ToolBox(sc.dir, async (req) => {
+        const a = await this.askUser(s, "command", `${ext.label} wants to run: ${req.command}`, [
+          { id: "allow", label: "Allow once" }, { id: "allow-session", label: "Allow in this chat" }, { id: "deny", label: "Don't allow" }]);
+        progress("tool", req.command);
+        return a === "allow" || a === "allow-session" ? a : "deny";
+      });
+      const result = await runAgent({
+        sessionId: s.id, task: text, model, tools, guard: agent.guard, signal: abort.signal,
+        ...(this.agentHistory.has(s.id) ? { history: this.agentHistory.get(s.id)! } : {}),
+        estimate: (m) => estimateTaskUSD(m.price, plan.assessment.taskType),
+        checkpoint: loopCheckpoint({ plan, maxTier: project.policy.maxTier, userPicked: true }),
+        approve: async (r) => {
+          const suggest = Math.min(r.headroomUSD + r.spentUSD, Math.max(r.spentUSD + r.nextCallUSD, r.estimate?.high ?? 0.25, r.approvedUSD * 2));
+          const why = r.kind === "start" ? `${r.model.label} uses paid OpenRouter credits.` : r.kind === "switch" ? `A checkpoint moved this task to ${r.model.label}, which is paid.` : "The approved amount is used up.";
+          const est = r.estimate ? ` Estimate for this task ${usdS(r.estimate.low)}–${usdS(r.estimate.high)}.` : " Price unknown.";
+          const a = await this.askUser(s, "spend", `${why}${est} Spent ${usdS(r.spentUSD)} in this chat, ${usdS(agent.guard.spentToday())} of ${usdS(agent.guard.caps.perDayUSD)} today.`, [
+            { id: "approve", label: `Approve up to ${usdS(suggest)}` }, { id: "no", label: "Don't spend" }]);
+          progress("thinking");
+          return a === "approve" ? suggest : null;
+        },
+        onEvent: (e) => {
+          if (e.type === "text") { shown().text = e.text; this.emit("delta", { sessionId: s.id, text: "" }); }
+          if (e.type === "tool") {
+            let args: Record<string, unknown> = {};
+            try { args = JSON.parse(e.args) as Record<string, unknown>; } catch { /* shown by name only */ }
+            const step = describeAgentTool(e.name, args);
+            if (step) { shown().steps!.push(step); this.emit("step", { sessionId: s.id, text: step }); progress("tool", step); }
+          }
+          if (e.type === "cost") { shown().costUSD = (reply.costUSD ?? 0) + e.costUSD; }
+          if (e.type === "checkpoint") sys(`Checkpoint (${e.reason}): ${e.why}.`);
+          this.changed(s.id);
+        },
+      });
+      this.agentHistory.set(s.id, result.messages);
+      cost += result.costUSD;
+      if (result.steps > 0 || result.summary) shown().text = result.summary || reply.text || "(no reply)";
+      ok = result.status === "done" || result.status === "answered" || result.status === "handoff";
+      if (result.status === "handoff" && result.handoff) cost += await this.claudeInScratch(s, sc, result.handoff, handoffBrief(text, result.messages, ext.label, result.handoff.reason));
+      let stat = "";
+      try { stat = scratchStat(sc); } catch (e) { sys(`Couldn't list the changes: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`); }
+      if (stat && !abort.signal.aborted) {
+        const lines = stat.split("\n");
+        s.messages.push({ role: "system", at: at(), text: `Changes in the scratch copy (not in your folder yet):\n${lines.slice(-12).join("\n")}`,
+          ask: { id: randomUUID(), kind: "apply", options: [{ id: "apply", label: `Apply to ${project.name}` }, { id: "keep", label: "Keep on branch only" }] } });
+      }
+    } catch (e) {
+      ok = false;
+      if (!abort.signal.aborted) sys(`${ext.label} stopped: ${(e instanceof Error ? e.message : String(e)).slice(0, 400)}`);
+    } finally {
+      this.externalAbort.delete(s.id);
+    }
+    return this.finishAgentTurn(s, ext, cost, ok, taskType);
+  }
+
+  private finishAgentTurn(s: SessionRecord, ext: NonNullable<SessionRecord["external"]>, cost: number, ok: boolean, taskType?: TaskType): TurnRecord {
+    const rec: TurnRecord = {
+      at: new Date().toISOString(), tier: s.router.tier, effort: s.router.effort, reason: `agent: ${ext.label}`, switched: false,
+      direction: "none", handoff: null, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      costUSD: cost, cacheHit: 0, ok, auto: false, externalModel: ext.model, ...(taskType ? { taskType } : {}),
+    };
+    s.turns.push(rec);
+    s.costUSD += cost;
+    if (s.status === "running") s.status = "idle";
+    s.progress = null;
+    s.lastReason = rec.reason;
+    this.changed(s.id);
+    return rec;
+  }
+
+  /** A checkpoint handed the task to Claude: it continues in the same scratch copy; commands ask first. */
+  private async claudeInScratch(s: SessionRecord, sc: Scratch, h: { tier: Tier; effort: Effort; reason: string }, brief: string): Promise<number> {
+    const paid = this.opts.claudePaid?.() ?? false;
+    if (paid) {
+      const a = await this.askUser(s, "spend", `Hand this task to ${MODELS[h.tier].label}? This app's Claude is billed to an API key.`, [{ id: "approve", label: `Hand to ${MODELS[h.tier].label}` }, { id: "no", label: "Stop here" }]);
+      if (a !== "approve") return 0;
+    }
+    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier: h.tier, effort: h.effort, steps: [] };
+    s.messages.push(reply);
+    this.changed(s.id);
+    const ws = new WrappedSession({
+      cwd: sc.dir, tier: h.tier, effort: h.effort, permissionMode: "acceptEdits", ...(this.queryFn ? { queryFn: this.queryFn } : {}),
+      extra: {
+        persistSession: false,
+        canUseTool: async (name, input) => {
+          // Edits inside the copy are fine (acceptEdits); anything else asks, and nothing outside the copy.
+          const path = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : null;
+          if (path) { try { insideRoot(sc.dir, path); } catch { return { behavior: "deny", message: "Only files in this scratch copy can be used." }; } }
+          if (["Read", "Glob", "Grep", "LS"].includes(name)) return { behavior: "allow", updatedInput: input };
+          const what = name === "Bash" ? String(input.command ?? "") : `${name} ${JSON.stringify(input).slice(0, 160)}`;
+          const a = await this.askUser(s, "command", `${MODELS[h.tier].label} wants to run: ${what}`, [{ id: "allow", label: "Allow once" }, { id: "deny", label: "Don't allow" }]);
+          return a === "allow" ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The user said no." };
+        },
+      },
+    });
+    ws.on("event", (e: { type: string; message?: SdkLike }) => {
+      const m = e.type === "message" ? e.message : undefined;
+      if (m?.type !== "assistant" || m.parent_tool_use_id) return;
+      for (const b of m.message?.content ?? []) {
+        if (b.type === "text" && b.text) reply.text += b.text;
+        if (b.type === "tool_use") { const step = describeTool(b.name ?? "tool", b.input ?? {}, sc.dir); reply.steps!.push(step); this.emit("step", { sessionId: s.id, text: step }); }
+      }
+      this.changed(s.id);
+    });
+    try {
+      const end = await ws.send(brief);
+      reply.costUSD = end.costUSD;
+      if (!reply.text) reply.text = end.ok ? "(done)" : end.text;
+      return end.costUSD;
+    } finally {
+      await ws.close().catch(() => undefined);
+    }
   }
 
   /** You moved a session off Auto's pick: remember it for that kind of work in this project. */
@@ -1153,6 +1391,8 @@ export class SessionManager extends EventEmitter {
   }
 
   async closeAll(): Promise<void> {
+    for (const [id, a] of this.asks) { this.asks.delete(id); a.resolve("expired"); }
+    for (const [sid, sc] of this.scratches) { try { closeScratch(sc, "agent work (app closed)"); } catch { /* left for git worktree prune */ } this.scratches.delete(sid); }
     if (this.saveTimer) this.flush();
     await Promise.all([...this.live.values()].map((w) => w.close().catch(() => undefined)));
     this.live.clear();
@@ -1212,6 +1452,28 @@ interface SdkLike {
   parent_tool_use_id?: string | null;
   message?: { content?: { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }[] };
   event?: { type: string; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } };
+}
+
+function isGitRepo(p: string): boolean {
+  if (!isDir(p)) return false;
+  for (let d = resolve(p); ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return true;
+    if (dirname(d) === d) return false;
+  }
+}
+
+/** One line per agent tool call for the chat's steps list. Reads stay quiet in bulk. */
+export function describeAgentTool(name: string, a: Record<string, unknown>): string | null {
+  const p = typeof a.path === "string" ? a.path : "";
+  switch (name) {
+    case "read_file": return `Read ${p}`;
+    case "list_files": return `Listed ${p || "."}`;
+    case "search": return `Searched for ${String(a.pattern ?? "").slice(0, 60)}`;
+    case "edit_file": return `Edited ${p}`;
+    case "write_file": return `Wrote ${p}`;
+    case "run": return `Ran ${String(a.command ?? "").slice(0, 100)}`;
+    default: return null;
+  }
 }
 
 function isDir(p: string): boolean {

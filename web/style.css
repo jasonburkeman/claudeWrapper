@@ -337,3 +337,10 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 .model-row:hover, .model-row:focus { border-color: var(--border); }
 .model-row.current { border-color: var(--accent); }
 .model-name { font-weight: 600; }
+
+/* Agent mode question cards */
+.ask-card { border: 1px solid var(--border, #ccc); border-left: 3px solid var(--accent, #6b5bd6); border-radius: 8px; padding: 8px 10px; margin-top: 4px; background: var(--panel, transparent); white-space: pre-wrap; }
+.ask-card.ask-spend { border-left-color: #d08a00; }
+.ask-card.answered { opacity: .75; }
+.ask-card .opts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.badge.agent { font-size: 11px; margin-left: 6px; padding: 0 5px; border-radius: 6px; border: 1px solid currentColor; opacity: .8; }

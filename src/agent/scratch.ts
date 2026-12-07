@@ -2,9 +2,9 @@
 // own branch, in a temp folder. The project folder itself isn't touched until the user applies the diff.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export interface Scratch {
   /** The worktree folder the agent works in. */
@@ -42,10 +42,11 @@ function git(cwd: string, ...args: string[]): string {
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
- * Make a worktree of `projectDir` at its current commit. Uncommitted changes in the project are
- * not included (the caller says so to the user).
+ * Make a worktree of `projectDir` at its current commit. With `snapshot` (the default), the project's
+ * uncommitted changes and new files are copied in and committed on the scratch branch as the
+ * starting point, so the agent sees the folder as it is and its diff holds only its own changes.
  */
-export function createScratch(projectDir: string, id: string, parent = join(tmpdir(), "cw-agent")): Scratch & { uncommitted: boolean } {
+export function createScratch(projectDir: string, id: string, parent = join(tmpdir(), "cw-agent"), opts: { snapshot?: boolean } = {}): Scratch & { uncommitted: boolean; snapshot: boolean } {
   if (!SAFE_ID.test(id)) throw new Error("bad scratch id");
   let repo: string;
   try { repo = git(projectDir, "rev-parse", "--show-toplevel").trim(); } catch { throw new Error(`${projectDir} is not a git repository; agent mode needs one so changes can be reviewed and undone`); }
@@ -56,8 +57,36 @@ export function createScratch(projectDir: string, id: string, parent = join(tmpd
   if (existsSync(dir)) throw new Error(`scratch folder already exists: ${dir}`);
   const branch = `cw/agent-${id}`;
   git(repo, "worktree", "add", "-q", "-b", branch, dir, base);
+  let start = base;
+  let snapshot = false;
+  if (uncommitted && opts.snapshot !== false) {
+    try {
+      start = copyUncommitted(repo, dir);
+      snapshot = true;
+    } catch {
+      git(dir, "reset", "-q", "--hard", base); // couldn't copy them cleanly: start from the last commit
+      git(dir, "clean", "-qfd");
+    }
+  }
   const links = linkDependencies(repo, dir);
-  return { dir, branch, base, repo, uncommitted, links };
+  return { dir, branch, base: start, repo, uncommitted, snapshot, links };
+}
+
+/** Copy the project's uncommitted edits and new (not ignored) files into the worktree, commit them, return that commit. */
+function copyUncommitted(repo: string, dir: string): string {
+  const patch = git(repo, "diff", "HEAD", "--binary");
+  if (patch.trim()) execFileSync("git", ["-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", "-"], { cwd: dir, input: patch, stdio: ["pipe", "pipe", "pipe"] });
+  for (const rel of git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean)) {
+    if (/(^|\/)node_modules\//.test(rel)) continue; // linked in separately, never copied
+    const src = join(repo, rel);
+    const st = lstatSync(src);
+    if (!st.isFile() || st.size > 20 * 1024 * 1024) continue;
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    copyFileSync(src, join(dir, rel));
+  }
+  git(dir, "add", "-A");
+  git(dir, "-c", "user.name=claudeWrapper", "-c", "user.email=agent@localhost", "commit", "-q", "--allow-empty", "-m", "snapshot: uncommitted changes in the project folder");
+  return git(dir, "rev-parse", "HEAD").trim();
 }
 
 /**

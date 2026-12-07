@@ -122,4 +122,6 @@ $env:OPENROUTER_API_KEY = "<your OpenRouter key>"     # this window only; the ap
 npx tsx src/cli.ts agent "add a unit test for parseTier" --model <id from the list> --cwd C:\Users\shock\Documents\projects\claudeWrapper
 ```
 
-The `--cwd` folder must be a git repository; its uncommitted changes aren't in the scratch copy. Options: `--max-steps N`, `--cap-session USD`, `--cap-day USD`, `--max-tier 0-3` (Haiku to Fable), `--override-floor` (lets an unrated model take security/schema work; printed in the output). Paid calls are logged to `%USERPROFILE%\.claudewrapper\paid-spend.jsonl`.
+The `--cwd` folder must be a git repository; its uncommitted changes are copied into the scratch copy as a snapshot commit, so the diff you apply is only the agent's work. Options: `--max-steps N`, `--cap-session USD`, `--cap-day USD`, `--max-tier 0-3` (Haiku to Fable), `--override-floor` (lets an unrated model take security/schema work; printed in the output). Paid calls are logged to `%USERPROFILE%\.claudewrapper\paid-spend.jsonl`.
+
+**In the web app:** set `OPENROUTER_API_KEY` as a User environment variable, restart the app (`npm run live`), and pick a model marked **agent** in the model picker for a project that is a git repository. Spend, commands and the final diff each show up as a card in the chat with buttons (Approve / Don't spend, Allow once / Allow in this chat / Don't allow, then Apply / Keep on branch only). Caps: `CW_AGENT_CAP_SESSION_USD` and `CW_AGENT_CAP_DAY_USD` (defaults 1 and 5). Agent mode is off on the hosted dashboard.

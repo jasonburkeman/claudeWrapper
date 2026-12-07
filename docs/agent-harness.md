@@ -114,7 +114,7 @@ Each checkpoint calls `route()` with these signals, so all the existing rules ap
 |---|---|---|
 | A | This doc; scratch checkout, tools, permissions, agent loop, OpenRouter tool-calling adapter, money guard core; `cw agent` CLI (terminal prompts) | Cloud tests with a fake model; PC with a real key |
 | B | Start check (Haiku always at task start, plan line in chat); mid-turn checkpoints for Claude sessions; agent-loop checkpoints wired to `route()`; handoff to Claude; floor enforced for unrated models (`--override-floor`, logged) | Same |
-| C | Web UI: agent mode for other models, approval and permission cards, checkpoint lines in the chat, Apply diff; Settings for caps | PC |
+| C | Web UI: agent mode for other models, approval and permission cards, checkpoint lines in the chat, Apply diff. Scratch copy now includes uncommitted changes (snapshot commit). Caps via env vars `CW_AGENT_CAP_SESSION_USD` / `CW_AGENT_CAP_DAY_USD` (a Settings screen is a follow-up) | PC |
 | D | Eval in agent mode for OpenRouter models → model ratings → Auto may pick rated ones | PC (needs OpenRouter credits, with approval) |
 
 ## Decisions in this thread

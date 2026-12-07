@@ -117,7 +117,7 @@ export async function cmdAgent(args: string[]): Promise<void> {
 
   const id = `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const sc = createScratch(cwd, id);
-  stdout.write(`Working in a scratch copy: ${sc.dir} (branch ${sc.branch}).${sc.uncommitted ? " Your uncommitted changes are NOT in it." : ""}\n\n`);
+  stdout.write(`Working in a scratch copy: ${sc.dir} (branch ${sc.branch}).${sc.snapshot ? " It includes your uncommitted changes." : sc.uncommitted ? " Your uncommitted changes couldn't be copied in, so they are NOT in it." : ""}\n\n`);
 
   const guard = new MoneyGuard(caps, new FileLedger(paidLedgerPath()));
   const rl = createInterface({ input: stdin, output: stdout });
