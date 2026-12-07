@@ -15,6 +15,9 @@ import { resolveMention } from "./mention.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
 import { authStatus, type AuthInfo } from "./auth.js";
+import { paidLedgerPath } from "./agent/cli.js";
+import { OpenRouterAgentModel, readOpenRouterKey, type ChatModel } from "./agent/model.js";
+import { DEFAULT_CAPS, FileLedger, MemoryLedger, MoneyGuard } from "./agent/money.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
 import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, workBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
@@ -44,6 +47,8 @@ export interface ServerOptions {
   hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
   /** Non-Claude models (tests). Default: demo models in demo mode, else OpenRouter if OPENROUTER_API_KEY is set. */
   external?: ExternalProvider | null;
+  /** Agent mode for non-Claude models (tests). Default: on for the PC with an OpenRouter key; off on hosted and in demo. */
+  agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null;
 }
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
@@ -54,10 +59,21 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   const orKey = process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
   const external = opts.external !== undefined ? opts.external : opts.demo ? new DemoProvider() : new OpenRouter(() => orKey);
+  // Agent mode (docs/agent-harness.md): PC only (H5). Paid calls are logged next to the app's state.
+  const caps = { perSessionUSD: positive(process.env.CW_AGENT_CAP_SESSION_USD, DEFAULT_CAPS.perSessionUSD), perDayUSD: positive(process.env.CW_AGENT_CAP_DAY_USD, DEFAULT_CAPS.perDayUSD) };
+  const agent = opts.agent !== undefined ? opts.agent : hosted || opts.demo || !orKey ? null : {
+    guard: new MoneyGuard(caps, opts.storePath ? new FileLedger(paidLedgerPath()) : new MemoryLedger()),
+    model: async (id: string): Promise<ChatModel | null> => {
+      const m = (await external?.models().catch(() => []))?.find((x) => x.id === id && x.supportsTools);
+      const k = readOpenRouterKey({ OPENROUTER_API_KEY: orKey });
+      return m && "key" in k ? new OpenRouterAgentModel(m.id, m.name, { inPerM: m.inPerM, outPerM: m.outPerM }, () => k.key) : null;
+    },
+  };
   let authCache: { at: number; info: AuthInfo } | null = null;
   const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, {
     validatePaths: !opts.demo,
     external,
+    agent,
     // PC only: continuing a Claude Code session reads its conversation from this computer's disk.
     ...(hosted ? {} : { readTranscript: opts.readTranscript ?? (opts.demo ? demoTranscript : readTranscript) }),
     // Claude costs real money only on an API key or auth token, not on the Max sign-in (docs/agent-harness.md).
@@ -322,6 +338,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         projects: manager.listProjects(),
         sessions: manager.listSessions().map((s) => { const { messages: _m, ...rest } = s; return { ...rest, attention: manager.attention(s) }; }),
         spend: manager.spend(),
+        agent: agent ? { caps: agent.guard.caps, spentToday: agent.guard.spentToday() } : null,
       });
     }
     // GET /api/discover[?dir=] : Claude Code projects/sessions on this machine (read-only)
@@ -478,6 +495,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
       // POST /api/sessions/:id/external {model: "openai/…" | null} : chat with a non-Claude model, or back to Claude
       if (req.method === "POST" && action === "external") return send(res, 200, await manager.setExternal(id, typeof body.model === "string" && body.model ? body.model : null));
+      // POST /api/sessions/:id/answer {askId, option} : a button on a question card (agent mode)
+      if (req.method === "POST" && action === "answer") return send(res, 200, await manager.answer(id, str(body.askId), str(body.option)));
       if (req.method === "POST" && action === "effort") return send(res, 200, manager.setEffort(id, effortOrNull(body.effort)));
       if (req.method === "POST" && action === "chat") { await manager.syncLinked(id).catch(() => 0); return send(res, 200, manager.setChatSession(id)); }
       if (req.method === "POST" && action === "seen") { const s = manager.markSeen(id); return send(res, 200, { id: s.id, seenUpTo: s.seenUpTo }); }
@@ -527,6 +546,11 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([p, new Promise<never>((_r, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]).finally(() => clearTimeout(timer));
+}
+
+function positive(v: string | undefined, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 function str(v: unknown): string {

@@ -311,6 +311,24 @@ test("checkOpenRouterKey: a rejected key is reported before any spend is asked f
   assert.match(seen[0]!, /\/api\/v1\/key Bearer sk-or-v1-good$/);
 });
 
+test("scratch: starts from the folder as it is (uncommitted edits and new files), and the diff holds only the agent's work", () => {
+  const d = repo();
+  writeFileSync(join(d, "a.ts"), "export const x = 2;\nexport const y = 2;\n"); // uncommitted edit
+  writeFileSync(join(d, "notes.md"), "mine\n"); // new file
+  const s = createScratch(d, "snap1", tmp());
+  assert.equal(s.snapshot, true);
+  assert.match(readFileSync(join(s.dir, "a.ts"), "utf8"), /x = 2/);
+  assert.equal(readFileSync(join(s.dir, "notes.md"), "utf8"), "mine\n");
+  assert.equal(scratchDiff(s), "");
+  writeFileSync(join(s.dir, "a.ts"), "export const x = 3;\nexport const y = 2;\n");
+  const diff = scratchDiff(s);
+  assert.match(diff, /-export const x = 2;\n\+export const x = 3;/);
+  assert.doesNotMatch(diff, /notes\.md/);
+  applyToProject(s); // applies on top of the user's own uncommitted edit
+  assert.match(readFileSync(join(d, "a.ts"), "utf8"), /x = 3/);
+  closeScratch(s);
+});
+
 test("scratch: work happens in a worktree; the project only changes when applied", () => {
   const d = repo();
   const parent = tmp();

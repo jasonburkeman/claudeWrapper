@@ -605,6 +605,7 @@ function fillTierSelect(sel, current, withOff) {
 
 const PHASES = {
   sending: "Sending…",
+  waiting: "Waiting for you: answer the question above…",
   cloning: "Copying the repo from GitHub…",
   starting: "Starting Claude Code… (the first message in a session can take 10–30 seconds)",
   thinking: "Claude is thinking…",
@@ -630,7 +631,7 @@ function renderChat(s) {
     h("ol", {}, ...m.steps.map((t) => h("li", {}, t)))) : null);
   // While a reply has steps but no text yet, still show the steps (only an empty bubble is hidden).
   const shown2 = s.messages.filter((m) => shown.includes(m) || (m === lastAssistant && m.steps?.length));
-  chat.replaceChildren(...shown2.map((m) => h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
+  chat.replaceChildren(...shown2.map((m) => m.ask ? h("div", { class: "msg system ask" }, askCard(m, s.id)) : h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
     m.role === "assistant" ? h("div", { class: "meta" }, m.tier !== undefined ? TIERS[m.tier] : "") : null,
     m.role === "assistant" ? stepsOf(m) : null,
     m.text || (m.role === "assistant" ? (s.status === "running" && m === lastAssistant ? "" : (m.steps?.length ? "" : "(no reply)")) : ""),
@@ -1056,7 +1057,7 @@ function renderChatView() {
     p ? h("span", {}, h("strong", {}, usd(cs?.costUSD ?? 0)), " this chat · ", h("strong", {}, usd(spent)), ` ${p.name}${budget ? ` of ${usd(budget)}` : ""}`) : "",
     p ? " · " : "", h("span", {}, h("strong", {}, usd(st.spend.total)), " all projects"),
     st.hosted ? h("span", {}, ` · month ${usd(st.hosted.monthSpend)} of ${usd(st.hosted.monthlyBudgetUSD)}`) : "",
-    cs?.external ? h("span", { class: "muted" }, " · now on ", h("span", { class: "tier ext" }, cs.external.label), " (chat only)")
+    cs?.external ? h("span", { class: "muted" }, " · now on ", h("span", { class: "tier ext" }, cs.external.label), cs.external.agent ? " (agent)" : " (chat only)")
       : cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
   renderFeed();
   markChatSeen();
@@ -1064,6 +1065,21 @@ function renderChatView() {
   $("cv-hint").textContent = !n ? "Add a project first (Connectors › Clone & add, or + New on the left)."
     : p ? `Sending to ${p.name}${running ? " (busy: you can still message other projects with @)" : ""}. Type @ to pick another project · Ctrl+K switches.`
     : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
+}
+
+// Question cards from agent mode: spend, run a command, apply changes. One press answers it.
+function askCard(m, sessionId) {
+  const a = m.ask;
+  const done = a.answer ? h("div", { class: "muted small-text" }, a.answer === "expired" ? "No longer waiting (the turn ended or the app restarted)." : `You chose: ${a.options.find((o) => o.id === a.answer)?.label ?? a.answer}`) : null;
+  const buttons = a.answer ? null : h("div", { class: "opts" }, ...a.options.map((o, i) => h("button", {
+    class: `btn${i === 0 ? " primary" : ""}`,
+    onclick: (ev) => guard(async () => {
+      ev.target.disabled = true;
+      await api("POST", `/api/sessions/${sessionId}/answer`, { askId: a.id, option: o.id });
+      await refresh();
+    }),
+  }, o.label)));
+  return h("div", { class: `ask-card ask-${a.kind}${a.answer ? " answered" : ""}` }, h("div", { class: "ask-text" }, m.text), buttons, done);
 }
 
 function renderFeed() {
@@ -1078,6 +1094,7 @@ function renderFeed() {
   for (const m of S.feed) {
     if (m.role === "user" && lastProject && m.projectId !== lastProject) kids.push(h("div", { class: "proj-divider" }, h("span", {}, "now in ", projTag(m.projectId))));
     if (m.role === "user") lastProject = m.projectId;
+    if (m.role === "system" && m.ask) { kids.push(h("div", { class: "msg system ask" }, projTag(m.projectId), " ", askCard(m, m.sessionId))); continue; }
     if (m.role === "system") { kids.push(h("div", { class: "msg system" }, projTag(m.projectId), " ", m.text)); continue; }
     const streaming = live.has(m);
     if (m.role === "assistant" && !m.text && !m.steps?.length && streaming) continue;
@@ -1175,16 +1192,18 @@ async function openModelPicker(cs) {
       ...rows.map((m) => h("button", { type: "button", class: `model-row${cs.external?.model === m.id ? " current" : ""}`, onclick: () => guard(async () => {
         await api("POST", `/api/sessions/${cs.id}/external`, { model: m.id });
         d.close();
-        toast(`${projName(cs.projectId)} chat: ${m.name} (chat only, no tools). Pick Auto to go back to Claude.`);
+        toast(S.state.agent && m.supportsTools ? `${projName(cs.projectId)}: ${m.name} in agent mode. It asks before commands and spending.` : `${projName(cs.projectId)} chat: ${m.name} (chat only, no tools). Pick Auto to go back to Claude.`);
         await refresh();
-      }) }, h("span", { class: "model-name" }, m.name), h("span", { class: "muted small-text" }, `${price(m.inPerM)} in · ${price(m.outPerM)} out per 1M · ${ctx(m.contextLength)} context`))),
+      }) }, h("span", { class: "model-name" }, m.name, S.state.agent && m.supportsTools ? h("span", { class: "badge agent", title: "Can work on files in a scratch copy, with your permission" }, " agent") : null), h("span", { class: "muted small-text" }, `${price(m.inPerM)} in · ${price(m.outPerM)} out per 1M · ${ctx(m.contextLength)} context`))),
     ]) : [h("p", { class: "muted" }, q ? "No model matches." : "No models listed.")]));
   };
   search.addEventListener("input", draw);
   draw();
   $("dlg-body").replaceChildren(search, list,
     r.error ? h("p", { class: "send-error" }, r.error) : "",
-    h("p", { class: "muted small-text" }, "Chat only: no tools, no files, no Auto or security floor. Claude is told what was said here when you switch back. Costs count toward your budgets."));
+    h("p", { class: "muted small-text" }, S.state.agent
+      ? `Models marked agent work on a scratch copy of the project: they read and edit files, ask before running commands, and ask before spending (caps ${usd(S.state.agent.caps.perSessionUSD)} per chat, ${usd(S.state.agent.caps.perDayUSD)} per day; ${usd(S.state.agent.spentToday)} spent today). You press Apply to bring changes into your folder. Security and schema work stays with Claude. Others are chat only.`
+      : "Chat only: no tools, no files, no Auto or security floor. Claude is told what was said here when you switch back. Costs count toward your budgets."));
   d.showModal();
   search.focus();
 }
