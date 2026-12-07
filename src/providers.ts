@@ -24,6 +24,8 @@ export interface ExternalModel {
   outPerM: number;
   /** Shown first in the picker. */
   featured: boolean;
+  /** OpenRouter lists "tools" in supported_parameters: it can drive the agent loop. */
+  supportsTools?: boolean;
 }
 
 export interface ChatTurn { role: "user" | "assistant"; content: string }
@@ -50,7 +52,7 @@ export function toModels(data: unknown): ExternalModel[] {
   if (!Array.isArray(list)) return [];
   const out: ExternalModel[] = [];
   for (const raw of list) {
-    const m = raw as { id?: unknown; name?: unknown; context_length?: unknown; pricing?: { prompt?: unknown; completion?: unknown } };
+    const m = raw as { id?: unknown; name?: unknown; context_length?: unknown; pricing?: { prompt?: unknown; completion?: unknown }; supported_parameters?: unknown };
     if (typeof m.id !== "string" || m.id.startsWith("anthropic/")) continue;
     const inP = Number(m.pricing?.prompt), outP = Number(m.pricing?.completion);
     if (!Number.isFinite(inP) || !Number.isFinite(outP) || inP < 0 || outP < 0) continue; // "-1" = variable pricing (routers)
@@ -62,6 +64,7 @@ export function toModels(data: unknown): ExternalModel[] {
       inPerM: Math.round(inP * 1e6 * 1000) / 1000,
       outPerM: Math.round(outP * 1e6 * 1000) / 1000,
       featured: FEATURED_PREFIXES.some((p) => m.id!.toString().startsWith(p)),
+      supportsTools: Array.isArray(m.supported_parameters) && m.supported_parameters.includes("tools"),
     });
   }
   return out.sort((a, b) => Number(b.featured) - Number(a.featured) || a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
