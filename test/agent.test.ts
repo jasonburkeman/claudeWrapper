@@ -213,7 +213,7 @@ test("runAgent: two red test runs trigger an escalation checkpoint that switches
   const r = await runAgent({
     sessionId: "s", task: "fix it", model: weak, tools: new ToolBox(d, allow, fakeRun(1, "1 failing")), guard: new MoneyGuard(),
     approve: async () => null,
-    checkpoint: async (c) => { seen.push(c); return c.reason === "escalation" ? { model: strong, reason: "tests failed twice" } : { model: c.model, reason: "stay" }; },
+    checkpoint: async (c) => { seen.push(c); return c.reason === "escalation" ? { action: "switch", model: strong, reason: "tests failed twice" } : { action: "stay", reason: "stay" }; },
   });
   assert.equal(r.status, "done");
   assert.equal(r.model, "strong");
@@ -230,7 +230,7 @@ test("runAgent: periodic checkpoint every N calls", async () => {
   const steps: number[] = [];
   const r = await runAgent({
     sessionId: "s", task: "t", model: m, tools: new ToolBox(d, allow, fakeRun()), guard: new MoneyGuard(), approve: async () => null,
-    maxSteps: 7, checkpointEvery: 3, checkpoint: async (c) => { steps.push(c.step); return { model: c.model, reason: "" }; },
+    maxSteps: 7, checkpointEvery: 3, checkpoint: async (c) => { steps.push(c.step); return { action: "stay", reason: "" }; },
   });
   assert.equal(r.status, "max-steps");
   assert.deepEqual(steps, [3, 6]);

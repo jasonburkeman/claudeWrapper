@@ -92,7 +92,11 @@ Guards on every tool:
 | Tests just went green and the rest of the plan is small | natural boundary → down allowed (hysteresis still applies) |
 | Context passes the summary-handoff size | summary handoff if switching |
 
-Each checkpoint calls `route()` with these signals, so all the existing rules apply unchanged. A switch to a free model just happens and is logged in the chat with its reason. A switch to a paid model, or one that would exceed the approved amount, pauses and asks.
+Each checkpoint calls `route()` with these signals, so all the existing rules apply unchanged.
+
+**Claude sessions get checkpoints during a turn too.** The wrapper watches Claude's Bash calls in the message stream; when a test command fails twice in a row inside one turn, it re-runs `route()` with an escalation signal and moves the rest of the turn up a tier with `setModel` (it applies to Claude's next request in that turn). Never on a pinned session, never past the project's highest-auto cap (a floor can still exceed it). On an API key it only suggests, because moving up would spend more without asking. `[inferred]` Claude Code marks a Bash result with a non-zero exit as an error; to be confirmed on the PC.
+
+**In the agent loop, going up means handing off to Claude**, in the same scratch checkout, with a brief built from the loop's own steps (no extra model call). Free on Max; on an API key it asks first. A switch to a free model just happens and is logged in the chat with its reason. A switch to a paid model, or one that would exceed the approved amount, pauses and asks.
 
 **Which non-Claude models can Auto pick?** Only rated ones, and always with approval (Bart, 2026-12-07). A model gets a tier rating per task type from the eval run in agent mode (`npm run eval -- --other <ids> --agent`): it is rated at tier N for a task type if it passes everything the Claude tier N passes there. Unrated models run only when Bart picks them, and checkpoints can still escalate away from them to Claude.
 
@@ -109,7 +113,7 @@ Each checkpoint calls `route()` with these signals, so all the existing rules ap
 | PR | Contents | Can test on |
 |---|---|---|
 | A | This doc; scratch checkout, tools, permissions, agent loop, OpenRouter tool-calling adapter, money guard core; `cw agent` CLI (terminal prompts) | Cloud tests with a fake model; PC with a real key |
-| B | Start + mid-session checkpoints wired to `route()`; handoff to Claude; ledger caps | Same |
+| B | Start check (Haiku always at task start, plan line in chat); mid-turn checkpoints for Claude sessions; agent-loop checkpoints wired to `route()`; handoff to Claude; floor enforced for unrated models (`--override-floor`, logged) | Same |
 | C | Web UI: agent mode for other models, approval and permission cards, checkpoint lines in the chat, Apply diff; Settings for caps | PC |
 | D | Eval in agent mode for OpenRouter models → model ratings → Auto may pick rated ones | PC (needs OpenRouter credits, with approval) |
 

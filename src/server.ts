@@ -54,11 +54,14 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   const orKey = process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
   const external = opts.external !== undefined ? opts.external : opts.demo ? new DemoProvider() : new OpenRouter(() => orKey);
+  let authCache: { at: number; info: AuthInfo } | null = null;
   const manager = new SessionManager(opts.demo ? mockQuery() : undefined, opts.storePath, {
     validatePaths: !opts.demo,
     external,
     // PC only: continuing a Claude Code session reads its conversation from this computer's disk.
     ...(hosted ? {} : { readTranscript: opts.readTranscript ?? (opts.demo ? demoTranscript : readTranscript) }),
+    // Claude costs real money only on an API key or auth token, not on the Max sign-in (docs/agent-harness.md).
+    claudePaid: () => authCache?.info.kind === "api-key" || authCache?.info.kind === "auth-token",
     ...(hosted ? {
       hosted: {
         workspace: hosted.workspace,
@@ -101,7 +104,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   manager.on("step", (d) => broadcast("step", d));
   manager.on("progress", (d) => broadcast("progress", d));
   manager.on("auth", (d) => { authCache = null; broadcast("auth", d); });
-  let authCache: { at: number; info: AuthInfo } | null = null;
   const checkAuth = async (fresh: boolean): Promise<AuthInfo> => {
     if (!fresh && authCache && Date.now() - authCache.at < 60_000) return authCache.info;
     const info = await (opts.auth ?? (() => authStatus()))();

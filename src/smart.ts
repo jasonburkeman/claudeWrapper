@@ -90,9 +90,10 @@ export function haikuClassifier(queryFn: QueryFn, timeoutMs = 10_000): SideClass
  * Rules first (free). If they aren't sure, ask Haiku. Security/schema hits from the rules keep their
  * floor whatever Haiku says; a security/schema verdict from Haiku adds the same floor.
  */
-export async function smartClassify(text: string, recent: string[], side: SideClassifier | null): Promise<SmartResult> {
+export async function smartClassify(text: string, recent: string[], side: SideClassifier | null, opts: { force?: boolean } = {}): Promise<SmartResult> {
   const rules = classify(text);
-  if (!side || rules.confidence >= RULES_TRUSTED_AT) return { ...rules, by: "rules", costUSD: 0 };
+  // force: the start-of-task check always asks Haiku. Chit-chat stays with the rules.
+  if (!side || rules.taskType === "chitchat" || (rules.confidence >= RULES_TRUSTED_AT && !opts.force)) return { ...rules, by: "rules", costUSD: 0 };
   const v = await side(text, recent);
   if (!v) return { ...rules, by: "rules", costUSD: 0 };
   const risky = v.taskType === "security" || v.taskType === "schema";

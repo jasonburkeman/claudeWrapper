@@ -1,22 +1,58 @@
 // cw agent: run one task with a non-Claude model and the wrapper's own tools, on this PC.
-//   cw agent "<task>" --model <openrouter id> [--cwd DIR] [--max-steps N] [--cap-session USD] [--cap-day USD]
-// Works in a scratch git worktree; asks before commands that run code and before any spend;
-// at the end shows the diff summary and asks whether to apply it to the project folder.
+//   cw agent "<task>" --model <openrouter id> [--cwd DIR] [--max-steps N] [--cap-session USD] [--cap-day USD] [--max-tier T] [--override-floor]
+// Start check first (model + effort proposal). Works in a scratch git worktree; asks before commands
+// that run code and before any spend; checkpoints hand the task to Claude when the model is stuck.
+// At the end shows the diff summary and asks whether to apply it to the project folder.
 
 import { createInterface, type Interface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { classify } from "../classify.js";
-import { MODELS } from "../models.js";
+import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { authStatus } from "../auth.js";
+import { MODELS, type Effort, type Tier } from "../models.js";
 import { OpenRouter } from "../providers.js";
+import { WrappedSession, type QueryFn } from "../session.js";
+import { haikuClassifier } from "../smart.js";
+import { handoffBrief, loopCheckpoint, planStart, ratedTier } from "./auto.js";
 import { runAgent } from "./loop.js";
+import { MODEL_RATINGS } from "./ratings.js";
 import { OpenRouterAgentModel } from "./model.js";
 import { DEFAULT_CAPS, estimateTaskUSD, FileLedger, MoneyGuard } from "./money.js";
 import type { PermissionAnswer } from "./permissions.js";
 import { applyToProject, closeScratch, createScratch, scratchStat } from "./scratch.js";
 import { ToolBox } from "./tools.js";
+
+/** Checkpoint handoff: Claude continues in the same scratch checkout, asking before anything but edits. */
+async function claudeTakesOver(rl: Interface, dir: string, tier: Tier, effort: Effort, brief: string): Promise<void> {
+  stdout.write(`\nHanding off to ${MODELS[tier].label} · ${effort} in the same scratch copy.\n`);
+  const ws = new WrappedSession({
+    cwd: dir, tier, effort, permissionMode: "acceptEdits",
+    extra: {
+      persistSession: false,
+      canUseTool: async (name, input) => {
+        const what = name === "Bash" ? String((input as { command?: unknown }).command ?? "") : `${name} ${JSON.stringify(input).slice(0, 160)}`;
+        const ok = await yes(rl, `\nAllow Claude: ${what}  [y/N]: `);
+        return ok ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The user said no." };
+      },
+    },
+  });
+  ws.on("event", (e: { type: string; message?: { type: string; parent_tool_use_id?: string | null; message?: { content?: { type: string; text?: string; name?: string }[] } } }) => {
+    const m = e.type === "message" ? e.message : undefined;
+    if (m?.type !== "assistant" || m.parent_tool_use_id) return;
+    for (const b of m.message?.content ?? []) {
+      if (b.type === "text" && b.text) stdout.write(`\n${b.text}\n`);
+      if (b.type === "tool_use") stdout.write(`  → ${b.name}\n`);
+    }
+  });
+  try {
+    const end = await ws.send(brief);
+    stdout.write(`\nClaude ${end.ok ? "finished" : "stopped"}${end.costUSD ? ` (list price ${usd(end.costUSD)})` : ""}.\n`);
+  } finally {
+    await ws.close();
+  }
+}
 
 export function paidLedgerPath(): string {
   return join(homedir(), ".claudewrapper", "paid-spend.jsonl");
@@ -52,12 +88,20 @@ export async function cmdAgent(args: string[]): Promise<void> {
   if (!info.supportsTools) throw new Error(`${info.name} doesn't support tool calling on OpenRouter, so it can't run as an agent. Pick another model.`);
   const model = new OpenRouterAgentModel(info.id, info.name, { inPerM: info.inPerM, outPerM: info.outPerM });
 
-  // Start checkpoint, rules only for now (PR B adds the Haiku check, eval ratings and auto-pick).
-  const c = classify(task);
+  // Start checkpoint: rules + Haiku check + eval ratings + project cap (docs/agent-harness.md §3).
+  const auth = await authStatus().catch(() => null);
+  const claudePaid = auth?.kind === "api-key" || auth?.kind === "auth-token";
+  const maxTier = Math.max(0, Math.min(3, Math.round(Number(flag(args, "--max-tier") ?? 3)) || 0)) as Tier;
+  const plan = await planStart(task, { maxTier, claudePaid, claudeUnavailable: !auth?.loggedIn, side: auth?.loggedIn ? haikuClassifier(sdkQuery as QueryFn) : null });
+  const c = plan.assessment;
   const est = estimateTaskUSD(model.price, c.taskType);
-  stdout.write(`Start check: looks like ${c.taskType} work. Auto would start Claude on ${MODELS[c.tier].label} · ${c.effort} (free on Max).\n`);
-  if (c.sessionFloor !== null) stdout.write(`Note: ${c.taskType} work has a ${MODELS[c.sessionFloor].label} floor. ${info.name} isn't rated for it; review its changes carefully.\n`);
+  stdout.write(`Start check: ${plan.line}\n`);
+  if (plan.floor !== null && (ratedTier(MODEL_RATINGS, info.id, c.taskType) ?? -1) < plan.floor) {
+    if (!args.includes("--override-floor")) throw new Error(`${c.taskType} work stays on ${MODELS[plan.floor].label} or above, and ${info.name} isn't rated at that level. Use the app with Auto, or add --override-floor to run it anyway (logged).`);
+    stdout.write(`Floor lifted for this run by --override-floor (${c.taskType} work on an unrated model). Review its changes carefully.\n`);
+  }
   stdout.write(`You picked ${info.name}: ${usd(info.inPerM)}/M in, ${usd(info.outPerM)}/M out. Estimate for this task: ${est ? `${usd(est.low)}–${usd(est.high)}` : "unknown"}.\n`);
+  stdout.write(`Checks during the task hand it to Claude (${claudePaid ? "API key: asks first" : "free on Max"}) if tests fail twice in a row or it gets stuck.\n`);
 
   const id = `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const sc = createScratch(cwd, id);
@@ -78,6 +122,7 @@ export async function cmdAgent(args: string[]): Promise<void> {
       sessionId: id, task, model, tools, guard, signal: abort.signal,
       maxSteps: Number(flag(args, "--max-steps") ?? 40),
       estimate: (m) => estimateTaskUSD(m.price, c.taskType),
+      checkpoint: loopCheckpoint({ plan, maxTier, userPicked: true }),
       approve: async (r) => {
         stdout.write(`\n${r.kind === "start" ? "This task uses paid credits." : "The approved amount is used up."} ${r.model.label}: spent ${usd(r.spentUSD)} so far, today ${usd(guard.spentToday())} of ${usd(caps.perDayUSD)}.`);
         if (r.estimate) stdout.write(` Task estimate ${usd(r.estimate.low)}–${usd(r.estimate.high)}.`);
@@ -97,6 +142,12 @@ export async function cmdAgent(args: string[]): Promise<void> {
       },
     });
     stdout.write(`\n${result.status}: ${result.summary}\nSteps ${result.steps}, cost ${usd(result.costUSD)}.\n`);
+    if (result.status === "handoff" && result.handoff) {
+      const h = result.handoff;
+      const go = !auth?.loggedIn ? false : claudePaid ? await yes(rl, `Hand off to ${MODELS[h.tier].label}? It's billed to your API key. [y/N]: `) : true;
+      if (!go) stdout.write(auth?.loggedIn ? "Not handed off.\n" : "Claude Code isn't signed in, so it can't take over. Run  npm run login  and try again.\n");
+      else await claudeTakesOver(rl, sc.dir, h.tier, h.effort, handoffBrief(task, result.messages, model.label, h.reason));
+    }
     const stat = scratchStat(sc);
     if (!stat) {
       stdout.write("No files changed.\n");

@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { addEvent, applyLearning, describeLearning, learnedConfig, type LearnEvent, type Learned } from "./learn.js";
 import { haikuClassifier, smartClassify, type SideClassifier } from "./smart.js";
+import { TestWatch } from "./agent/turnwatch.js";
+import type { Classification } from "./classify.js";
 import type { TaskType } from "./classify.js";
 import { externalSystemPrompt, historyFor, type ExternalModel, type ExternalProvider } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
@@ -195,7 +197,7 @@ export class SessionManager extends EventEmitter {
   constructor(
     private readonly queryFn: QueryFn | undefined,
     private readonly storePath: string | null,
-    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; external?: ExternalProvider | null } = {},
+    private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; external?: ExternalProvider | null; claudePaid?: () => boolean } = {},
   ) {
     super();
     // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
@@ -600,7 +602,8 @@ export class SessionManager extends EventEmitter {
     const prev = s.turns[s.turns.length - 1];
     if (pushback && prev?.auto && prev.taskType && prev.tier < 3) this.learn(project, { taskType: prev.taskType, auto: prev.tier, chosen: (prev.tier + 1) as Tier, kind: "pushback" });
     const recent = s.messages.filter((m) => m.role === "user").slice(-3).map((m) => m.text.replace(/\s+/g, " ").slice(0, 200));
-    const smart = await smartClassify(text, recent, project.policy.smartAuto && r.pinned === null ? this.side : null);
+    // Start checkpoint: the first message of a session always gets the Haiku check, not only when the rules are unsure.
+    const smart = await smartClassify(text, recent, project.policy.smartAuto && r.pinned === null ? this.side : null, { force: s.turns.length === 0 });
     const c = r.pinned === null ? applyLearning(smart, project.learned) : smart;
     if (c.sessionFloor !== null) r.floor = (r.floor === null ? c.sessionFloor : Math.max(r.floor, c.sessionFloor)) as Tier;
     r.escalationSignal = pushback || r.escalationSignal;
@@ -655,6 +658,10 @@ export class SessionManager extends EventEmitter {
     s.messages.push({ role: "user", text, at: new Date().toISOString() });
     s.seenUpTo = s.messages.length; // writing to it means everything up to here was seen
     if (d.switched) s.messages.push({ role: "system", text: `Switched ${d.direction} to ${MODELS[d.tier].label} (${d.handoff ?? "full"} handoff): ${d.reason}`, at: new Date().toISOString() });
+    if (s.turns.length === 0 && !s.parentId) {
+      const paid = this.opts.claudePaid?.() ?? false;
+      s.messages.push({ role: "system", text: `Start check: ${MODELS[d.tier].label} · ${d.effort}. ${d.reason.replace(/^start on [^:]+: /, "")}. ${paid ? "Billed to the API key." : "No extra cost (plan)."} Checks during the turn can move it up if tests keep failing.`, at: new Date().toISOString() });
+    }
     const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier: d.tier };
     s.messages.push(reply);
     this.changed(s.id);
@@ -663,6 +670,7 @@ export class SessionManager extends EventEmitter {
     const progress = (phase: string, detail = "") => { s.progress = { phase, detail, since: new Date().toISOString() }; this.emit("progress", { sessionId: s.id, ...s.progress }); };
     progress(this.live.has(s.id) && ws.sessionId ? "thinking" : "starting");
     let streamed = 0; // characters already shown from partial messages for the current assistant message
+    const watch = new TestWatch();
     const onEvent = (e: unknown) => {
       const ev = e as { type: string; message?: SdkLike };
       const m = ev.message;
@@ -684,6 +692,7 @@ export class SessionManager extends EventEmitter {
       if (m.type === "assistant" && m.parent_tool_use_id === null) {
         for (const b of m.message?.content ?? []) {
           if (b.type === "tool_use") {
+            watch.onToolUse(b.id, b.name, b.input);
             const step = describeTool(b.name ?? "tool", b.input ?? {}, project.path);
             (reply.steps ??= []).push(step);
             this.emit("step", { sessionId: s.id, text: step });
@@ -697,7 +706,14 @@ export class SessionManager extends EventEmitter {
         }
         streamed = 0;
       }
-      if (m.type === "user" && m.parent_tool_use_id === null) progress("thinking");
+      if (m.type === "user" && m.parent_tool_use_id === null) {
+        progress("thinking");
+        for (const b of m.message?.content ?? []) {
+          if (b.type === "tool_result" && watch.onToolResult(b.tool_use_id, b.is_error) === "fail" && watch.streak >= 2) {
+            void this.midTurnCheckpoint(s, ws!, c, `tests failed ${watch.streak} times in a row`).catch(() => undefined);
+          }
+        }
+      }
     };
     ws.on("event", onEvent);
     const sys = (msg: string) => s.messages.push({ role: "system", text: msg, at: new Date().toISOString() });
@@ -723,7 +739,8 @@ export class SessionManager extends EventEmitter {
       const t = end.turn;
       const allInput = t.input + t.cacheRead + t.cacheWrite;
       const rec: TurnRecord = {
-        at: new Date().toISOString(), tier: d.tier, effort: d.effort, reason: d.reason, switched: d.switched,
+        // A checkpoint during the turn may have moved it up: record where it ended.
+        at: new Date().toISOString(), tier: ws.tier, effort: d.effort, reason: ws.tier !== d.tier ? s.lastReason : d.reason, switched: d.switched || ws.tier !== d.tier,
         direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD + c.costUSD,
         cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
         taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD,
@@ -1143,6 +1160,31 @@ export class SessionManager extends EventEmitter {
 
   // ---------- internals ----------
 
+  /**
+   * Checkpoint inside a running Claude turn (docs/agent-harness.md §3): on an escalation signal,
+   * re-run route() and move the rest of the turn up a tier. Never on a pin, never past the project's
+   * highest-auto cap (a floor can exceed it), and not on an API key, where it would spend money
+   * without asking: there it only suggests.
+   */
+  private async midTurnCheckpoint(s: SessionRecord, ws: WrappedSession, c: Classification, why: string): Promise<void> {
+    const r = s.router;
+    const project = this.project(s.projectId);
+    const sys = (text: string) => { s.messages.push({ role: "system", text, at: new Date().toISOString() }); this.changed(s.id); };
+    if (r.pinned !== null || s.status !== "running") return;
+    const target = Math.min(3, Math.max(c.tier, ws.tier + 1)) as Tier;
+    const d = route({ ...r, tier: ws.tier, escalationSignal: true, atBoundary: false }, { ...c, tier: target }, this.routerConfig(s.projectId));
+    if (!d.switched || d.direction !== "up") return;
+    const floor = r.floorOverride ? null : r.floor;
+    const tier = d.tier > project.policy.maxTier && (floor === null || floor <= project.policy.maxTier) ? project.policy.maxTier : d.tier;
+    if (tier <= ws.tier) return;
+    if (this.opts.claudePaid?.()) { sys(`Checkpoint: ${why}. ${MODELS[tier].label} might do better, but this session is billed to an API key, so it stays on ${MODELS[ws.tier].label}. Switch it yourself if you want.`); return; }
+    await ws.setTier(tier, `checkpoint: ${why}`);
+    r.tier = tier;
+    r.turnsSinceSwitch = 0;
+    s.lastReason = `checkpoint: ${why}`;
+    sys(`Checkpoint: ${why}. Moved the rest of this turn up to ${MODELS[tier].label}.`);
+  }
+
   private spawn(s: SessionRecord, tier: Tier, effort: Effort, o: { fresh?: boolean } = {}): WrappedSession {
     const p = this.project(s.projectId);
     // Resume our own conversation after a restart; fork an imported Claude Code session.
@@ -1168,7 +1210,7 @@ interface SdkLike {
   type: string;
   subtype?: string;
   parent_tool_use_id?: string | null;
-  message?: { content?: { type: string; text?: string; name?: string; input?: Record<string, unknown> }[] };
+  message?: { content?: { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }[] };
   event?: { type: string; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } };
 }
 
