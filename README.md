@@ -25,7 +25,7 @@ npm run live
 ```
 Then in the browser:
 1. **Add a project.** Either click **Import** to pick a folder you've already used with Claude Code, or click **+ New** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist.
-2. **Start a session.** Click **+ New session**, type in the box at the bottom and press Enter. Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
+2. **Start a session.** Pick the project in the Chat tab, type in the box at the bottom and press Enter (or use **+ New session** on the Sessions tab). Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
 3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue here**. Its earlier messages are shown and it stays the same conversation: what you send in the wrapper also shows in Claude Code (`claude --resume`), and anything you add there is pulled in the next time you open it here. Don't send from both at once. This works in the PC version only; the hosted dashboard shows titles from `cw sync` but never the chat text. Cowork tasks are listed but can't be continued here (Cowork keeps the conversation inside the desktop app's sandbox).
 4. **Steer it** with the buttons above the chat: Force stop, Switch… (shows the cost first), Set pin, Sub-session…, Override floor.
 
@@ -76,7 +76,7 @@ npm run login
 Sign in in the browser window that opens, then click **Check again** in the app. Signing in to the Claude website or the Claude desktop app alone doesn't sign in Claude Code. If `ANTHROPIC_API_KEY` is set, Claude Code uses it instead of your subscription; remove it (`Remove-Item Env:ANTHROPIC_API_KEY`, and from Windows "Environment Variables" if it's saved there) to use your subscription.
 
 ### Connectors (GitHub)
-Open the **Connectors** tab. Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
+Open the **Settings** tab (GitHub connector). Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
 
 ## CLI
 

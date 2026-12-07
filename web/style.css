@@ -48,7 +48,7 @@ h4 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
 .small-text { font-size: 12px; }
 .hidden { display: none !important; }
 
-.topbar { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .brand { font-weight: 700; }
 .tabs { display: flex; gap: 4px; margin-left: 8px; }
 .tab { background: none; border: 1px solid transparent; color: var(--muted); padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
@@ -195,7 +195,7 @@ table.scan { margin-bottom: 12px; }
 .repo-list .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 a { color: var(--accent); }
 .fb-row .btn { white-space: nowrap; }
-#top-new-session { white-space: nowrap; }
+
 .first-run { margin-bottom: 12px; border-color: var(--accent); }
 .first-run .row-head { margin-bottom: 4px; }
 .first-run ol { margin: 0; padding-left: 20px; }
@@ -291,7 +291,7 @@ body.in-chat .layout { min-height: 0; }
   .cv-controls { margin-left: 0; }
 }
 /* In the Chat tab the header above the chat has its own project switch and New chat. */
-body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
+body.in-chat #picker-btn { display: none; }
 
 /* ---------- Today view ---------- */
 .tab-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
@@ -366,3 +366,21 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 .spend-alert.over { border-left-color: var(--danger); }
 .spend-alert strong { color: var(--warn); }
 .spend-alert.over strong { color: var(--danger); }
+
+/* Working status: top-bar pill (every tab) and the bar above the chat box. */
+.work-status { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--accent); background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.work-status:not(.hidden) + #total-spend { margin-left: 0; }
+.cv-status { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); }
+.cv-status-row { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.cv-status-row .ptext { white-space: nowrap; }
+.cv-status-row .pstep { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-status-row .btn { margin-left: auto; }
+
+/* Project settings: one line of help under each setting. */
+.policy .setting { margin: 10px 0; }
+.policy .setting label { margin: 0; }
+.policy .setting .help { font-size: 12px; color: var(--muted); line-height: 1.35; margin-top: 2px; }
+.policy .advanced { margin: 8px 0; }
+.policy .advanced summary { cursor: pointer; color: var(--muted); }
+.policy h4.inline { text-transform: none; letter-spacing: 0; }
+#cv-model { max-width: 220px; }

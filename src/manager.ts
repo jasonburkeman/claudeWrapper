@@ -469,7 +469,7 @@ export class SessionManager extends EventEmitter {
 
   private checkFolder(path: string): void {
     const h = this.opts.hosted;
-    if (h && !insideWorkspace(h.workspace, path)) throw new HttpError(400, `On the hosted dashboard projects live in ${h.workspace}. Clone a repo from the Connectors tab to add one.`);
+    if (h && !insideWorkspace(h.workspace, path)) throw new HttpError(400, `On the hosted dashboard projects live in ${h.workspace}. Clone a repo from the Settings tab to add one.`);
     if (!this.opts.validatePaths) return;
     const p = path.trim();
     if (!p) throw new HttpError(400, "a working folder is required in live mode (sessions run there)");
@@ -903,11 +903,11 @@ export class SessionManager extends EventEmitter {
       const month = this.monthSpend();
       if (month >= h.monthlyBudgetUSD) throw new HttpError(402, `This month's spend ($${month.toFixed(2)}) has reached the dashboard's monthly cap of $${h.monthlyBudgetUSD.toFixed(2)}. Raise CW_MONTHLY_BUDGET_USD in wrangler.jsonc and deploy again to continue.`);
       const pm = this.monthSpend(p.id);
-      if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget in the Policy box to continue.`);
+      if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget under Project settings (left side) to continue.`);
       if (p.path && !isDir(p.path) && p.repo && h.reclone) return; // cloned again when the message is sent
     }
     if (this.opts.validatePaths && p.path && !isDir(p.path)) {
-      throw new HttpError(400, `The project folder ${p.path} doesn't exist any more (moved or renamed?). Update "Working folder" in the Policy box on the left, then send again.`);
+      throw new HttpError(400, `The project folder ${p.path} doesn't exist any more (moved or renamed?). Update "Working folder" under Project settings on the left, then send again.`);
     }
   }
 
@@ -1621,7 +1621,7 @@ function isDir(p: string): boolean {
 export function explainFailure(error: string, folder: string): string {
   const e = error.trim() || "unknown error";
   let hint = "Click \"Test connection\" at the top to check the setup, then send again.";
-  if (/working directory|ENOENT|no such file or directory/i.test(e) && folder && !isDir(folder)) hint = `The project folder ${folder} doesn't exist any more (moved or renamed?). Update "Working folder" in the Policy box on the left, then send again.`;
+  if (/working directory|ENOENT|no such file or directory/i.test(e) && folder && !isDir(folder)) hint = `The project folder ${folder} doesn't exist any more (moved or renamed?). Update "Working folder" under Project settings on the left, then send again.`;
   else if (/failed to launch|native binary|not installed/i.test(e)) hint = "Claude Code couldn't start. In PowerShell, in the claudeWrapper folder, run npm install, then restart the app.";
   else if (/usage limit|rate limit|429/i.test(e)) hint = "You've hit a Claude usage limit. Wait a bit, or use a smaller model, and send again.";
   else if (/overloaded|529|ECONNRESET|ETIMEDOUT|network|fetch failed/i.test(e)) hint = "Claude or the network is having trouble. Send again in a minute.";
