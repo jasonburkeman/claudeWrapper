@@ -62,12 +62,12 @@ function staleTokenReload() {
   sessionStorage.setItem("cwTokenReload", String(Date.now()));
   location.reload();
 }
-function toast(msg) {
+function toast(msg, ms = 4000) {
   const t = $("toast");
   t.textContent = msg;
   t.classList.remove("hidden");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.add("hidden"), 4000);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 async function guard(fn) {
   try { await fn(); } catch (e) { toast(e.message); }
@@ -1471,7 +1471,9 @@ function renderOutsideProject(p) {
 // Chat tab (while the page is on screen) or in the Sessions tab, or press Done.
 function tzOffset() { return new Date().getTimezoneOffset(); }
 async function loadToday() {
-  S.today = await api("GET", `/api/today?tz=${tzOffset()}`);
+  const [today, al] = await Promise.all([api("GET", `/api/today?tz=${tzOffset()}`), api("GET", "/api/alerts").catch(() => ({ alerts: [] }))]);
+  S.today = today;
+  S.alerts = al.alerts;
 }
 async function loadBranches(fresh) {
   loadOutside(fresh);
@@ -1609,6 +1611,9 @@ function renderToday() {
       h("tfoot", {}, h("tr", {}, h("td", {}, "All projects"), h("td", {}, usd(sp.today)), h("td", {}, usd(sp.month), cap ? bar(sp.month, cap) : null), h("td", {}, usd(sp.total)),
         h("td", { class: "muted" }, cap ? `${usd(cap)} cap` : "–")))),
     h("p", { class: "muted small-text" }, "Today is your local day. Month is the calendar month in UTC, the same one the budget cap uses.")));
+  // Caps at 80% or more: shown above the table, worst first.
+  if (S.alerts?.length) $("today-spend").prepend(h("ul", { class: "spend-alerts" },
+    ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))));
 }
 $("today-refresh").onclick = () => guard(async () => { await loadToday(); render(); await loadBranches(true); });
 // Keep "Working now" timers moving while Today is on screen.
@@ -1669,6 +1674,12 @@ function connect() {
   es.addEventListener("update", scheduleRefresh);
   es.addEventListener("auth", () => checkAuth(true));
   es.addEventListener("outside", () => loadOutside(false)); // the PC just sent its session list
+  // A cap passed 80% or 100%: the chat gets a note too; this makes sure it's seen from any tab.
+  es.addEventListener("alert", (e) => {
+    const d = JSON.parse(e.data);
+    toast(d.text, 10_000);
+    if (S.view === "today") loadToday().then(render).catch(() => undefined);
+  });
   es.addEventListener("progress", (e) => {
     const d = JSON.parse(e.data);
     feedProgress(d);

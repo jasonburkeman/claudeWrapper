@@ -359,3 +359,10 @@ body.in-chat #picker-btn, body.in-chat #top-new-session { display: none; }
 .cost-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
 .cost-tables .card { overflow-x: auto; }
 .cost-table { width: 100%; }
+
+/* Spend alerts (Today › Spend) */
+.spend-alerts { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.spend-alert { border-left: 3px solid var(--warn); padding: 4px 8px; background: var(--chip); border-radius: 4px; font-size: 13px; }
+.spend-alert.over { border-left-color: var(--danger); }
+.spend-alert strong { color: var(--warn); }
+.spend-alert.over strong { color: var(--danger); }

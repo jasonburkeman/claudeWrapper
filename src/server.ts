@@ -119,6 +119,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   manager.on("delta", (d) => broadcast("delta", d));
   manager.on("step", (d) => broadcast("step", d));
   manager.on("progress", (d) => broadcast("progress", d));
+  manager.on("alert", (d) => broadcast("alert", d));
   manager.on("auth", (d) => { authCache = null; broadcast("auth", d); });
   const checkAuth = async (fresh: boolean): Promise<AuthInfo> => {
     if (!fresh && authCache && Date.now() - authCache.at < 60_000) return authCache.info;
@@ -429,6 +430,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       const tz = Number(url.searchParams.get("tz"));
       const days = Number(url.searchParams.get("days"));
       return send(res, 200, manager.costs(Number.isFinite(tz) && Math.abs(tz) <= 14 * 60 ? tz : 0, Number.isFinite(days) && days > 0 ? days : 30));
+    }
+    // GET /api/alerts : caps at 80% or more (agent per-chat and per-day caps, project budgets, hosted cap)
+    if (req.method === "GET" && path === "/api/alerts") {
+      return send(res, 200, { alerts: manager.alerts() });
     }
     // ---------- Today view ----------
     // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
