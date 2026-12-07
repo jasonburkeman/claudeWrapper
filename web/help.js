@@ -89,7 +89,7 @@
 
   // Plain-language glossary, shown in the Help dialog.
   const GLOSSARY = [
-    ["Today", "The home screen. Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Connectors)."],
+    ["Today", "The home screen. Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Settings)."],
     ["Outside the wrapper", "Work you did without the dashboard. Claude Code on the web: claude/ branches on GitHub. Pushed branch: any other branch pushed to GitHub, for example from Claude Code on your PC. Claude Code and Cowork: sessions on your PC (last 7 days), matched to a project by folder. The dashboard can't see chats on claude.ai, and can't read Claude Code or Cowork conversations themselves, only their titles."],
     ["PC sync", "The hosted dashboard runs in the cloud, so it can't read your PC. On the PC, run  cw sync --setup  once (dashboard address plus a Cloudflare Access service token), then  cw sync --every 10  at logon. It sends session titles, folders and times only, never the chats. See deploy/cloudflare/README.md, section PC sync."],
     ["Auto (router decides)", "For each message the app picks the model and effort. Simple asks go to Haiku (cheapest), normal work to Sonnet, hard problems to Opus or Fable. It only switches between messages, never in the middle of one."],

@@ -9,7 +9,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">claudeWrapper <span class="muted">command center</span></div>
+    <div class="brand">claudeWrapper</div>
     <span id="mode-badge" class="pill"></span>
     <span id="auth-pill" class="pill hidden"></span>
     <div class="picker" id="picker">
@@ -31,17 +31,16 @@
         </div>
       </div>
     </div>
-    <button id="top-new-session" class="btn primary" title="Start a new session in the chosen project">+ New session</button>
     <nav class="tabs">
       <button data-view="today" class="tab" title="What needs you across every project: replies waiting, branches to merge, spend">Today <span id="today-count" class="tab-count hidden"></span></button>
       <button data-view="chat" class="tab active" title="One chat for every project. Type @ and a project name to switch">Chat</button>
       <button data-view="sessions" class="tab">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>
-      <button data-view="connectors" class="tab">Connectors</button>
+      <button data-view="connectors" class="tab" title="GitHub and other model keys, and a connection check">Settings</button>
     </nav>
-    <div id="total-spend" class="muted"></div>
-    <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
-    <button id="help-btn" class="btn" title="Tour and what each word means">? Help</button>
+    <button id="work-status" class="work-status hidden" type="button" title="Claude is working. Click to see it in the chat"></button>
+    <div id="total-spend" class="muted small-text" title="Spent across all projects. The Costs tab has the breakdown"></div>
+    <button id="help-btn" class="btn" title="Tour and what each word means">Help</button>
     <span id="account" class="account hidden">
       <span id="account-email" class="muted small-text"></span>
       <a id="sign-out" class="btn" href="/cdn-cgi/access/logout" title="Sign out of the dashboard (Cloudflare Access). Opening the address again asks you to sign in.">Sign out</a>
@@ -117,15 +116,15 @@
             <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
               <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
             </select>
-            <button id="cv-stop" class="btn danger hidden">Stop</button>
           </div>
           <div id="cv-costs" class="cv-costs small-text"></div>
         </div>
         <div id="feed" class="chat feed" aria-live="polite"></div>
+        <div id="cv-status" class="cv-status hidden" role="status" aria-live="polite"></div>
         <form id="cv-composer" class="composer cv-composer">
           <div class="cv-input">
             <ul id="mention-pop" class="mention-pop card hidden" role="listbox"></ul>
-            <textarea id="cv-msg" rows="2" placeholder="Message Claude. Type @ and a project name to send it somewhere else (Enter sends, Shift+Enter for a new line)"></textarea>
+            <textarea id="cv-msg" rows="2" placeholder="Message Claude. @project sends it to another project. Enter sends, Shift+Enter adds a line."></textarea>
           </div>
           <button class="btn primary" type="submit">Send</button>
         </form>
@@ -237,7 +236,13 @@
       </section>
 
       <section id="view-connectors" class="hidden">
-        <h2>Connectors</h2>
+        <div class="row-head">
+          <div>
+            <h2>Settings</h2>
+            <div class="muted small-text">Connect GitHub and other models. Per-project settings (budget, highest model) are under the project list on the left.</div>
+          </div>
+          <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
+        </div>
         <div id="connectors"></div>
       </section>
 
