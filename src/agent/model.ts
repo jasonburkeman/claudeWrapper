@@ -38,6 +38,36 @@ export interface ChatModel {
   complete(messages: AgentMessage[], tools: ToolSpec[], opts: { maxTokens: number; signal?: AbortSignal }): Promise<Completion>;
 }
 
+/**
+ * The OpenRouter key from the environment, cleaned up, or an error saying what's wrong with it.
+ * Catches the usual paste slips: empty, wrapped in quotes or <>, a placeholder, spaces inside.
+ */
+export function readOpenRouterKey(env: NodeJS.ProcessEnv = process.env): { key: string } | { error: string } {
+  const raw = env.OPENROUTER_API_KEY;
+  const set = 'Set it in this PowerShell window:  $env:OPENROUTER_API_KEY = "sk-or-..."  (from openrouter.ai/settings/keys), then run again.';
+  if (raw === undefined) return { error: `OPENROUTER_API_KEY isn't set. ${set}` };
+  const key = raw.trim().replace(/^["'](.*)["']$/, "$1").trim();
+  if (!key) return { error: `OPENROUTER_API_KEY is empty. ${set}` };
+  if (/[<>]|your|\s/i.test(key)) return { error: `OPENROUTER_API_KEY looks like a placeholder or has spaces in it, not a real key. ${set}` };
+  return { key };
+}
+
+/**
+ * Check the key with OpenRouter before asking anyone to approve spend (GET /api/v1/key).
+ * Returns null when it's accepted, else a plain message. Never includes the key.
+ */
+export async function checkOpenRouterKey(key: string, fetchFn: typeof fetch = fetch): Promise<string | null> {
+  let r: Response;
+  try {
+    r = await fetchFn(`${OPENROUTER_BASE}/key`, { headers: { authorization: `Bearer ${key}`, "x-title": "claudeWrapper" } });
+  } catch (e) {
+    return `Couldn't reach OpenRouter to check the key: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  if (r.ok) return null;
+  if (r.status === 401 || r.status === 403) return `OpenRouter didn't accept OPENROUTER_API_KEY (HTTP ${r.status}). Check the key at openrouter.ai/settings/keys and set it again in this window.`;
+  return `OpenRouter answered HTTP ${r.status} when checking the key; try again in a minute.`;
+}
+
 export class OpenRouterAgentModel implements ChatModel {
   readonly paid = true;
 
@@ -45,7 +75,7 @@ export class OpenRouterAgentModel implements ChatModel {
     readonly id: string,
     readonly label: string,
     readonly price: Price | null,
-    private readonly key: () => string | undefined = () => process.env.OPENROUTER_API_KEY,
+    private readonly key: () => string | undefined = () => { const k = readOpenRouterKey(); return "key" in k ? k.key : undefined; },
     private readonly fetchFn: typeof fetch = fetch,
   ) {}
 

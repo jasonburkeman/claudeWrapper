@@ -19,8 +19,18 @@ export interface Scratch {
   links?: string[];
 }
 
-/** Linked dependency folders never count as the agent's changes. */
+/** Linked dependency folders never count as the agent's changes (diff side; `git diff` doesn't check .gitignore). */
 const NOT_WORK = [":(exclude)node_modules", ":(exclude)**/node_modules"];
+
+/**
+ * Stage everything the agent changed. Plain `git add -A` (no pathspecs: naming an ignored path, even
+ * to exclude it, makes git refuse), then take the dependency links back out of the index in case
+ * the project doesn't ignore node_modules.
+ */
+function stageWork(s: Scratch): void {
+  git(s.dir, "add", "-A");
+  for (const rel of s.links ?? []) git(s.dir, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", rel.split("\\").join("/"));
+}
 
 /** Hooks off: a checkout or commit here must not run scripts from the repo. */
 const NO_HOOKS = join(tmpdir(), "cw-agent-no-hooks");
@@ -84,13 +94,13 @@ function unlink(path: string): void {
 
 /** Everything the agent changed since the base commit, including new files, as one patch. */
 export function scratchDiff(s: Scratch): string {
-  git(s.dir, "add", "-A", "--", ".", ...NOT_WORK);
+  stageWork(s);
   return git(s.dir, "diff", "--cached", "--binary", s.base, "--", ".", ...NOT_WORK);
 }
 
 /** Short summary: files and +/- lines. */
 export function scratchStat(s: Scratch): string {
-  git(s.dir, "add", "-A", "--", ".", ...NOT_WORK);
+  stageWork(s);
   return git(s.dir, "diff", "--cached", "--stat", s.base, "--", ".", ...NOT_WORK).trim();
 }
 
@@ -114,7 +124,7 @@ export function applyToProject(s: Scratch): { files: string[] } {
 export function closeScratch(s: Scratch, message = "agent work"): void {
   try {
     for (const rel of s.links ?? []) unlink(join(s.dir, rel)); // before anything else touches the folder
-    git(s.dir, "add", "-A", "--", ".", ...NOT_WORK);
+    git(s.dir, "add", "-A");
     if (git(s.dir, "diff", "--cached", "--name-only").trim()) git(s.dir, "-c", "user.name=claudeWrapper", "-c", "user.email=agent@localhost", "commit", "-qm", message);
   } finally {
     git(s.repo, "worktree", "remove", "--force", s.dir);

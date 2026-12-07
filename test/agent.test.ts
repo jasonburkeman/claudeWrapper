@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgent, trimHistory, type ApprovalRequest, type CheckpointInput } from "../src/agent/loop.ts";
-import { parseCompletion, ScriptedModel, type AgentMessage } from "../src/agent/model.ts";
+import { checkOpenRouterKey, parseCompletion, readOpenRouterKey, ScriptedModel, type AgentMessage } from "../src/agent/model.ts";
 import { estimateTaskUSD, MemoryLedger, MoneyGuard } from "../src/agent/money.ts";
 import { commandEnv, isReadOnlyCommand, type PermissionAnswer } from "../src/agent/permissions.ts";
 import { applyToProject, closeScratch, createScratch, scratchDiff } from "../src/agent/scratch.ts";
@@ -277,6 +277,38 @@ test("scratch: the project's node_modules is linked in so tests can run, and onl
   closeScratch(s);
   assert.equal(existsSync(join(d, "node_modules", "dep", "index.js")), true, "project's node_modules must survive");
   assert.doesNotMatch(execFileSync("git", ["show", "--stat", s.branch], { cwd: d, encoding: "utf8" }), /node_modules/);
+});
+
+test("scratch: a project that git-ignores node_modules still diffs, stats and closes cleanly", () => {
+  const d = repo();
+  writeFileSync(join(d, ".gitignore"), "node_modules\n");
+  execFileSync("git", ["add", ".gitignore"], { cwd: d });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "ignore"], { cwd: d });
+  mkdirSync(join(d, "node_modules", "dep"), { recursive: true });
+  const s = createScratch(d, "nm2", tmp());
+  assert.deepEqual(s.links, ["node_modules"]);
+  assert.equal(scratchDiff(s), ""); // no changes, and no "paths are ignored" failure
+  writeFileSync(join(s.dir, "a.ts"), "export const x = 7;\n");
+  assert.match(scratchDiff(s), /x = 7/);
+  closeScratch(s);
+  assert.equal(existsSync(join(d, "node_modules", "dep")), true);
+});
+
+test("readOpenRouterKey: catches missing, empty, quoted and placeholder keys without echoing them", () => {
+  assert.match((readOpenRouterKey({}) as { error: string }).error, /isn't set/);
+  assert.match((readOpenRouterKey({ OPENROUTER_API_KEY: "  " }) as { error: string }).error, /is empty/);
+  assert.match((readOpenRouterKey({ OPENROUTER_API_KEY: "<your OpenRouter key>" }) as { error: string }).error, /placeholder/);
+  assert.deepEqual(readOpenRouterKey({ OPENROUTER_API_KEY: ' "sk-or-v1-abc" ' }), { key: "sk-or-v1-abc" });
+});
+
+test("checkOpenRouterKey: a rejected key is reported before any spend is asked for", async () => {
+  const seen: string[] = [];
+  const fake = (status: number) => (async (url: string, init: RequestInit) => { seen.push(`${url} ${(init.headers as Record<string, string>).authorization}`); return new Response("{}", { status }); }) as unknown as typeof fetch;
+  assert.equal(await checkOpenRouterKey("sk-or-v1-good", fake(200)), null);
+  const bad = await checkOpenRouterKey("sk-or-v1-bad", fake(401));
+  assert.match(bad!, /didn't accept OPENROUTER_API_KEY \(HTTP 401\)/);
+  assert.doesNotMatch(bad!, /sk-or/);
+  assert.match(seen[0]!, /\/api\/v1\/key Bearer sk-or-v1-good$/);
 });
 
 test("scratch: work happens in a worktree; the project only changes when applied", () => {

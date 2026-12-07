@@ -18,7 +18,7 @@ import { haikuClassifier } from "../smart.js";
 import { handoffBrief, loopCheckpoint, planStart, ratedTier } from "./auto.js";
 import { runAgent } from "./loop.js";
 import { MODEL_RATINGS } from "./ratings.js";
-import { OpenRouterAgentModel } from "./model.js";
+import { checkOpenRouterKey, OpenRouterAgentModel, readOpenRouterKey } from "./model.js";
 import { DEFAULT_CAPS, estimateTaskUSD, FileLedger, MoneyGuard } from "./money.js";
 import type { PermissionAnswer } from "./permissions.js";
 import { applyToProject, closeScratch, createScratch, scratchStat } from "./scratch.js";
@@ -83,7 +83,10 @@ export async function cmdAgent(args: string[]): Promise<void> {
   const modelId = flag(args, "--model");
   if (!task || !modelId) throw new Error('usage: npx tsx src/cli.ts agent "<task>" --model <openrouter model id> [--cwd DIR] [--max-steps N] [--cap-session USD] [--cap-day USD] [--max-tier T] [--override-floor]\n       npx tsx src/cli.ts agent --list-models [--all]     models that can run as agents, with prices');
   if (process.env.CW_WORKSPACE) throw new Error("agent mode runs on your PC only for now (docs/agent-harness.md, H5)");
-  if (!process.env.OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY isn't set. PowerShell: $env:OPENROUTER_API_KEY = \"<your key>\" (this window only), then run again.");
+  const keyed = readOpenRouterKey();
+  if ("error" in keyed) throw new Error(keyed.error);
+  const keyProblem = await checkOpenRouterKey(keyed.key);
+  if (keyProblem) throw new Error(keyProblem);
   const cwd = flag(args, "--cwd") ?? process.cwd();
   const caps = {
     perSessionUSD: Number(flag(args, "--cap-session") ?? DEFAULT_CAPS.perSessionUSD),
@@ -157,7 +160,8 @@ export async function cmdAgent(args: string[]): Promise<void> {
       if (!go) stdout.write(auth?.loggedIn ? "Not handed off.\n" : "Claude Code isn't signed in, so it can't take over. Run  npm run login  and try again.\n");
       else await claudeTakesOver(rl, sc.dir, h.tier, h.effort, handoffBrief(task, result.messages, model.label, h.reason));
     }
-    const stat = scratchStat(sc);
+    let stat = "";
+    try { stat = scratchStat(sc); } catch (e) { stdout.write(`Couldn't list the changes: ${e instanceof Error ? e.message.split("\n")[0] : e}. The scratch copy is at ${sc.dir}.\n`); }
     if (!stat) {
       stdout.write("No files changed.\n");
     } else {
@@ -172,6 +176,7 @@ export async function cmdAgent(args: string[]): Promise<void> {
   } finally {
     process.off("SIGINT", onSigint);
     rl.close();
-    closeScratch(sc, `agent: ${task.slice(0, 60)}`);
+    // A cleanup problem must not hide what happened in the run itself.
+    try { closeScratch(sc, `agent: ${task.slice(0, 60)}`); } catch (e) { stdout.write(`Note: couldn't clean up the scratch copy (${e instanceof Error ? e.message.split("\n")[0] : e}). Remove it with: git worktree remove --force "${sc.dir}"\n`); }
   }
 }
