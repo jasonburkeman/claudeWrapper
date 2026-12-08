@@ -104,10 +104,14 @@ test("entrypoint supervisor: SIGUSR2 and crashes restart only the app; SIGTERM s
   const app = join(dir, "app.mjs");
   writeFileSync(app, `import { createServer } from "node:http"; createServer((_q, r) => r.end(String(process.pid))).listen(${port});`);
   const src = readFileSync(new URL("../deploy/cloudflare/entrypoint.sh", import.meta.url), "utf8");
-  const loop = src.slice(src.indexOf("cd /app"))
+  // Keep the script's shell options (such as `set -e` at the top): they changed how the loop behaves
+  // on the real container, and an earlier version of this test dropped them and missed that.
+  const options = src.slice(0, src.indexOf("cd /app")).split("\n").filter((l) => /^set [-+]\w+/.test(l)).join("\n");
+  assert.match(options, /set -e/, "the start-up part of the script still uses set -e");
+  const loop = options + "\n" + src.slice(src.indexOf("cd /app"))
     .replace("cd /app", `cd ${dir}`)
     .replace(/nice -n -5 setpriv .*&$/m, `${process.execPath} ${app} &`);
-  assert.notEqual(loop, src.slice(src.indexOf("cd /app")), "found the app command to replace");
+  assert.ok(!/nice -n -5 setpriv/.test(loop), "found the app command to replace");
   writeFileSync(join(dir, "sup.sh"), loop);
   const sup = spawn("sh", [join(dir, "sup.sh")], { stdio: "ignore" });
   const pid = () => waitFor(async () => { const r = await fetch(`http://127.0.0.1:${port}/`); return r.ok ? await r.text() : null; });

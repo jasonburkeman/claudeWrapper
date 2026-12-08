@@ -28,6 +28,10 @@ cd /app
 # keeps answering the dashboard's health check while a clone or a Claude turn is busy. If raising
 # priority isn't allowed, nice prints a warning and starts the app at normal priority.
 # setpriv execs (unlike runuser, which stays as the parent), so $child is the app itself.
+# No `set -e` from here on: `wait` returns the app's exit code (non-zero after a crash) or 128+N when
+# a signal such as SIGUSR2 arrives, and under `set -e` either one ended this script. That stopped the
+# whole container and wiped the repo clones, instead of restarting only the app.
+set +e
 child=0
 stopping=0
 stop_app() {
@@ -43,9 +47,11 @@ while :; do
   nice -n -5 setpriv --reuid=cw --regid=cw --init-groups env HOME=/home/cw node --import tsx src/cli.ts serve --hosted --port 8080 &
   child=$!
   # `wait` also returns when a trapped signal arrives; keep waiting until the app has really exited.
-  while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+  code=0
+  while kill -0 "$child" 2>/dev/null; do wait "$child"; code=$?; done
   [ "$stopping" = 1 ] && exit 0
-  echo "[supervisor] app exited; starting it again in 2 s" >&2
+  # 137 = killed (usually out of memory), 143 = stopped for a restart, other non-zero = crashed.
+  echo "[supervisor] app exited (code $code); starting it again in 2 s" >&2
   child=0
   sleep 2
 done
