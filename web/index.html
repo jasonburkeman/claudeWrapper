@@ -9,7 +9,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">claudeWrapper</div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◆</span> <span class="brand-name">claudeWrapper</span></div>
     <span id="mode-badge" class="pill"></span>
     <span id="auth-pill" class="pill hidden"></span>
     <div class="picker" id="picker">
@@ -99,34 +99,38 @@
       </section>
 
       <section id="view-chat" class="chat-view">
-        <div class="cv-head card">
+        <div class="cv-head">
           <div class="cv-target">
-            <span class="muted small-text">Talking to</span>
             <button id="cv-project" class="btn proj-btn" title="Switch project (Ctrl+K), or type @name in a message"></button>
             <span id="cv-session" class="muted small-text"></span>
+          </div>
+          <div class="cv-actions">
+            <button id="cv-route" class="cv-route" type="button" aria-controls="cv-details" aria-expanded="false" title="Model, effort and cost for this chat"></button>
             <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
           </div>
-          <div class="cv-controls">
-            <label class="muted small-text" for="cv-model">Model</label>
-            <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
-              <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
-              <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
-            </select>
-            <label class="muted small-text" for="cv-effort">Effort</label>
-            <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
-              <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
-            </select>
+          <div id="cv-details" class="cv-details hidden">
+            <div class="cv-controls">
+              <label class="muted small-text" for="cv-model">Model</label>
+              <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
+                <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
+                <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
+              </select>
+              <label class="muted small-text" for="cv-effort">Effort</label>
+              <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
+                <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
+              </select>
+            </div>
+            <div id="cv-costs" class="cv-costs small-text"></div>
           </div>
-          <div id="cv-costs" class="cv-costs small-text"></div>
         </div>
         <div id="feed" class="chat feed" aria-live="polite"></div>
         <div id="cv-status" class="cv-status hidden" role="status" aria-live="polite"></div>
         <form id="cv-composer" class="composer cv-composer">
           <div class="cv-input">
             <ul id="mention-pop" class="mention-pop card hidden" role="listbox"></ul>
-            <textarea id="cv-msg" rows="2" placeholder="Message Claude. @project sends it to another project. Enter sends, Shift+Enter adds a line."></textarea>
+            <textarea id="cv-msg" rows="2" placeholder="Message Claude… (type @ to pick a project)"></textarea>
           </div>
-          <button class="btn primary" type="submit">Send</button>
+          <button class="btn primary send-btn" type="submit" aria-label="Send" title="Send (Enter)">Send</button>
         </form>
         <div id="cv-hint" class="muted small-text cv-hint"></div>
         <div id="cv-error" class="send-error hidden" role="alert"></div>
@@ -186,6 +190,9 @@
             </div>
             <div class="controls">
               <button id="btn-stop" class="btn danger">Force stop</button>
+              <details class="more-ctl">
+              <summary class="btn">More controls</summary>
+              <div class="more-ctl-body">
               <div class="ctl-group">
                 <select id="sel-switch"></select>
                 <button id="btn-switch" class="btn">Switch…</button>
@@ -196,6 +203,8 @@
               </div>
               <button id="btn-handoff" class="btn">Sub-session…</button>
               <button id="btn-floor" class="btn warn"></button>
+              </div>
+              </details>
             </div>
           </div>
 
@@ -239,7 +248,7 @@
         <div class="row-head">
           <div>
             <h2>Settings</h2>
-            <div class="muted small-text">Connect GitHub and other models. Per-project settings (budget, highest model) are under the project list on the left.</div>
+            <div class="muted small-text">Connect GitHub and other models. Per-project settings (budget, highest model) are under Project settings, beside the project list.</div>
           </div>
           <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
         </div>
