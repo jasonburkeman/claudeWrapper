@@ -13,13 +13,13 @@ function pageTop() {
   window.scrollTo(0, 0);
   requestAnimationFrame(() => { window.scrollTo(0, 0); requestAnimationFrame(() => window.scrollTo(0, 0)); });
 }
-// Home screen: open on Today unless the dashboard was in use in the last 30 minutes (then reopen that tab).
+// Home screen: open on Command (IT news, vulnerabilities, alerts) unless the dashboard was in use in the last 30 minutes (then reopen that tab).
 function initialView() {
   try {
     const v = localStorage.getItem("cw.view");
     const at = Number(localStorage.getItem("cw.viewAt") || 0);
-    return v && Date.now() - at < 30 * 60_000 ? v : "today";
-  } catch { return "today"; }
+    return v && Date.now() - at < 30 * 60_000 ? v : "command";
+  } catch { return "command"; }
 }
 function touchView() { try { localStorage.setItem("cw.viewAt", String(Date.now())); } catch { /* ignore */ } }
 function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
@@ -85,7 +85,8 @@ async function refresh() {
   }
   if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
   if (S.view === "chat") await loadFeed();
-  if (S.view === "today") await loadToday();
+  if (S.view === "today" || S.view === "command") await loadToday();
+  if (S.view === "command" && !S.intel) loadIntel(false);
   render();
 }
 
@@ -125,17 +126,19 @@ function render() {
   renderWorkStatus();
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
   $("view-today").classList.toggle("hidden", S.view !== "today");
+  $("view-command").classList.toggle("hidden", S.view !== "command");
   renderTodayCount();
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
   $("view-chat").classList.toggle("hidden", S.view !== "chat");
   document.body.classList.toggle("in-chat", S.view === "chat");
-  for (const v of ["today", "chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
+  for (const v of ["command", "today", "chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
   $("view-costs").classList.toggle("hidden", S.view !== "costs");
   $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
   renderProjects();
   renderPolicy();
   if (S.view === "chat") renderChatView();
   else if (S.view === "today") renderToday();
+  else if (S.view === "command") renderCommand();
   else if (S.view === "sessions") { renderSessions(); renderSession(); }
   else if (S.view === "costs") renderCosts();
   else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
@@ -1064,6 +1067,7 @@ function setView(v) {
   try { localStorage.setItem("cw.view", v); } catch { /* ignore */ }
   touchView();
   if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
+  if (v === "command") { loadToday().then(render).catch(() => undefined); loadIntel(false); }
   if (v === "today") { loadToday().then(render).catch((e) => toast(e.message)); loadBranches(false); }
   if (v === "sessions" && !S.outside) loadOutside(false);
   render();
@@ -1738,7 +1742,7 @@ function connect() {
   es.addEventListener("alert", (e) => {
     const d = JSON.parse(e.data);
     toast(d.text, 10_000);
-    if (S.view === "today") loadToday().then(render).catch(() => undefined);
+    if (S.view === "today" || S.view === "command") loadToday().then(render).catch(() => undefined);
   });
   es.addEventListener("progress", (e) => {
     const d = JSON.parse(e.data);
@@ -1800,3 +1804,170 @@ applyTurnsPanel();
   try { const v = localStorage.getItem("cw.ccOpen"); if (v !== null) box.open = v === "1"; } catch { /* ignore */ }
   box.addEventListener("toggle", () => { try { localStorage.setItem("cw.ccOpen", box.open ? "1" : "0"); } catch { /* ignore */ } });
 })();
+
+// ---------- Command: IT news, vulnerabilities, alerts ----------
+// Public feeds (CISA KEV, NVD, CISA advisories, security news RSS, SANS Infocon, status pages),
+// fetched and cached by the server (the Worker on hosted). All text goes through h(), and links
+// are http(s) only (checked on the server and again here).
+S.cmd = { vtab: "kev", vq: "", source: "all", tag: null };
+const INTEL_REFRESH_MS = 15 * 60_000;
+async function loadIntel(fresh) {
+  if (S.intelLoading) return;
+  S.intelLoading = true;
+  S.intelError = null;
+  if (S.view === "command") renderCommand();
+  try { S.intel = await api("GET", `/api/intel${fresh ? "?fresh=1" : ""}`); S.intelAt = Date.now(); }
+  catch (e) { S.intelError = e.message; }
+  finally { S.intelLoading = false; }
+  if (S.view === "command") renderCommand();
+  renderCommandCount();
+}
+setInterval(() => { if (S.view === "command" && document.visibilityState === "visible" && Date.now() - (S.intelAt || 0) > INTEL_REFRESH_MS) loadIntel(false); }, 60_000);
+function safeHref(u) { try { const p = new URL(u); return p.protocol === "https:" || p.protocol === "http:" ? p.href : null; } catch { return null; } }
+function extLink(url, kids, cls) {
+  const href = safeHref(url);
+  return href ? h("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, kids) : h("span", { class: cls }, kids);
+}
+function rel(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : m < 60 * 24 * 60 ? `${Math.round(m / 1440)}d ago` : new Date(t).toLocaleDateString();
+}
+function commandAlerts() {
+  const out = [];
+  // Spend caps first: they are about this dashboard, and the user can act on them here.
+  for (const a of S.alerts ?? []) out.push({ id: `spend-${a.text}`, level: a.level === "over" ? "critical" : "high", title: a.text, source: "Spend", url: null, at: new Date().toISOString(), local: true });
+  return out.concat(S.intel?.alerts ?? []);
+}
+function renderCommandCount() {
+  const n = commandAlerts().filter((a) => a.level === "critical").length;
+  const el = $("command-count");
+  el.textContent = String(n);
+  el.title = `${n} critical alert${n === 1 ? "" : "s"}`;
+  el.classList.toggle("hidden", n === 0);
+  el.classList.add("hot");
+}
+function sparkline(values) {
+  const NS = "http://www.w3.org/2000/svg";
+  const w = 120, hgt = 28, max = Math.max(1, ...values), bw = w / Math.max(1, values.length);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${hgt}`);
+  svg.setAttribute("class", "cmd-spark");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `KEV additions per day, last ${values.length} days`);
+  values.forEach((v, i) => {
+    const r = document.createElementNS(NS, "rect");
+    const bh = v ? Math.max(3, (v / max) * (hgt - 2)) : 1.5;
+    r.setAttribute("x", String(i * bw + 0.75));
+    r.setAttribute("y", String(hgt - bh));
+    r.setAttribute("width", String(Math.max(1, bw - 1.5)));
+    r.setAttribute("height", String(bh));
+    r.setAttribute("rx", "1");
+    r.setAttribute("class", v ? "on" : "off");
+    const t = document.createElementNS(NS, "title");
+    t.textContent = `${values.length - 1 - i === 0 ? "today" : `${values.length - 1 - i}d ago`}: ${v}`;
+    r.append(t);
+    svg.append(r);
+  });
+  return svg;
+}
+function kpi(label, value, sub, tone, extra) {
+  return h("div", { class: `cmd-kpi ${tone || ""}` },
+    h("div", { class: "cmd-kpi-label" }, label),
+    h("div", { class: "cmd-kpi-value" }, value),
+    h("div", { class: "cmd-kpi-sub" }, sub),
+    extra || null);
+}
+function sevPill(v) {
+  if (v.score !== null && v.score !== undefined) return h("span", { class: `cmd-sev ${v.severity}` }, v.score.toFixed(1));
+  return h("span", { class: "cmd-sev kev" }, "KEV");
+}
+function renderCommand() {
+  const r = S.intel;
+  const date = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  $("cmd-title").textContent = `Threat picture · ${date}`;
+  $("cmd-sub").textContent = S.intelError ? `Couldn't load the feeds: ${S.intelError}`
+    : !r ? "Loading public feeds…"
+    : `Updated ${rel(r.generatedAt)} from ${r.sources.filter((x) => x.ok).length} of ${r.sources.length} sources${S.intelLoading ? " · refreshing…" : ""}`;
+  $("cmd-refresh").disabled = !!S.intelLoading;
+  const info = r?.infocon;
+  const ic = $("cmd-infocon");
+  ic.className = `cmd-infocon ${info || "unknown"}`;
+  ic.replaceChildren(h("span", { class: "cmd-dot" }), h("span", {}, "Infocon "), h("strong", {}, info ? info.toUpperCase() : "—"));
+  const st = r?.stats;
+  const crit = commandAlerts().filter((a) => a.level === "critical").length;
+  $("cmd-kpis").replaceChildren(
+    kpi("Critical alerts", st ? String(crit) : "—", "need a look now", crit ? "hot" : "calm"),
+    kpi("Exploited, last 30 days", st ? String(st.kevLast30) : "—", st ? `${st.kevTotal.toLocaleString()} on CISA's KEV list` : "CISA KEV", "warn", st ? sparkline(st.kevDaily) : null),
+    kpi("Used by ransomware", st ? String(st.kevRansomware30) : "—", "of those added in 30 days", st?.kevRansomware30 ? "hot" : "calm"),
+    kpi("New critical CVEs", st ? String(st.criticalLast7) : "—", "CVSS 9+, last 7 days (NVD)", "info"),
+    kpi("CISA advisories", st ? String(st.advisories7) : "—", "this week", "info"),
+  );
+  $("cmd-health").replaceChildren(...(r?.status?.length ? r.status : []).map((s) =>
+    extLink(s.url, [h("span", { class: `cmd-dot ${s.indicator}` }), h("span", { class: "cmd-hname" }, s.name), h("span", { class: "cmd-hdesc" }, s.indicator === "none" ? "Operational" : s.description)], `cmd-hchip ${s.indicator}`)));
+
+  // Alerts
+  const alerts = commandAlerts();
+  $("cmd-alerts-count").textContent = alerts.length ? String(alerts.length) : "";
+  $("cmd-alerts").replaceChildren(...(alerts.length ? alerts.slice(0, 25).map((a) => h("div", { class: `cmd-alert ${a.level}` },
+    h("span", { class: "cmd-lvl" }, a.level === "critical" ? "Critical" : a.level === "high" ? "High" : "Info"),
+    h("div", { class: "cmd-item-main" },
+      a.url ? extLink(a.url, a.title, "cmd-item-title") : h("span", { class: "cmd-item-title" }, a.title),
+      h("div", { class: "cmd-meta" }, a.source, a.local ? " · this dashboard" : ` · ${rel(a.at)}`)),
+  )) : [h("p", { class: "cmd-empty" }, r ? "No alerts. Quiet out there." : "Loading…")]));
+
+  // Vulnerabilities
+  document.querySelectorAll(".cmd-seg-btn").forEach((b) => { const on = b.dataset.vtab === S.cmd.vtab; b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on)); });
+  const q = S.cmd.vq.trim().toLowerCase();
+  const list = (S.cmd.vtab === "kev" ? r?.kev : r?.nvd) ?? [];
+  const shown = list.filter((v) => !q || `${v.cve} ${v.vendor} ${v.product} ${v.title}`.toLowerCase().includes(q));
+  $("cmd-vulns").replaceChildren(...(shown.length ? shown.slice(0, 40).map((v) => h("div", { class: "cmd-vuln" },
+    sevPill(v),
+    h("div", { class: "cmd-item-main" },
+      h("div", { class: "cmd-vline" }, extLink(v.url, v.cve, "cmd-cve"),
+        v.vendor || v.product ? h("span", { class: "cmd-vp" }, [v.vendor, v.product].filter(Boolean).join(" · ")) : null,
+        v.ransomware ? h("span", { class: "cmd-tag hot" }, "ransomware") : null,
+        S.cmd.vtab === "nvd" && v.kev ? h("span", { class: "cmd-tag hot" }, "exploited") : null),
+      h("div", { class: "cmd-vtitle" }, v.title),
+      h("div", { class: "cmd-meta" }, S.cmd.vtab === "kev" ? `Added ${rel(v.published)}${v.dueDate ? ` · federal fix-by ${v.dueDate}` : ""}` : `Published ${rel(v.published)}`)),
+  )) : [h("p", { class: "cmd-empty" }, !r ? "Loading…" : q ? "Nothing matches that filter." : S.cmd.vtab === "nvd" ? "No new critical CVEs this week (or NVD didn't answer)." : "CISA's list didn't load.")]));
+
+  // News
+  const news = r?.news ?? [];
+  const sources = [...new Set(news.map((n) => n.source))];
+  const tagCounts = new Map();
+  for (const n of news) for (const t of n.tags) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+  const topTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t]) => t);
+  const chip = (label, on, onclick, cls = "") => h("button", { class: `cmd-chip ${cls} ${on ? "on" : ""}`, type: "button", onclick }, label);
+  $("cmd-news-filters").replaceChildren(
+    chip("All", S.cmd.source === "all" && !S.cmd.tag, () => { S.cmd.source = "all"; S.cmd.tag = null; renderCommand(); }),
+    ...sources.map((src) => chip(src, S.cmd.source === src, () => { S.cmd.source = S.cmd.source === src ? "all" : src; renderCommand(); })),
+    ...topTags.map((t) => chip(`#${t}`, S.cmd.tag === t, () => { S.cmd.tag = S.cmd.tag === t ? null : t; renderCommand(); }, "tagchip")),
+  );
+  const nshown = news.filter((n) => (S.cmd.source === "all" || n.source === S.cmd.source) && (!S.cmd.tag || n.tags.includes(S.cmd.tag)));
+  $("cmd-news-count").textContent = news.length ? String(nshown.length) : "";
+  $("cmd-news").replaceChildren(...(nshown.length ? nshown.slice(0, 40).map((n) => h("article", { class: "cmd-story" },
+    h("div", { class: "cmd-meta" }, h("span", { class: "cmd-src" }, n.source), ` · ${rel(n.published)}`, ...n.tags.map((t) => h("span", { class: `cmd-tag ${["zero-day", "exploited", "ransomware"].includes(t) ? "hot" : ""}` }, t))),
+    extLink(n.url, n.title, "cmd-item-title"),
+    n.summary ? h("p", { class: "cmd-summary" }, n.summary) : null,
+  )) : [h("p", { class: "cmd-empty" }, r ? "No stories match." : "Loading…")]));
+
+  // Workspace: keeps the Today and Chat features one tap away.
+  const stt = S.state;
+  const waiting = waitingCount();
+  const running = stt ? stt.sessions.filter((x) => x.status === "running" && !x.parentId).length : 0;
+  const go = (v, label, sub, tone) => h("button", { class: `cmd-go ${tone || ""}`, type: "button", onclick: () => setView(v) }, h("strong", {}, label), h("span", {}, sub));
+  $("cmd-workspace").replaceChildren(h("div", { class: "cmd-gos" },
+    go("today", waiting ? `${waiting} need${waiting === 1 ? "s" : ""} you` : "All caught up", "Today: replies, branches, spend", waiting ? "hot" : ""),
+    go("chat", running ? `${running} running` : "Open chat", "Chat with any project (@name)"),
+    go("costs", stt ? `${usd(S.today?.spend?.today ?? 0)} today` : "Costs", "Spend by project and model"),
+  ));
+
+  const failed = (r?.sources ?? []).filter((x) => !x.ok);
+  $("cmd-foot").textContent = r ? `Sources: CISA KEV and advisories, NVD, SANS ISC, BleepingComputer, The Hacker News, Krebs on Security, SecurityWeek, and the Anthropic, GitHub and Cloudflare status pages. Free public data, refreshed every 15 minutes.${failed.length ? ` Not answering right now: ${failed.map((x) => x.name).join(", ")}.` : ""}` : "";
+  renderCommandCount();
+}
+$("cmd-refresh").onclick = () => loadIntel(true);
+$("cmd-vsearch").oninput = (e) => { S.cmd.vq = e.target.value; renderCommand(); };
+document.querySelectorAll(".cmd-seg-btn").forEach((b) => { b.onclick = () => { S.cmd.vtab = b.dataset.vtab; renderCommand(); }; });
