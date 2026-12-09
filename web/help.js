@@ -23,8 +23,10 @@
   const STEPS = [
     { at: [".brand"], title: "What this app does",
       text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
+    { at: [".tab[data-view=command]"], title: "Command: the IT picture",
+      text: "The app opens here. Alerts, vulnerabilities attackers are exploiting now (CISA's KEV list), new critical CVEs (NVD), security news and the status of Anthropic, GitHub and Cloudflare, from free public feeds every 15 minutes. Your workspace box jumps to Today and Chat." },
     { at: [".tab[data-view=today]"], title: "Today: what needs you",
-      text: "The app opens here. It lists replies you haven't read yet, sessions that stopped, cw/ branches on GitHub waiting to be merged, work you did outside the dashboard (Claude Code, Claude Code on the web, Cowork), and what you've spent today and this month in every project. Open in chat jumps to that conversation." },
+      text: "It lists replies you haven't read yet, sessions that stopped, cw/ branches on GitHub waiting to be merged, work you did outside the dashboard (Claude Code, Claude Code on the web, Cowork), and what you've spent today and this month in every project. Open in chat jumps to that conversation." },
     { at: ["#cv-msg", "#picker-btn"], title: "1. One chat for every project",
       text: "Type @ and a project name, then your task, for example \"@orchaestra fix the printer timeout\". Your next messages stay on that project until you @ another one. Each project keeps its own conversation with Claude underneath." },
     { at: ["#cv-project", "#picker-btn"], title: "2. Or switch by hand",
@@ -89,7 +91,10 @@
 
   // Plain-language glossary, shown in the Help dialog.
   const GLOSSARY = [
-    ["Today", "The home screen. Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Settings)."],
+    ["Command", "The home screen: the IT command center. Alerts (newly exploited vulnerabilities, CISA advisories this week, service outages, a raised SANS threat level, and your spend caps), vulnerabilities (Exploited = CISA's Known Exploited Vulnerabilities list; New critical = CVSS 9+ CVEs from NVD in the last 7 days), and security news. Public sources only, no keys, refreshed every 15 minutes."],
+    ["KEV", "CISA's Known Exploited Vulnerabilities catalog: flaws attackers are known to be using. Fix these first. 'Federal fix-by' is the deadline CISA sets for US federal agencies; a useful yardstick for everyone."],
+    ["Infocon", "The SANS Internet Storm Center's overall internet threat level: green (normal), yellow, orange, red."],
+    ["Today", "Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Settings)."],
     ["Outside the wrapper", "Work you did without the dashboard. Claude Code on the web: claude/ branches on GitHub. Pushed branch: any other branch pushed to GitHub, for example from Claude Code on your PC. Claude Code and Cowork: sessions on your PC (last 7 days), matched to a project by folder. The dashboard can't see chats on claude.ai, and can't read Claude Code or Cowork conversations themselves, only their titles."],
     ["PC sync", "The hosted dashboard runs in the cloud, so it can't read your PC. On the PC, run  cw sync --setup  once (dashboard address plus a Cloudflare Access service token), then  cw sync --every 10  at logon. It sends session titles, folders and times only, never the chats. See deploy/cloudflare/README.md, section PC sync."],
     ["Auto (router decides)", "For each message the app picks the model and effort. Simple asks go to Haiku (cheapest), normal work to Sonnet, hard problems to Opus or Fable. It only switches between messages, never in the middle of one."],
