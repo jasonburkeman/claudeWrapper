@@ -25,6 +25,8 @@
       text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
     { at: [".tab[data-view=command]"], title: "Command: the IT picture",
       text: "The app opens here. Alerts, vulnerabilities attackers are exploiting now (CISA's KEV list), new critical CVEs (NVD), security news and the status of Anthropic, GitHub and Cloudflare, from free public feeds every 15 minutes. Your workspace box jumps to Today and Chat." },
+    { at: [".tab[data-view=ops]"], title: "Ops: run your machines and network",
+      text: "Health of every server, workstation, switch, router, firewall and access point (disk, CPU, services, patches), and actions on them: grow a volume, restart a service, clear temp files, lock an account, shut a port and more. Every action shows a preview with its back-out first, destructive ones need the machine's name typed, and all of it goes in the audit log. On the hosted site the machines are made-up demo data." },
     { at: [".tab[data-view=today]"], title: "Today: what needs you",
       text: "It lists replies you haven't read yet, sessions that stopped, cw/ branches on GitHub waiting to be merged, work you did outside the dashboard (Claude Code, Claude Code on the web, Cowork), and what you've spent today and this month in every project. Open in chat jumps to that conversation." },
     { at: ["#cv-msg", "#picker-btn"], title: "1. One chat for every project",
@@ -92,6 +94,9 @@
   // Plain-language glossary, shown in the Help dialog.
   const GLOSSARY = [
     ["Command", "The home screen: the IT command center. Alerts (newly exploited vulnerabilities, CISA advisories this week, service outages, a raised SANS threat level, and your spend caps), vulnerabilities (Exploited = CISA's Known Exploited Vulnerabilities list; New critical = CVSS 9+ CVEs from NVD in the last 7 days), and security news. Public sources only, no keys, refreshed every 15 minutes."],
+    ["Ops", "Sysadmin and network operations. Each kind of machine or device is reached through a provider. The demo provider is a made-up fleet (the only one the hosted site loads); real machines will use an agent on each host that only connects outwards (see docs/ops.md)."],
+    ["Preview and back-out", "Before an Ops action runs you see exactly what it will do, what it affects and how to undo it. Nothing changes until you press Run. A preview is good for 10 minutes and can be used once."],
+    ["Typed confirmation", "Actions that can lose data, cause an outage or lock someone out (shrink a volume, stop a critical service, restart a machine, shut a port) only run after you type the machine's name."],
     ["KEV", "CISA's Known Exploited Vulnerabilities catalog: flaws attackers are known to be using. Fix these first. 'Federal fix-by' is the deadline CISA sets for US federal agencies; a useful yardstick for everyone."],
     ["Infocon", "The SANS Internet Storm Center's overall internet threat level: green (normal), yellow, orange, red."],
     ["Today", "Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Settings)."],
