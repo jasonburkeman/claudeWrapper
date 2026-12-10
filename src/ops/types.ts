@@ -10,6 +10,8 @@
 // Providers:
 //   demo   (demo.ts)  fake machines and network devices with made-up data. The only provider the
 //                     hosted site and demo mode ever load.
+//   local  (local.ts) this computer, read-only: real inventory, plans that check real state and
+//                     list the commands to run by hand. The engine never executes its plans.
 //   agent  (agent.ts) the intended real design: an outbound-only agent on each host. A documented
 //                     stub for now; see docs/ops.md.
 
@@ -167,6 +169,8 @@ export interface Plan extends ProviderPlan {
   createdAt: string;
   expiresAt: string;
   demo: boolean;
+  /** From a read-only provider: a preview to act on by hand; execute is refused. */
+  readOnly: boolean;
 }
 
 export interface ExecResult {
@@ -180,9 +184,11 @@ export interface ExecResult {
 export interface ProviderInfo {
   id: string;
   label: string;
-  type: "demo" | "agent";
+  type: "demo" | "agent" | "local";
   demo: boolean;
   configured: boolean;
+  /** Plans only: the engine refuses to execute its plans (the steps are for a person to run). */
+  readOnly?: boolean;
   detail: string;
 }
 

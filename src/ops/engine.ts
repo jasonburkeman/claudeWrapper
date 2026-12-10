@@ -98,6 +98,7 @@ export class OpsEngine {
       createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + PLAN_TTL_MS).toISOString(),
       demo: provider.info().demo,
+      readOnly: provider.info().readOnly === true,
     };
     this.prune();
     this.plans.set(plan.id, plan);
@@ -114,6 +115,7 @@ export class OpsEngine {
       throw new OpsError(status, message);
     };
     if (Date.parse(plan.expiresAt) < this.now().getTime()) { this.plans.delete(planId); refuse(410, "That preview is more than 10 minutes old. Preview the action again so it reflects the machine as it is now."); }
+    if (plan.readOnly) { this.plans.delete(planId); refuse(501, `${provider.info().label} is read-only: nothing runs from the dashboard. Use the steps in the preview.`); }
     if (plan.destructive && confirm.trim() !== plan.confirmPhrase) refuse(400, `Type ${plan.confirmPhrase} exactly to run this.`);
     if (this.busy.has(plan.machineId)) refuse(409, `Another action is running on ${plan.machineName}. Try again when it finishes.`);
     this.plans.delete(planId); // single use, whatever happens next

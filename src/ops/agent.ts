@@ -1,4 +1,5 @@
-// Agent provider: the intended way to reach real machines. A STUB for now: it loads, shows in the
+// Agent provider: the intended way to reach real machines. (For THIS computer, read-only, see
+// local.ts.) A STUB for now: it loads, shows in the
 // Ops view as "not built yet", and refuses to plan or run anything. The design is in docs/ops.md.
 //
 // Shape of the real thing (so the stub's interface matches it):
@@ -20,6 +21,7 @@
 
 import { readFileSync } from "node:fs";
 import { OpsError } from "./errors.js";
+import type { LocalProviderConfig } from "./local.js";
 import type { ExecResult, Machine, OpsProvider, ProviderInfo, ProviderPlan } from "./types.js";
 
 export interface AgentProviderConfig { type: "agent"; id?: string; label?: string }
@@ -41,13 +43,15 @@ export class AgentProvider implements OpsProvider {
 
 /**
  * ~/.claudewrapper/ops.json on the PC. Example:
- *   { "demoFleet": true, "providers": [ { "type": "agent", "label": "Office servers" } ] }
+ *   { "demoFleet": true, "providers": [ { "type": "local" }, { "type": "agent", "label": "Office servers" } ] }
  * demoFleet (default true) keeps the made-up fleet visible next to real providers.
+ * Without a providers list: this computer (read-only, see local.ts) and the agent stub.
  */
-export interface OpsConfig { demoFleet: boolean; providers: AgentProviderConfig[] }
+export type ProviderConfig = AgentProviderConfig | LocalProviderConfig;
+export interface OpsConfig { demoFleet: boolean; providers: ProviderConfig[] }
 
 export function loadOpsConfig(path: string | null): OpsConfig {
-  const cfg: OpsConfig = { demoFleet: true, providers: [{ type: "agent" }] };
+  const cfg: OpsConfig = { demoFleet: true, providers: [{ type: "local" }, { type: "agent" }] };
   if (!path) return cfg;
   let raw: unknown;
   try { raw = JSON.parse(readFileSync(path, "utf8")); } catch { return cfg; }
@@ -55,8 +59,8 @@ export function loadOpsConfig(path: string | null): OpsConfig {
   const r = raw as Record<string, unknown>;
   if (typeof r.demoFleet === "boolean") cfg.demoFleet = r.demoFleet;
   if (Array.isArray(r.providers)) {
-    cfg.providers = r.providers.filter((p): p is AgentProviderConfig => Boolean(p) && typeof p === "object" && (p as { type?: unknown }).type === "agent")
-      .map((p) => ({ type: "agent", ...(typeof p.id === "string" && /^[\w-]{1,40}$/.test(p.id) ? { id: p.id } : {}), ...(typeof p.label === "string" ? { label: p.label.slice(0, 60) } : {}) }));
+    cfg.providers = r.providers.filter((p): p is ProviderConfig => Boolean(p) && typeof p === "object" && ["agent", "local"].includes((p as { type?: unknown }).type as string))
+      .map((p) => ({ type: p.type, ...(typeof p.id === "string" && /^[\w-]{1,40}$/.test(p.id) ? { id: p.id } : {}), ...(typeof p.label === "string" ? { label: p.label.slice(0, 60) } : {}) }) as ProviderConfig);
   }
   return cfg;
 }

@@ -153,7 +153,7 @@ test("validateParams: defaults, numbers, ranges, select options", () => {
 test("PC config: agent stub listed but not configured; audit appended to disk", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cw-ops-"));
   try {
-    assert.deepEqual(loadOpsConfig(null), { demoFleet: true, providers: [{ type: "agent" }] });
+    assert.deepEqual(loadOpsConfig(null), { demoFleet: true, providers: [{ type: "local" }, { type: "agent" }] });
     const agent = new AgentProvider({ type: "agent" });
     assert.equal(agent.info().configured, false);
     const path = join(dir, "ops-audit.jsonl");

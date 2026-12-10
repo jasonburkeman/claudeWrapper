@@ -30,6 +30,7 @@ import { OpsEngine } from "./ops/engine.js";
 import { OpsError } from "./ops/errors.js";
 import { DemoOpsProvider } from "./ops/demo.js";
 import { AgentProvider, loadOpsConfig } from "./ops/agent.js";
+import { LocalProvider } from "./ops/local.js";
 import type { OpsProvider } from "./ops/types.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -638,7 +639,11 @@ function buildOps(demoOnly: boolean, storePath: string | null): OpsEngine {
   const cfg = loadOpsConfig(dir ? join(dir, "ops.json") : null);
   const providers: OpsProvider[] = [];
   if (cfg.demoFleet) providers.push(new DemoOpsProvider());
-  cfg.providers.forEach((p, i) => providers.push(new AgentProvider({ ...p, id: p.id ?? (i ? `agents-${i + 1}` : "agents") })));
+  let agents = 0, locals = 0;
+  for (const p of cfg.providers) {
+    if (p.type === "local") { locals++; providers.push(new LocalProvider({ ...p, id: p.id ?? (locals > 1 ? `local-${locals}` : "local") })); }
+    else { agents++; providers.push(new AgentProvider({ ...p, id: p.id ?? (agents > 1 ? `agents-${agents}` : "agents") })); }
+  }
   return new OpsEngine(providers, { auditPath: dir ? join(dir, "ops-audit.jsonl") : null });
 }
 

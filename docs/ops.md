@@ -9,7 +9,7 @@ Code: `src/ops/`. Tests: `test/ops.test.ts`.
 |---|---|---|
 | Hosted site (Cloudflare) | Demo fleet only (`OpsEngine` `demoOnly`, refuses anything else) | No. Also, the container's egress only allows Anthropic and GitHub. |
 | `cw serve --demo` | Demo fleet only | No |
-| PC, live mode | From `~/.claudewrapper/ops.json` (default: demo fleet + the agent stub) | Not yet: the agent provider is a stub |
+| PC, live mode | From `~/.claudewrapper/ops.json` (default: demo fleet + this computer + the agent stub) | Reads this computer only; runs nothing. The agent provider is still a stub |
 
 The demo fleet is made up: `.demo` names, `10.20.x.x` inside, RFC 5737 documentation ranges
 outside, accounts like `alex.demo`. Actions change only that in-memory data, which resets when
@@ -18,8 +18,36 @@ the app restarts. The UI labels it DEMO everywhere.
 `~/.claudewrapper/ops.json` (PC only, optional):
 
 ```json
-{ "demoFleet": true, "providers": [ { "type": "agent", "label": "Office servers" } ] }
+{ "demoFleet": true, "providers": [ { "type": "local" }, { "type": "agent", "label": "Office servers" } ] }
 ```
+
+Without a `providers` list you get `local` and `agent`. List only the ones you want to drop one.
+
+## This computer (`local` provider, read-only)
+
+`src/ops/local.ts`, tests in `test/ops-local.test.ts`. The first real provider: it reads the PC the
+dashboard runs on and never changes it.
+
+| | What it does |
+|---|---|
+| `info()` | "This computer", `configured: true`, `readOnly: true` |
+| `inventory()` | Real CPU (200 ms sample), memory, uptime, network interfaces (`node:os`), disks and services (fixed commands below), size of temp files (bounded walk of the temp folder). Cached 15 s. Status is `degraded` when a disk is 90%+ full, a service has failed, or memory is 95%+ used. No accounts, patches, backups or firewall rules yet. |
+| `plan()` | Checks the request against that real state and returns the exact commands to run by hand. Supports `service.start` / `stop` / `restart` (service must exist and be in the right state; critical ones such as sshd, Dnscache or RpcSs need the typed name), `temp.clear` (counts the files that would go), `host.reboot` (warns it's the dashboard's own machine). Anything else is refused. |
+| `execute()` | Never reached. The engine refuses plans from a read-only provider with 501 and audits it as `refused`; `execute()` throws as a second lock. The UI shows "Steps to run yourself" and no Run button. |
+
+Commands it runs, only to read state. No shell (`execFile`), fixed arguments, 10 s timeout, and
+nothing from a request ever goes into one (a test checks this). A missing or failing command just
+leaves that part empty.
+
+| OS | Disks | Services |
+|---|---|---|
+| Linux | `df -kPT` (skips tmpfs, overlay, squashfs, …) | `systemctl list-units --type=service --all`, `systemctl list-unit-files --type=service` |
+| macOS | `df -kPl` | not listed yet |
+| Windows | `powershell Get-CimInstance Win32_LogicalDisk` (fixed disks) | `powershell Get-Service` |
+
+Next steps for this provider: accounts and pending patches in inventory; then running actions
+needs the agent design below (least-privilege service and local allowlist), not the dashboard
+process calling `sudo`.
 
 ## The one path every action takes
 
@@ -59,7 +87,8 @@ action, target, parameters, outcome and the stated back-out. On the PC it is app
 ## Adding a provider
 
 Implement `OpsProvider` (`src/ops/types.ts`): `info()`, `inventory()`, `supports()`, `plan()`,
-`execute()`. Register it in `buildOps()` in `src/server.ts` (PC only). The engine does the generic
+`execute()`. Register it in `buildOps()` in `src/server.ts` (PC only). Set `readOnly: true` in
+`info()` if it only previews: the engine then refuses to execute its plans. The engine does the generic
 checks, so a provider only has to check things that depend on the real machine.
 
 ## Real machines: the agent design (not built yet)

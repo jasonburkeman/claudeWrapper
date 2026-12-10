@@ -2184,6 +2184,18 @@ async function opsPreview(req) {
       h("div", { class: "ops-dlg-actions" }, h("button", { type: "button", class: "btn primary", onclick: opsClose }, "OK")));
   }
   loadOps();
+  if (plan.readOnly) {
+    // Read-only provider (this computer): a real-state preview with the commands to run by hand. No Run button.
+    return opsDialog(
+      h("h3", { id: "ops-dlg-title" }, plan.summary),
+      h("div", { class: "ops-plan-tags" }, riskPill(plan.risk), h("span", { class: "ops-risk" }, "preview only")),
+      ...plan.warnings.map((w) => h("p", { class: "ops-warn" }, w)),
+      h("div", { class: "ops-plan-sec" }, h("h4", {}, "Steps to run yourself"), h("ol", {}, ...plan.steps.map((s) => h("li", {}, h("code", {}, s))))),
+      h("div", { class: "ops-plan-sec" }, h("h4", {}, "Impact"), h("p", {}, plan.impact)),
+      h("div", { class: "ops-plan-sec" }, h("h4", {}, "Back-out"), h("p", {}, plan.backout)),
+      h("p", { class: "ops-muted small-text" }, "Nothing has changed, and nothing will run from here."),
+      h("div", { class: "ops-dlg-actions" }, h("button", { type: "button", class: "btn primary", onclick: opsClose }, "Close")));
+  }
   const confirm = plan.destructive ? h("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": `Type ${plan.confirmPhrase} to confirm`, placeholder: plan.confirmPhrase }) : null;
   const run = h("button", { type: "button", class: `btn primary ${plan.destructive ? "danger" : ""}`, disabled: plan.destructive ? true : undefined }, plan.demo ? "Run (demo)" : "Run");
   if (confirm) confirm.oninput = () => { run.disabled = confirm.value.trim() !== plan.confirmPhrase; };
