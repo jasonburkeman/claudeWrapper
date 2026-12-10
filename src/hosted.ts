@@ -17,6 +17,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
+import { GENTLE_GIT_CONFIG } from "./github.js";
 
 export interface HostedConfig {
   /** Folder that holds every cloned repo. Projects can't live anywhere else. */
@@ -29,6 +30,8 @@ export interface HostedConfig {
   upstreamSecret: string | null;
   /** Local copy of the state while the container runs. */
   localStatePath: string;
+  /** Why the container last started, in plain words (the Worker sets CW_RESTART_REASON). */
+  restartReason?: string | null;
 }
 
 export function hostedConfigFromEnv(env: NodeJS.ProcessEnv = process.env): HostedConfig {
@@ -39,7 +42,14 @@ export function hostedConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hoste
     monthlyBudgetUSD: Number.isFinite(budget) && budget > 0 ? budget : 50,
     upstreamSecret: env.CW_UPSTREAM_SECRET || null,
     localStatePath: resolve(env.CW_LOCAL_STATE || "/tmp/claudewrapper/state.json"),
+    restartReason: plainReason(env.CW_RESTART_REASON),
   };
+}
+
+/** A short, single-line reason from the Worker, or null. Anything odd is dropped rather than shown. */
+export function plainReason(v: string | undefined): string | null {
+  const t = (v ?? "").trim();
+  return t && t.length <= 160 && /^[A-Za-z0-9 ,.'()-]+$/.test(t) ? t : null;
 }
 
 /** True when `p` is the workspace itself or a folder inside it. */
@@ -99,7 +109,8 @@ export function stateUploader(cfg: HostedConfig, fetchFn: FetchLike = fetch as u
 export type GitRun = (args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 export const runGitIn: GitRun = (args, cwd, env) => new Promise((done) => {
-  execFile("git", args, { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 5 * 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+  // Lowest CPU priority, one thread: see gentleGit in github.ts.
+  execFile("nice", ["-n", "19", "git", ...GENTLE_GIT_CONFIG, ...args], { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 5 * 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
     done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) });
   });
 });
@@ -107,6 +118,18 @@ export const runGitIn: GitRun = (args, cwd, env) => new Promise((done) => {
 /** Branch that receives a session's work. Derived from the session id only, never from chat text. */
 export function workBranch(sessionId: string): string {
   return `cw/${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 8) || "session"}`;
+}
+
+/**
+ * After a fresh clone, continue on the session's cw/ branch if it was pushed before, so Claude sees its
+ * earlier changes and the next push is a fast-forward. Returns true if the branch existed.
+ */
+export async function resumeWorkBranch(dir: string, sessionId: string, git: GitRun = runGitIn): Promise<boolean> {
+  const branch = workBranch(sessionId);
+  const fetched = await git(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], dir);
+  if (fetched.code !== 0) return false; // not pushed yet
+  const co = await git(["checkout", "-B", branch, `origin/${branch}`], dir);
+  return co.code === 0;
 }
 
 /**

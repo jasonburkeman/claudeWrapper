@@ -9,7 +9,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">claudeWrapper <span class="muted">command center</span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◆</span> <span class="brand-name">claudeWrapper</span></div>
     <span id="mode-badge" class="pill"></span>
     <span id="auth-pill" class="pill hidden"></span>
     <div class="picker" id="picker">
@@ -31,15 +31,18 @@
         </div>
       </div>
     </div>
-    <button id="top-new-session" class="btn primary" title="Start a new session in the chosen project">+ New session</button>
     <nav class="tabs">
-      <button data-view="sessions" class="tab active">Sessions</button>
+      <button data-view="command" class="tab" title="IT command center: security news, exploited vulnerabilities, alerts and service health">Command <span id="command-count" class="tab-count hidden"></span></button>
+      <button data-view="ops" class="tab" title="Sysadmin and network operations: fleet health and actions (grow volumes, restart services, lock accounts, shut ports…)">Ops <span id="ops-count" class="tab-count hidden"></span></button>
+      <button data-view="today" class="tab" title="What needs you across every project: replies waiting, branches to merge, spend">Today <span id="today-count" class="tab-count hidden"></span></button>
+      <button data-view="chat" class="tab active" title="One chat for every project. Type @ and a project name to switch">Chat</button>
+      <button data-view="sessions" class="tab">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>
-      <button data-view="connectors" class="tab">Connectors</button>
+      <button data-view="connectors" class="tab" title="GitHub and other model keys, and a connection check">Settings</button>
     </nav>
-    <div id="total-spend" class="muted"></div>
-    <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
-    <button id="help-btn" class="btn" title="Tour and what each word means">? Help</button>
+    <button id="work-status" class="work-status hidden" type="button" title="Claude is working. Click to see it in the chat"></button>
+    <div id="total-spend" class="muted small-text" title="Spent across all projects. The Costs tab has the breakdown"></div>
+    <button id="help-btn" class="btn" title="Tour and what each word means">Help</button>
     <span id="account" class="account hidden">
       <span id="account-email" class="muted small-text"></span>
       <a id="sign-out" class="btn" href="/cdn-cgi/access/logout" title="Sign out of the dashboard (Cloudflare Access). Opening the address again asks you to sign in.">Sign out</a>
@@ -62,7 +65,161 @@
     </aside>
 
     <main id="main">
-      <section id="view-sessions">
+      <section id="view-command" class="cmd-view hidden" aria-label="IT command center">
+        <div class="cmd-hero">
+          <div class="cmd-hero-top">
+            <div>
+              <div class="cmd-kicker"><span class="cmd-live" aria-hidden="true"></span> IT command center</div>
+              <h2 class="cmd-title" id="cmd-title">Threat picture</h2>
+              <div class="cmd-sub" id="cmd-sub">Loading public feeds…</div>
+            </div>
+            <div class="cmd-hero-actions">
+              <div id="cmd-infocon" class="cmd-infocon" title="SANS Internet Storm Center threat level"></div>
+              <button id="cmd-refresh" class="cmd-btn" title="Fetch the feeds again (at most once a minute)">Refresh</button>
+            </div>
+          </div>
+          <div class="cmd-kpis" id="cmd-kpis"></div>
+          <div class="cmd-health" id="cmd-health" aria-label="Service health"></div>
+        </div>
+        <div class="cmd-grid">
+          <section class="cmd-panel cmd-alerts">
+            <header class="cmd-ph"><h3>Alerts</h3><span class="cmd-count" id="cmd-alerts-count"></span></header>
+            <div id="cmd-alerts" class="cmd-list"></div>
+          </section>
+          <section class="cmd-panel cmd-vulns">
+            <header class="cmd-ph">
+              <h3>Vulnerabilities</h3>
+              <div class="cmd-seg" role="tablist" aria-label="Vulnerability list">
+                <button class="cmd-seg-btn active" data-vtab="kev" role="tab" aria-selected="true" title="CISA Known Exploited Vulnerabilities: attackers are using these now">Exploited (KEV)</button>
+                <button class="cmd-seg-btn" data-vtab="nvd" role="tab" aria-selected="false" title="NVD: critical CVEs published in the last 7 days">New critical</button>
+              </div>
+            </header>
+            <input id="cmd-vsearch" class="cmd-search" type="search" placeholder="Filter by vendor, product or CVE…" autocomplete="off">
+            <div id="cmd-vulns" class="cmd-list"></div>
+          </section>
+          <section class="cmd-panel cmd-news">
+            <header class="cmd-ph"><h3>News bulletins</h3><span class="cmd-count" id="cmd-news-count"></span></header>
+            <div id="cmd-news-filters" class="cmd-chips"></div>
+            <div id="cmd-news" class="cmd-list"></div>
+          </section>
+          <section class="cmd-panel cmd-workspace">
+            <header class="cmd-ph"><h3>Your workspace</h3></header>
+            <div id="cmd-workspace"></div>
+          </section>
+        </div>
+        <div class="cmd-foot muted small-text" id="cmd-foot"></div>
+      </section>
+
+      <section id="view-ops" class="cmd-view ops-view hidden" aria-label="Sysadmin and network operations">
+        <div class="cmd-hero">
+          <div class="cmd-hero-top">
+            <div>
+              <div class="cmd-kicker"><span class="cmd-live" aria-hidden="true"></span> Ops · systems and network</div>
+              <h2 class="cmd-title">Fleet</h2>
+              <div class="cmd-sub" id="ops-sub">Loading…</div>
+            </div>
+            <div class="cmd-hero-actions">
+              <span id="ops-demo" class="ops-demo hidden" title="Made-up machines and network devices. Actions only change sample data, which resets when the app restarts.">DEMO DATA</span>
+              <button id="ops-refresh" class="cmd-btn" title="Read the fleet again">Refresh</button>
+            </div>
+          </div>
+          <div class="cmd-kpis" id="ops-kpis"></div>
+        </div>
+        <div class="ops-grid">
+          <section class="cmd-panel ops-fleet">
+            <header class="cmd-ph"><h3>Machines and devices</h3><span class="cmd-count" id="ops-fleet-count"></span></header>
+            <div id="ops-filters" class="cmd-chips"></div>
+            <input id="ops-search" class="cmd-search" type="search" placeholder="Filter by name, role, site, OS or IP…" autocomplete="off">
+            <div id="ops-list" class="ops-list" role="list"></div>
+          </section>
+          <section class="cmd-panel ops-detail" id="ops-detail" aria-live="polite"></section>
+          <section class="cmd-panel ops-audit">
+            <header class="cmd-ph"><h3>Audit log</h3><span class="cmd-count" id="ops-audit-count"></span></header>
+            <div id="ops-audit" class="cmd-list"></div>
+          </section>
+          <section class="cmd-panel ops-caps">
+            <header class="cmd-ph"><h3>Capabilities</h3><span class="cmd-count" id="ops-caps-count"></span></header>
+            <div id="ops-providers"></div>
+            <div id="ops-caps"></div>
+          </section>
+        </div>
+        <div class="cmd-foot muted small-text" id="ops-foot">Every action is previewed first (steps, impact and how to back it out), destructive ones need the machine's name typed, and everything is written to the audit log.</div>
+      </section>
+
+      <section id="view-today" class="today-view hidden">
+        <div class="row-head">
+          <div>
+            <h2 id="today-title">Today</h2>
+            <div id="today-summary" class="muted"></div>
+          </div>
+          <div class="row-actions">
+            <button id="today-refresh" class="btn small" title="Check GitHub and this computer's Claude Code and Cowork sessions again">Refresh</button>
+          </div>
+        </div>
+        <div class="today-grid">
+          <section class="card today-card">
+            <h3>Needs you</h3>
+            <div id="today-waiting"></div>
+          </section>
+          <section class="card today-card">
+            <h3>Branches to merge</h3>
+            <div id="today-branches"></div>
+          </section>
+          <section class="card today-card">
+            <h3>Working now</h3>
+            <div id="today-running"></div>
+          </section>
+          <section class="card today-card today-wide">
+            <h3>Outside the wrapper <span id="outside-count" class="muted small-text"></span></h3>
+            <p class="muted small-text">Work you did directly in Claude Code, Claude Code on the web or Cowork: last 7 days on this computer, last 30 days of unmerged branches on GitHub.</p>
+            <div id="today-outside"></div>
+          </section>
+          <section class="card today-card">
+            <h3>Spend</h3>
+            <div id="today-spend"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-chat" class="chat-view">
+        <div class="cv-head">
+          <div class="cv-target">
+            <button id="cv-project" class="btn proj-btn" title="Switch project (Ctrl+K), or type @name in a message"></button>
+            <span id="cv-session" class="muted small-text"></span>
+          </div>
+          <div class="cv-actions">
+            <button id="cv-route" class="cv-route" type="button" aria-controls="cv-details" aria-expanded="false" title="Model, effort and cost for this chat"></button>
+            <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
+          </div>
+          <div id="cv-details" class="cv-details hidden">
+            <div class="cv-controls">
+              <label class="muted small-text" for="cv-model">Model</label>
+              <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
+                <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
+                <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
+              </select>
+              <label class="muted small-text" for="cv-effort">Effort</label>
+              <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
+                <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
+              </select>
+            </div>
+            <div id="cv-costs" class="cv-costs small-text"></div>
+          </div>
+        </div>
+        <div id="feed" class="chat feed" aria-live="polite"></div>
+        <div id="cv-status" class="cv-status hidden" role="status" aria-live="polite"></div>
+        <form id="cv-composer" class="composer cv-composer">
+          <div class="cv-input">
+            <ul id="mention-pop" class="mention-pop card hidden" role="listbox"></ul>
+            <textarea id="cv-msg" rows="2" placeholder="Message Claude… (type @ to pick a project)"></textarea>
+          </div>
+          <button class="btn primary send-btn" type="submit" aria-label="Send" title="Send (Enter)">Send</button>
+        </form>
+        <div id="cv-hint" class="muted small-text cv-hint"></div>
+        <div id="cv-error" class="send-error hidden" role="alert"></div>
+      </section>
+
+      <section id="view-sessions" class="hidden">
         <div class="row-head">
           <h2 id="sessions-title">Sessions</h2>
           <div class="row-actions">
@@ -116,6 +273,9 @@
             </div>
             <div class="controls">
               <button id="btn-stop" class="btn danger">Force stop</button>
+              <details class="more-ctl">
+              <summary class="btn">More controls</summary>
+              <div class="more-ctl-body">
               <div class="ctl-group">
                 <select id="sel-switch"></select>
                 <button id="btn-switch" class="btn">Switch…</button>
@@ -126,6 +286,8 @@
               </div>
               <button id="btn-handoff" class="btn">Sub-session…</button>
               <button id="btn-floor" class="btn warn"></button>
+              </div>
+              </details>
             </div>
           </div>
 
@@ -155,13 +317,24 @@
 
         <details id="cc-sessions" class="card cc hidden" open>
           <summary>Claude Code sessions in this folder <span id="cc-count" class="muted"></span></summary>
-          <p class="muted small-text">Sessions you ran in Claude Code itself. "Continue with routing" picks one up here on a copy; the original stays as it was.</p>
+          <p class="muted small-text">Sessions you ran in Claude Code itself. "Continue here" picks one up with its earlier messages and keeps it the same conversation, so it stays in step with Claude Code.</p>
           <div class="table-wrap"><table class="cc-table"><tbody id="cc-rows"></tbody></table></div>
+        </details>
+        <details id="outside-sessions" class="card cc hidden" open>
+          <summary>Elsewhere: Cowork, Claude Code on the web, branches <span id="outside-proj-count" class="muted"></span></summary>
+          <p class="muted small-text">This project's work outside the dashboard. Read-only: open it where it lives.</p>
+          <div id="outside-proj"></div>
         </details>
       </section>
 
       <section id="view-connectors" class="hidden">
-        <h2>Connectors</h2>
+        <div class="row-head">
+          <div>
+            <h2>Settings</h2>
+            <div class="muted small-text">Connect GitHub and other models. Per-project settings (budget, highest model) are under Project settings, beside the project list.</div>
+          </div>
+          <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
+        </div>
         <div id="connectors"></div>
       </section>
 
@@ -183,6 +356,7 @@
     </form>
   </dialog>
 
+  <dialog id="ops-dlg" class="ops-dlg" aria-labelledby="ops-dlg-title"><div id="ops-dlg-body"></div></dialog>
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
   <script src="/help.js"></script>

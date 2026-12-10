@@ -1,6 +1,8 @@
 # claudeWrapper
 wrapper around claude to control model
 
+**New here? Start with the [setup guide](docs/SETUP-FOR-FRIEND.md).**
+
 ## Docs (draft)
 - [Routing rubric](docs/routing-rubric.md): task type → model + effort
 - [Design](docs/design.md): Agent SDK sessions, command center, two-way switching with hysteresis, force stop + switch, cost tracking
@@ -23,8 +25,8 @@ npm run live
 ```
 Then in the browser:
 1. **Add a project.** Either click **Import** to pick a folder you've already used with Claude Code, or click **+ New** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist.
-2. **Start a session.** Click **+ New session**, type in the box at the bottom and press Enter. Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
-3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue with routing**. The wrapper works on a copy, so the original session in Claude Code is left unchanged.
+2. **Start a session.** Pick the project in the Chat tab, type in the box at the bottom and press Enter (or use **+ New session** on the Sessions tab). Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
+3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue here**. Its earlier messages are shown and it stays the same conversation: what you send in the wrapper also shows in Claude Code (`claude --resume`), and anything you add there is pulled in the next time you open it here. Don't send from both at once. This works in the PC version only; the hosted dashboard shows titles from `cw sync` but never the chat text. Cowork tasks are listed but can't be continued here (Cowork keeps the conversation inside the desktop app's sandbox).
 4. **Steer it** with the buttons above the chat: Force stop, Switch… (shows the cost first), Set pin, Sub-session…, Override floor.
 
 Projects, sessions and costs are saved in `%USERPROFILE%\.claudewrapper\state.json` and come back after a restart, including each session's conversation with Claude. Live mode uses your API key and costs real money; the Costs tab shows what you've spent.
@@ -49,10 +51,18 @@ npm run live        # live only (real API calls, real cost)
 It serves on http://127.0.0.1:4317 (change with `--port` or `CW_PORT`). It only accepts connections from this computer, and every API call needs a token baked into the page, because live sessions can edit files and run commands in the project folder.
 
 What's in it:
+- **Command (home screen):** the IT command center. *Alerts*: vulnerabilities CISA added to its Known Exploited list in the last 2 days, CISA advisories this week, Anthropic/GitHub/Cloudflare status trouble, a raised SANS Infocon, and your spend caps. *Vulnerabilities*: Exploited (CISA KEV, newest first, ransomware flag, federal fix-by date) and New critical (NVD, CVSS 9+, last 7 days), with a filter. *News bulletins*: BleepingComputer, The Hacker News, Krebs on Security, SANS ISC and SecurityWeek, filterable by source and topic. Free public sources, no keys, cached 15 minutes (Refresh at most once a minute). On the hosted dashboard the Worker fetches these itself (`/api/intel`), so the container's egress stays limited to Anthropic and GitHub. *Your workspace* jumps to Today, Chat and Costs. The app opens on Command unless you used it in the last 30 minutes.
+- **Ops:** sysadmin and network operations. Fleet health (status, CPU, memory, fullest volume, failed services, critical patches, locked accounts) for servers, workstations, switches, routers, firewalls and access points, and actions on them: grow/shrink volume, start/stop/restart service, clear temp files, install patches, restart machine, lock/unlock account, require a new password, shut/enable interface, change access VLAN, block/unblock a source on the firewall, back up now. Every action is previewed first (steps, impact, back-out), destructive ones need the machine's name typed, and previews, runs and refusals go to an audit log (`~/.claudewrapper/ops-audit.jsonl` on the PC). The hosted site and demo mode only ever load a made-up **demo fleet**. Real machines are meant to be reached through an outbound-only agent on each host; that provider is a stub for now. See [docs/ops.md](docs/ops.md).
+- **Today:** what needs you across every project. *Needs you* lists replies you haven't read yet and sessions that stopped (a reply counts as read once you open it, see it in Chat, or press Done). *Branches to merge* lists `cw/` branches on GitHub that are ahead of the main branch, with a link to create or review the PR (hosted dashboard, or projects cloned from Connectors; checked every 3 minutes or with Refresh). *Outside the wrapper* lists work you did without the dashboard: `claude/` branches from Claude Code on the web and other pushed branches with commits not yet merged (any project linked to a GitHub repo), plus Claude Code and Cowork sessions on your PC from the last 7 days, matched to projects by folder (local mode reads them directly; the hosted dashboard gets titles, folders and times from `cw sync` on the PC, see deploy/cloudflare/README.md › PC sync). Each project's Sessions tab lists its own under *Elsewhere*. Conversations themselves and chats on claude.ai aren't readable. *Spend* shows today, this month and all time per project and in total, against each budget.
+- **Chat:** one chat for every project. Type `@orchaestra fix the printer timeout` and the message goes to that project; messages without an `@` stay on the last project. Type `@` for a list of projects, or press **Ctrl+K** to switch. Each reply shows project, model, effort and cost; the header shows this chat, this project and all projects. **Model** and **Effort** stay on Auto unless you pick one for that project's chat. **New chat** starts a fresh conversation (older ones stay under Sessions). Each project keeps its own Claude conversation, so context doesn't mix between projects.
+- **Other models (optional):** Model › *Choose another model…* opens a searchable list of GPT, Gemini, Llama, Grok, DeepSeek and more, through OpenRouter, with price per 1M tokens. These chats are plain chat: no tools, no files, no Auto, no security floor. Pick Auto or a Claude model to go back; Claude is told what the other model said. Costs count toward budgets. Needs an OpenRouter key: on the PC set the user environment variable `OPENROUTER_API_KEY` (PowerShell: `[Environment]::SetEnvironmentVariable("OPENROUTER_API_KEY", "<key>", "User")`, then restart the app); hosted, see deploy/cloudflare/README.md › Other models. The app reads the key at start-up and removes it from its environment, so Claude Code never sees it.
 - **Projects:** working folder, spend vs budget, and a routing policy (highest auto model, down-switch margin, turns between switches, save transcripts).
 - **Sessions:** model, effort, status, cache hit rate, cost and the last routing decision for each session.
 - **Session view:** chat, per-turn table (tokens, cache hit, cost), and controls: **Force stop**, **Switch…** (shows the cost of full history vs a summary first), **Set pin**, **Sub-session…** (runs one task on another model and posts the result back), **Override floor** (lifts the security/schema rule for that session; logged).
-- **Costs:** spend per project and model, and the top sessions.
+- **Costs:** spend today, this month and all time; spend per day (7, 30 or 90 days); spend per project, model and kind of work; and "Saved vs Fable": what the same tokens would have cost on the top model (an estimate). On the plan sign-in, Claude costs are list-price value, not charges.
+- **Spend alerts:** at 80% of a cap you get a heads-up in the chat that spent it (and a pop-up on any tab), and again at 100%. Caps watched: agent mode's per-chat and per-day caps for paid models, each project's monthly budget (Settings › Budget), and the hosted dashboard's monthly cap. Each alert fires once per cap and period. Today › Spend lists the caps at 80% or more.
+- **Outcome learning** (per project): Auto records which Claude model got each kind of task right (a turn passes when it finished, its last test run passed, and your next message wasn't "that's wrong" or a switch up). After 5 passes in a row it tries one model cheaper; a cheaper model that passes 80% of 3+ recent tries is used from then on, and two failures send it back up. Never for security or schema work, never below their floor, never above the project's highest auto model, never when you pinned a model, and never an OpenRouter model, so it can't start paid spending. Settings shows the results; Reset forgets them.
+- **Trim long chats** (Settings, on by default): Claude Code summarizes older turns once a Claude conversation nears 120K tokens (you can set 100K or more), instead of near the full window, so later turns send fewer tokens. Off automatically during security and schema work. For other models, turns that no longer fit get a short Haiku summary instead of being dropped; if the summary fails, the chat goes on without it.
 
 Live state is saved to `%USERPROFILE%\.claudewrapper\state.json` (chat text only for projects with "Save transcripts" on). Demo mode keeps nothing.
 
@@ -68,7 +78,7 @@ npm run login
 Sign in in the browser window that opens, then click **Check again** in the app. Signing in to the Claude website or the Claude desktop app alone doesn't sign in Claude Code. If `ANTHROPIC_API_KEY` is set, Claude Code uses it instead of your subscription; remove it (`Remove-Item Env:ANTHROPIC_API_KEY`, and from Windows "Environment Variables" if it's saved there) to use your subscription.
 
 ### Connectors (GitHub)
-Open the **Connectors** tab. Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
+Open the **Settings** tab (GitHub connector). Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
 
 ## CLI
 
@@ -103,3 +113,22 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."      # this window only
 npx tsx src/cli.ts route "rename this variable" --tier opus --context 150000   # dry run, no API call
 npx tsx src/cli.ts chat --cwd C:\dev\claudeWrapper
 ```
+
+### Agent mode: non-Claude models with tools (PC only)
+
+An OpenRouter model works on a task in a scratch copy of the project, with the wrapper's own tools. Read-only commands run freely; anything that runs code (including `npm test`) asks you first; spending asks you first with an estimate and stops at $1 per session and $5 per day. If the model gets stuck (tests fail twice in a row), Claude takes over in the same copy. At the end you see the changed files and choose whether to apply them. Design: [docs/agent-harness.md](docs/agent-harness.md).
+
+There is no `cw` command unless you build and link the package; run it with `npx tsx src/cli.ts` from the claudeWrapper folder (PowerShell):
+
+```powershell
+cd C:\Users\shock\Documents\projects\claudeWrapper
+git pull
+npm install
+npx tsx src/cli.ts agent --list-models                # models that can run as agents, cheapest first (no key needed)
+$env:OPENROUTER_API_KEY = "<your OpenRouter key>"     # this window only; the app never saves it
+npx tsx src/cli.ts agent "add a unit test for parseTier" --model <id from the list> --cwd C:\Users\shock\Documents\projects\claudeWrapper
+```
+
+The `--cwd` folder must be a git repository; its uncommitted changes are copied into the scratch copy as a snapshot commit, so the diff you apply is only the agent's work. Options: `--max-steps N`, `--cap-session USD`, `--cap-day USD`, `--max-tier 0-3` (Haiku to Fable), `--override-floor` (lets an unrated model take security/schema work; printed in the output). Paid calls are logged to `%USERPROFILE%\.claudewrapper\paid-spend.jsonl`.
+
+**In the web app:** set `OPENROUTER_API_KEY` as a User environment variable, restart the app (`npm run live`), and pick a model marked **agent** in the model picker for a project that is a git repository. Spend, commands and the final diff each show up as a card in the chat with buttons (Approve / Don't spend, Allow once / Allow in this chat / Don't allow, then Apply / Keep on branch only). Caps: `CW_AGENT_CAP_SESSION_USD` and `CW_AGENT_CAP_DAY_USD` (defaults 1 and 5). Agent mode is off on the hosted dashboard.

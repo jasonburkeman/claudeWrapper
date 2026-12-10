@@ -115,3 +115,46 @@ test("cost model matches the design doc worked example (100K ctx)", () => {
   assert.equal(h.mode, "summary");
   assert.ok(h.cost < 0.05);
 });
+
+test("classifier: security phrased without the old keywords still sets the Opus floor (model eval finding)", () => {
+  for (const p of [
+    // The two eval security tasks, verbatim openings.
+    "The PC sync uses a Cloudflare Access service token. It should only be accepted for POST /api/outside/sync, but right now authorize() lets it through on every route.",
+    "Someone reported that the dashboard's file viewer can read files outside a project's folder. Fix it.",
+    "check the bearer token before forwarding",
+    "users can reach files outside the project root",
+    "fix the path traversal in /api/files",
+    "unauthorized users can open other sessions",
+    "add authentication to the sync route",
+    "drop privileges before running git",
+    "the GitHub token shows up in the clone URL",
+  ]) {
+    const c = classify(p, {});
+    assert.equal(c.taskType, "security", p);
+    assert.equal(c.tier, 2, p);
+    assert.equal(c.sessionFloor, 2, p);
+  }
+});
+
+test("classifier: the new security words don't catch ordinary or model-cost talk", () => {
+  for (const p of [
+    "how many tokens did that turn use",
+    "make the header blue and move it left",
+    "find the memory leak in the watcher",
+    "list the projects outside of work hours",
+    "rename foo to bar",
+  ]) {
+    assert.notEqual(classify(p, {}).taskType, "security", p);
+  }
+});
+
+test("router: a security prompt routes to Opus from Haiku or Sonnet, and stays there", () => {
+  const c = classify("someone can read files outside a project's folder through the file viewer", {});
+  for (const tier of [0, 1] as const) {
+    const d = route(base({ tier }), c);
+    assert.equal(d.tier, 2);
+    assert.equal(d.direction, "up");
+  }
+  const later = route(base({ tier: 2, floor: 2, turnsSinceSwitch: 10 }), classify("rename this variable", {}));
+  assert.equal(later.tier, 2);
+});

@@ -1,0 +1,8 @@
+{
+  "id": "hardbug-sync-dupes",
+  "kind": "hard debugging",
+  "routeType": "hard-debug",
+  "basedOn": "PR 26 (Claude Code history kept in sync)",
+  "prompt": "Users sometimes see the same Claude Code turn twice in the chat, and occasionally turns show up out of order. It happens mostly when the file watcher and the 15 s poll fire at the same moment. The code is in src/sync.ts. Find the cause and fix it.",
+  "chatFiles": ["src/sync.ts"]
+}

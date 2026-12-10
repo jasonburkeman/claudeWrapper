@@ -17,6 +17,7 @@ export async function seedDemo(m: SessionManager): Promise<void> {
 async function seed(m: SessionManager): Promise<void> {
   const api = m.createProject("payments-api", "C:\\dev\\payments-api", { budgetUSD: 50 });
   const site = m.createProject("marketing-site", "C:\\dev\\marketing-site", { maxTier: 2, budgetUSD: 10 });
+  m.setProjectRepo(api.id, "demo-user/payments-api"); // Today view: sample cw/ branches to merge
 
   // 1. Security work: goes to Opus and stays there (floor), even for a trivial follow-up.
   const sec = m.createSession(api.id, { title: "Rotate JWT signing keys" });

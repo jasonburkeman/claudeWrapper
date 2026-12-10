@@ -1,0 +1,8 @@
+{
+  "id": "refactor-git-args",
+  "kind": "refactor",
+  "routeType": "refactor",
+  "basedOn": "PR 23/25 (git command building in github.ts)",
+  "prompt": "src/clone.ts, src/fetch.ts and src/push.ts each build the same git prefix (nice level, credential helper, the token header). Refactor: move the shared part into a new src/git-common.ts that all three use, so the credential helper setup exists in exactly one place. Every command must come out exactly as before.",
+  "chatFiles": ["src/clone.ts", "src/fetch.ts", "src/push.ts"]
+}

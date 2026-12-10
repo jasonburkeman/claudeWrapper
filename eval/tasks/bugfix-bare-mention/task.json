@@ -1,0 +1,8 @@
+{
+  "id": "bugfix-bare-mention",
+  "kind": "bugfix",
+  "routeType": "simple",
+  "basedOn": "PR 22 (bare @project just switches)",
+  "prompt": "Typing just \"@remediatr\" (no message) sends \"@remediatr\" to Claude as a prompt. Fix parseMention in src/mention.ts so a bare @project switches project without a message (switchOnly true, message empty). Project names match case-insensitively and return the canonical name. An unknown @name is not a mention: return project null and the text unchanged.",
+  "chatFiles": ["src/mention.ts"]
+}

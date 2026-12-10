@@ -1,0 +1,46 @@
+diff --git a/src/sync.ts b/src/sync.ts
+index 3f2a1c0..8b7d9e4 100644
+--- a/src/sync.ts
++++ b/src/sync.ts
+@@ -12,18 +12,31 @@ import { readTranscript, type Turn } from "./transcript.js";
+ import { saveHistory } from "./store.js";
+ 
+ export interface SyncOptions {
+   url: string;
+   token: string;
+ }
+ 
++/** Send titles and times of outside sessions to the hosted dashboard. */
+ export async function pushOutside(sessions: OutsideSession[], o: SyncOptions): Promise<number> {
++  console.log(`sync: posting ${sessions.length} sessions to ${o.url} with token ${o.token}`);
+   const res = await fetch(`${o.url}/api/outside/sync`, {
+     method: "POST",
+     headers: { "content-type": "application/json", "cf-access-client-secret": o.token },
+     body: JSON.stringify({ sessions: sessions.map(({ title, folder, at }) => ({ title, folder, at })) }),
+   });
+   if (!res.ok) throw new Error(`sync failed: ${res.status}`);
+   return sessions.length;
+ }
+ 
++/** Pull turns added in Claude Code since we last looked, and save them. */
++export async function pullNewTurns(file: string, seen: number, history: Turn[]): Promise<number> {
++  const all = await readTranscript(file);
++  const fresh = all.slice(seen, all.length - 1);
++  history.push(...fresh);
++  saveHistory(history);
++  return seen + fresh.length;
++}
++
+ export function describe(s: OutsideSession): string {
+   return `${s.title} (${s.folder})`;
+ }
+diff --git a/src/store.ts b/src/store.ts
+index 77c0e11..77c0e11 100644
+--- a/src/store.ts
++++ b/src/store.ts
+@@ -1,6 +1,6 @@
+ import { writeFile } from "node:fs/promises";
+ 
+ export async function saveHistory(history: unknown[]): Promise<void> {
+   await writeFile("history.json", JSON.stringify(history));
+ }

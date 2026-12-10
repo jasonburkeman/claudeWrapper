@@ -23,16 +23,22 @@
   const STEPS = [
     { at: [".brand"], title: "What this app does",
       text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
-    { at: ["#picker-btn"], title: "1. Pick a project",
-      text: "Click Project ▾ and choose the folder you want to work on. Folders you've used with Claude Code are listed. You can also add any folder, or a GitHub repo from the Connectors tab." },
-    { at: ["#top-new-session", "#new-session"], title: "2. Start a session",
-      text: "Click + New session. Leave the model on Auto and the app chooses for you. A session is one conversation; start a new one for each separate task." },
-    { at: ["#msg", "#session-rows"], title: "3. Say what you want",
-      text: "Type the task in plain words, for example \"fix the failing login test\" or \"explain what this folder does\", then press Send. Claude works in the project folder and replies in the chat." },
-    { at: ["#sv-badges", "table.sessions thead"], title: "4. See who answered and what it cost",
-      text: "Each session shows the model that answered (Haiku, Sonnet, Opus or Fable), how hard it thought (effort), and the cost so far. \"Why this model\" says in one line why the app chose it." },
-    { at: ["#toggle-turns", "#turn-rows", ".tab[data-view=costs]"], title: "5. Keep an eye on spend",
-      text: "\"Show model & cost per message\" opens a table of every message with its model and cost. The Costs tab adds it up per project. You can set a budget per project on the left." },
+    { at: [".tab[data-view=command]"], title: "Command: the IT picture",
+      text: "The app opens here. Alerts, vulnerabilities attackers are exploiting now (CISA's KEV list), new critical CVEs (NVD), security news and the status of Anthropic, GitHub and Cloudflare, from free public feeds every 15 minutes. Your workspace box jumps to Today and Chat." },
+    { at: [".tab[data-view=ops]"], title: "Ops: run your machines and network",
+      text: "Health of every server, workstation, switch, router, firewall and access point (disk, CPU, services, patches), and actions on them: grow a volume, restart a service, clear temp files, lock an account, shut a port and more. Every action shows a preview with its back-out first, destructive ones need the machine's name typed, and all of it goes in the audit log. On the hosted site the machines are made-up demo data." },
+    { at: [".tab[data-view=today]"], title: "Today: what needs you",
+      text: "It lists replies you haven't read yet, sessions that stopped, cw/ branches on GitHub waiting to be merged, work you did outside the dashboard (Claude Code, Claude Code on the web, Cowork), and what you've spent today and this month in every project. Open in chat jumps to that conversation." },
+    { at: ["#cv-msg", "#picker-btn"], title: "1. One chat for every project",
+      text: "Type @ and a project name, then your task, for example \"@orchaestra fix the printer timeout\". Your next messages stay on that project until you @ another one. Each project keeps its own conversation with Claude underneath." },
+    { at: ["#cv-project", "#picker-btn"], title: "2. Or switch by hand",
+      text: "Click the project name here, a project on the left, or press Ctrl+K. New chat starts a fresh conversation in that project; older ones stay under the Sessions tab." },
+    { at: ["#cv-model", "#cv-route", "#sv-badges"], title: "3. Model and effort",
+      text: "Leave both on Auto and the app picks the cheapest model that can do the job. Tap the chip above the chat (it shows the model, effort and cost) to pick a model or effort; that keeps this project's chat on it until you set Auto again." },
+    { at: ["#cv-costs", "#cv-route", ".tab[data-view=costs]"], title: "4. See what it costs",
+      text: "Every reply shows the project, the model, the effort and its cost. The line at the top adds up this chat, this project and all projects. The Costs tab has the breakdown." },
+    { at: [".tab[data-view=sessions]"], title: "5. The full controls",
+      text: "The Sessions tab has every conversation per project, with Force stop, Switch (shows the cost first), Sub-session and the security floor override." },
     { at: ["#help-btn"], title: "Help is always here",
       text: "Click Help at any time for this tour again and for what each word on screen means." },
   ];
@@ -87,6 +93,15 @@
 
   // Plain-language glossary, shown in the Help dialog.
   const GLOSSARY = [
+    ["Command", "The home screen: the IT command center. Alerts (newly exploited vulnerabilities, CISA advisories this week, service outages, a raised SANS threat level, and your spend caps), vulnerabilities (Exploited = CISA's Known Exploited Vulnerabilities list; New critical = CVSS 9+ CVEs from NVD in the last 7 days), and security news. Public sources only, no keys, refreshed every 15 minutes."],
+    ["Ops", "Sysadmin and network operations. Each kind of machine or device is reached through a provider. The demo provider is a made-up fleet (the only one the hosted site loads); real machines will use an agent on each host that only connects outwards (see docs/ops.md)."],
+    ["Preview and back-out", "Before an Ops action runs you see exactly what it will do, what it affects and how to undo it. Nothing changes until you press Run. A preview is good for 10 minutes and can be used once."],
+    ["Typed confirmation", "Actions that can lose data, cause an outage or lock someone out (shrink a volume, stop a critical service, restart a machine, shut a port) only run after you type the machine's name."],
+    ["KEV", "CISA's Known Exploited Vulnerabilities catalog: flaws attackers are known to be using. Fix these first. 'Federal fix-by' is the deadline CISA sets for US federal agencies; a useful yardstick for everyone."],
+    ["Infocon", "The SANS Internet Storm Center's overall internet threat level: green (normal), yellow, orange, red."],
+    ["Today", "Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Settings)."],
+    ["Outside the wrapper", "Work you did without the dashboard. Claude Code on the web: claude/ branches on GitHub. Pushed branch: any other branch pushed to GitHub, for example from Claude Code on your PC. Claude Code and Cowork: sessions on your PC (last 7 days), matched to a project by folder. The dashboard can't see chats on claude.ai, and can't read Claude Code or Cowork conversations themselves, only their titles."],
+    ["PC sync", "The hosted dashboard runs in the cloud, so it can't read your PC. On the PC, run  cw sync --setup  once (dashboard address plus a Cloudflare Access service token), then  cw sync --every 10  at logon. It sends session titles, folders and times only, never the chats. See deploy/cloudflare/README.md, section PC sync."],
     ["Auto (router decides)", "For each message the app picks the model and effort. Simple asks go to Haiku (cheapest), normal work to Sonnet, hard problems to Opus or Fable. It only switches between messages, never in the middle of one."],
     ["Security and database work", "Anything that looks like security or database schema changes always gets Opus or better for the rest of that session. You can lift this per session, and that is logged."],
     ["Model", "Which Claude answered: Haiku, Sonnet, Opus or Fable, from cheapest to most capable."],
@@ -99,6 +114,8 @@
     ["Switch…", "Move the session to another model now. It shows what that would cost before you confirm."],
     ["Sub-session…", "Hand one side task to a separate session, for example to Haiku for a quick lookup, without disturbing this one."],
     ["Sign-in", "Live sessions run Claude Code, so they use Claude Code's own sign-in: your Claude account (subscription) or an API key. The badge at the top says which. If it says Not signed in, follow the steps in the red banner."],
+    ["@project", "In the Chat tab, type @ and a project name anywhere in a message to send it to that project, e.g. @orchaestra. Messages without an @ go to the last project you used. Ctrl+K also switches."],
+    ["New chat", "Starts a fresh conversation in the current project. Claude won't remember the old one; it stays under Sessions."],
     ["Project", "A folder on your computer. Sessions run inside it, so Claude can read and edit the files there."],
   ];
   function openHelp() {
@@ -107,7 +124,7 @@
     document.getElementById("dlg-ok").classList.add("hidden");
     d.onclose = () => document.getElementById("dlg-ok").classList.remove("hidden");
     document.getElementById("dlg-body").replaceChildren(
-      el("p", {}, "Pick a project, click + New session, type what you want done, press Send. The app chooses the Claude model for each message and shows what it cost."),
+      el("p", {}, "In the Chat tab, type @ and a project name, then what you want done, and press Enter. The app chooses the Claude model for each message and shows what each reply cost."),
       el("p", { class: "row-actions" },
         el("button", { class: "btn primary", type: "button", onclick: () => { d.close(); startTour(); } }, "Take the 1-minute tour"),
         el("button", { class: "btn", type: "button", onclick: () => { d.close(); document.getElementById("test-conn").click(); } }, "Test connection")),

@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { SessionManager } from "../src/manager.ts";
 import type { QueryFn } from "../src/session.ts";
-import { insideWorkspace, pushWork, recapFromMessages, stateUploader, workBranch, type HostedConfig } from "../src/hosted.ts";
+import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, stateUploader, workBranch, type HostedConfig } from "../src/hosted.ts";
 import { startServer } from "../src/server.ts";
 import { verifyAccessJwt, _resetAccessCache } from "../deploy/cloudflare/access.ts";
 
@@ -24,6 +24,13 @@ function recording(sent: string[]): QueryFn {
     return Object.assign(gen(), { interrupt: async () => {}, setModel: async () => {}, applyFlagSettings: async () => {} }) as never;
   };
 }
+
+// Git on Windows usually has core.autocrlf=true globally, which turns "one\n" into "one\r\n" on
+// checkout. These tests are about branches, not line endings: turn it off for every git they start.
+process.env.GIT_CONFIG_COUNT = "1";
+process.env.GIT_CONFIG_KEY_0 = "core.autocrlf";
+process.env.GIT_CONFIG_VALUE_0 = "false";
+const text = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } });
 
@@ -234,4 +241,104 @@ test("container forwarding uses plain HTTP and keeps path and query", async () =
   assert.equal(containerUrl("https://dash.example.com/"), "http://container/");
   assert.equal(containerUrl("https://dash.example.com/api/sessions/abc?x=1&y=two"), "http://container/api/sessions/abc?x=1&y=two");
   assert.equal(containerUrl("https://dash.example.com/favicon.ico"), "http://container/favicon.ico");
+});
+
+test("hosted server: removing a project deletes its clone in the workspace and nothing outside it", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "cw-rm-"));
+  const statePath = join(mkdtempSync(join(tmpdir(), "cw-rm-st-")), "state.json");
+  mkdirSync(join(ws, "keep")); mkdirSync(join(ws, "gone"));
+  const srv = await startServer({ port: 0, demo: false, storePath: statePath, hosted: { workspace: ws, stateUrl: null, monthlyBudgetUSD: 10, upstreamSecret: "s3cret", localStatePath: statePath } });
+  const h = { "x-cw-upstream": "s3cret", "x-cw-token": srv.token, "content-type": "application/json" };
+  const url = (p: string) => new URL(p, srv.url);
+  try {
+    const keep = srv.manager.createProject("keep", join(ws, "keep"));
+    const gone = srv.manager.createProject("gone", join(ws, "gone"));
+    srv.manager.createSession(gone.id, {});
+    const r = await fetch(url(`/api/projects/${gone.id}`), { method: "DELETE", headers: h });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { removed: "gone", folderDeleted: true });
+    assert.equal(existsSync(join(ws, "gone")), false);
+    assert.equal(existsSync(join(ws, "keep")), true);
+    assert.deepEqual(srv.manager.listProjects().map((p) => p.id), [keep.id]);
+    assert.equal(srv.manager.listSessions(gone.id).length, 0);
+    assert.equal((await fetch(url(`/api/projects/${gone.id}`), { method: "DELETE", headers: h })).status, 404);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("hosted: a failed re-clone after a restart is shown in the chat", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "cw-rc-"));
+  const m = new SessionManager(recording([]), null, {
+    validatePaths: false,
+    hosted: { workspace: ws, monthlyBudgetUSD: 10, reclone: async () => { throw new Error("git clone failed: timed out"); } },
+  });
+  const p = m.createProject("site", join(ws, "site"));
+  m.setProjectRepo(p.id, "owner/site");
+  const s = m.createSession(p.id, {});
+  await assert.rejects(m.send(s.id, "hello"), /timed out/);
+  const last = m.session(s.id).messages.at(-1)!;
+  assert.equal(last.role, "system");
+  assert.match(last.text, /Couldn't clone owner\/site: git clone failed: timed out\. Send the message again to retry\./);
+  assert.equal(m.session(s.id).status === "running", false);
+  await m.closeAll();
+});
+
+test("withTimeout returns the value, or TIMED_OUT when the promise is too slow", async () => {
+  const { withTimeout, TIMED_OUT } = await import("../deploy/cloudflare/forward.ts");
+  assert.equal(await withTimeout(Promise.resolve(7), 50), 7);
+  assert.equal(await withTimeout(new Promise(() => {}), 20), TIMED_OUT);
+});
+
+test("each tool call shows up as a step on the reply, live and saved", async () => {
+  const q: QueryFn = ({ prompt }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => {
+    async function* gen() {
+      for await (const _m of prompt) {
+        yield { type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/w/README.md" } }], usage: { input_tokens: 1, output_tokens: 1 } } };
+        yield { type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }], usage: { input_tokens: 1, output_tokens: 1 } } };
+        yield { type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "text", text: "all good" }], usage: { input_tokens: 1, output_tokens: 1 } } };
+        yield { type: "result", subtype: "success", is_error: false, result: "all good", session_id: "s1", total_cost_usd: 0.01, modelUsage: {} };
+      }
+    }
+    return Object.assign(gen(), { interrupt: async () => {}, setModel: async () => {}, applyFlagSettings: async () => {} }) as never;
+  };
+  const m = new SessionManager(q, null, { validatePaths: false });
+  const p = m.createProject("w", "/w");
+  const s = m.createSession(p.id, {});
+  const live: string[] = [];
+  m.on("step", (d: { text: string }) => live.push(d.text));
+  await m.send(s.id, "check it");
+  const reply = m.session(s.id).messages.find((x) => x.role === "assistant")!;
+  assert.deepEqual(reply.steps, ["Read README.md", "Ran npm test"]);
+  assert.deepEqual(live, ["Read README.md", "Ran npm test"]);
+  assert.equal(reply.text, "all good");
+  await m.closeAll();
+});
+
+test("after a re-clone, the session continues on its cw/ branch so earlier work is there", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cw-resume-"));
+  const remote = join(root, "remote.git");
+  git(root, "init", "-q", "--bare", remote);
+  const seed = join(root, "seed");
+  git(root, "clone", "-q", remote, seed);
+  writeFileSync(join(seed, "a.txt"), "one\n");
+  git(seed, "add", "-A"); git(seed, "commit", "-qm", "init"); git(seed, "push", "-q", "origin", "HEAD:refs/heads/main");
+  // Earlier turn: work pushed to the session's branch.
+  const sid = "abcd1234-xyz";
+  writeFileSync(join(seed, "a.txt"), "two\n");
+  await pushWork(seed, sid, 1);
+  // Restart: fresh clone of the default branch, then resume.
+  const fresh = join(root, "fresh");
+  git(root, "clone", "-q", "-b", "main", remote, fresh);
+  assert.equal(text(join(fresh, "a.txt")), "one\n");
+  assert.equal(await resumeWorkBranch(fresh, sid), true);
+  assert.equal(text(join(fresh, "a.txt")), "two\n");
+  // A session that never pushed stays on the default branch.
+  const other = join(root, "other");
+  git(root, "clone", "-q", "-b", "main", remote, other);
+  assert.equal(await resumeWorkBranch(other, "never-pushed"), false);
+  // The next turn pushes as a fast-forward.
+  writeFileSync(join(fresh, "a.txt"), "three\n");
+  const r = await pushWork(fresh, sid, 2);
+  assert.equal(r?.ok, true);
 });

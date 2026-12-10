@@ -134,3 +134,71 @@ test("project policy caps the automatic model but not the security floor", async
     assert.equal((await waitIdle(call, b.id)).router.tier, 2);
   });
 });
+
+test("unified chat: @project routes, sticks, and the feed merges projects in order", async () => {
+  await withServer(async (call) => {
+    const { data: st } = await call("GET", "/api/state");
+    const [p1, p2] = st.projects;
+    const n1 = p1.name, n2 = p2.name;
+    const a = await call("POST", "/api/chat/send", { text: `@${n1}: rename the button` });
+    assert.equal(a.status, 202);
+    assert.equal(a.data.projectId, p1.id);
+    assert.equal(a.data.text, "rename the button");
+    await waitIdle(call, a.data.sessionId);
+    // No mention: stays on the project the client says was last used.
+    const b = await call("POST", "/api/chat/send", { text: "and the label too", projectId: p1.id });
+    assert.equal(b.data.sessionId, a.data.sessionId, "same project keeps the same session");
+    await waitIdle(call, b.data.sessionId);
+    const c = await call("POST", "/api/chat/send", { text: `@${n2} fix typo`, projectId: p1.id });
+    assert.equal(c.data.projectId, p2.id);
+    const s2 = await waitIdle(call, c.data.sessionId);
+    const reply = s2.messages.filter((m: any) => m.role === "assistant").pop();
+    assert.ok(typeof reply.costUSD === "number" && reply.effort, "replies carry effort and cost");
+
+    const { data: feed } = await call("GET", "/api/feed");
+    const mine = feed.messages.filter((m: any) => m.role === "user").slice(-3).map((m: any) => [m.projectId, m.text]);
+    assert.deepEqual(mine, [[p1.id, "rename the button"], [p1.id, "and the label too"], [p2.id, "fix typo"]]);
+
+    assert.equal((await call("POST", "/api/chat/send", { text: "hi" })).status, 400, "no project and no mention");
+    assert.equal((await call("POST", "/api/chat/send", { text: "@nosuchproject hi" })).status, 400);
+
+    // New chat starts a fresh session for the project and the chat uses it from then on.
+    const fresh = await call("POST", "/api/chat/session", { projectId: p1.id, fresh: true });
+    assert.notEqual(fresh.data.id, a.data.sessionId);
+    const d = await call("POST", "/api/chat/send", { text: "start over", projectId: p1.id });
+    assert.equal(d.data.sessionId, fresh.data.id);
+    await waitIdle(call, d.data.sessionId);
+    // Opening an older session from the Sessions list points the chat back at it.
+    await call("POST", `/api/sessions/${a.data.sessionId}/chat`);
+    const e = await call("POST", "/api/chat/send", { text: "back here", projectId: p1.id });
+    assert.equal(e.data.sessionId, a.data.sessionId);
+    await waitIdle(call, e.data.sessionId);
+  });
+});
+
+test("effort can be fixed per session and back to auto", async () => {
+  await withServer(async (call) => {
+    const { data: st } = await call("GET", "/api/state");
+    const s = (await call("POST", "/api/sessions", { projectId: st.projects[0].id })).data;
+    assert.equal((await call("POST", `/api/sessions/${s.id}/effort`, { effort: "xhigh" })).data.effortPin, "xhigh");
+    await call("POST", `/api/sessions/${s.id}/send`, { text: "rename foo to bar" });
+    const done = await waitIdle(call, s.id);
+    assert.equal(done.turns[0].effort, "xhigh");
+    assert.equal((await call("POST", `/api/sessions/${s.id}/effort`, { effort: "auto" })).data.effortPin, null);
+    assert.equal((await call("POST", `/api/sessions/${s.id}/effort`, { effort: "ludicrous" })).status, 400);
+  });
+});
+
+test("a bare @project switches without sending anything to Claude", async () => {
+  await withServer(async (call) => {
+    const { data: st } = await call("GET", "/api/state");
+    const p = st.projects[1];
+    const r = await call("POST", "/api/chat/send", { text: `@${p.name.toUpperCase()}`, projectId: st.projects[0].id });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.switched, true);
+    assert.equal(r.data.projectId, p.id);
+    const s = (await call("GET", `/api/sessions/${r.data.sessionId}`)).data;
+    assert.ok(!s.messages.some((m: any) => m.role === "user" && /@/.test(m.text)), "nothing sent");
+    assert.equal((await call("GET", "/api/state")).data.ui.lastProjectId, p.id);
+  });
+});

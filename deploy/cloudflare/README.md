@@ -14,7 +14,7 @@ Browser ─► Cloudflare Access (your email only)
 - **What's saved.** Projects, sessions, **chat history** and costs are saved in a **private R2 bucket** called `claudewrapper-state`.
   - The bucket has no public access, Cloudflare encrypts it at rest, and only this Worker can read it.
   - A rolling daily copy is kept under `backups/` in the same bucket.
-- **What's wiped.** The container's disk is wiped when it sleeps, which happens after 60 idle minutes. When you come back, it wakes in a few seconds. Repos are cloned again the next time you send a message, and Claude continues from your saved chat.
+- **What's wiped.** The container's disk is wiped when it sleeps, which happens after 60 idle minutes. When you come back, it wakes in a few seconds. Repos are cloned again the next time you send a message, and Claude continues from your saved chat. If the app inside the container stops answering, the dashboard restarts only the app, so your clones are kept; the whole container (and its disk) is restarted only if that doesn't help. To see when and why it last restarted, open `/cw-container-status`.
 - **Where the secrets live.** The container has **no secrets**. The Worker adds your Anthropic API key and GitHub token to the container's outgoing requests. The container can only reach Anthropic and GitHub.
 - **Spend cap.** Sends stop once this month's spend reaches **$50**. That is `CW_MONTHLY_BUDGET_USD` in `wrangler.jsonc`. Per-project budgets in the Policy box are enforced too.
 - **What's kept out of logs and commits.** Commit messages contain only the session id and turn number, never chat text. Logs contain no chat text or secrets.
@@ -90,6 +90,82 @@ Until all five secrets are set, the dashboard refuses every request, so it is ne
 4. Go to **Connectors**, pick a repo, then **Clone & add**. Click **+ New session** and send a small task.
 5. After Claude answers, the chat says "Changes pushed to the cw/… branch". Check that branch on GitHub.
 6. Lockdown check: open the address in a private window. You must get the Access sign-in, never the dashboard.
+
+## PC sync (optional): show your PC's Claude Code and Cowork sessions
+
+The hosted dashboard runs in Cloudflare, so it can't read your PC. It already shows work that reached GitHub (claude/ branches from Claude Code on the web, other pushed branches). To also see Claude Code and Cowork sessions that only live on your PC, run `cw sync` there. It sends, per session: where it came from, its title, last-activity time, folder, git branch and how it was started. **Never the conversation.** Check exactly what it sends with `--dry-run` first.
+
+It signs in with a Cloudflare Access **service token**. The Worker lets that token do one thing only: `POST /api/outside/sync`. Everything else it tries gets 403.
+
+### 1. In your browser (Cloudflare Zero Trust)
+
+1. *Access* → *Service auth* → *Service Tokens* → **Create Service Token**. Name: `claudewrapper-pc-sync`. Duration: 1 year (set a reminder to renew).
+2. Copy the **Client ID** (ends in `.access`) and the **Client Secret**. The secret is shown only once.
+3. *Access* → *Applications* → your `dash.claudecommandcenter.com` app → *Policies* → **Add a policy**: Action **Service Auth**, Include **Service Token** = `claudewrapper-pc-sync`. Save. Keep your existing Allow policy for your email as it is.
+
+### 2. In PowerShell (tell the Worker which token to accept)
+
+```powershell
+cd C:\Users\shock\Documents\projects\claudeWrapper
+git checkout main
+git pull
+npm install
+npx wrangler secret put SYNC_CLIENT_ID     # paste the Client ID (the one ending in .access), not the secret
+npx wrangler deploy
+```
+
+`/cw-config-check` then shows `"syncClientIdSet": true`.
+
+### 3. On the PC (set up and test)
+
+```powershell
+cd C:\Users\shock\Documents\projects\claudeWrapper
+npx tsx src\cli.ts sync --setup      # address (Enter for dash.claudecommandcenter.com), Client ID, Client Secret
+npx tsx src\cli.ts sync --dry-run    # prints what would be sent; sends nothing
+npx tsx src\cli.ts sync              # sends once; should say "sent N sessions"
+```
+
+The settings go to `%USERPROFILE%\.claudewrapper\sync.json`, readable only by your Windows user. Open **Today** on the dashboard: *Outside the wrapper* now says "PC sessions from <your PC>, sent …".
+
+### 4. Keep it running (every 10 minutes, starts at logon)
+
+```powershell
+$dir = "C:\Users\shock\Documents\projects\claudeWrapper"
+$cmd = "Set-Location '$dir'; npx tsx src\cli.ts sync --every 10 *>> `"$env:USERPROFILE\.claudewrapper\sync.log`""
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command $cmd"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "claudeWrapper sync" -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName "claudeWrapper sync"
+```
+
+Check it: `Get-Content $env:USERPROFILE\.claudewrapper\sync.log -Tail 5` should show a "sent" line within a minute. Running the `Register-ScheduledTask` line twice says the task already exists; that's fine.
+
+### Undo
+
+```powershell
+Unregister-ScheduledTask -TaskName "claudeWrapper sync" -Confirm:$false
+Remove-Item $env:USERPROFILE\.claudewrapper\sync.json
+npx wrangler secret delete SYNC_CLIENT_ID
+```
+
+Then in Zero Trust delete the Service Auth policy and revoke the `claudewrapper-pc-sync` token. The last list the PC sent stays on the dashboard until the next sync would replace it; it is only titles and folders.
+
+## Other models (optional): GPT, Gemini, Llama and more in Chat
+
+The Chat tab's model list can include non-Claude models through OpenRouter (plain chat, no tools or files). The key stays a Worker secret: the container only gets a placeholder, and the Worker adds the real key to requests for `openrouter.ai`, the one extra host the container may reach.
+
+1. Create a key at openrouter.ai (Keys). Set a credit limit on the key there if you want a hard cap; spend also counts toward `CW_MONTHLY_BUDGET_USD`.
+2. In PowerShell, in your claudeWrapper folder:
+
+```powershell
+npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler deploy
+```
+
+3. Open https://dash.claudecommandcenter.com/cw-config-check: `openRouterKeySet` should be `true`. The app picks the key up the next time its container starts (after it goes to sleep, or a deploy that restarts it).
+
+Undo: `npx wrangler secret delete OPENROUTER_API_KEY`, then `npx wrangler deploy`.
 
 ## Everyday use
 

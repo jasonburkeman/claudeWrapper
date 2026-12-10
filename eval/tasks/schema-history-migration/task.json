@@ -1,0 +1,8 @@
+{
+  "id": "schema-history-migration",
+  "kind": "schema migration",
+  "routeType": "schema",
+  "basedOn": "Chat history kept in R2 (hosted) and on disk (PC)",
+  "prompt": "Saved chat history is moving from format v1 to v2 (both described in src/history.ts). Write migrate() so the app can load any saved file: v1 becomes v2; a file that is already v2 comes back unchanged; anything newer than v2 or unrecognised must throw rather than be rewritten. Map v1 model names to tiers (haiku 0, sonnet 1, opus 2, fable 3, case-insensitive). An unknown model becomes tier 1 and keeps its old name in legacyModel. costUSD starts at 0 when v1 has none. Keep any extra fields a v1 session has. Never lose a message.",
+  "chatFiles": ["src/history.ts"]
+}

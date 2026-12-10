@@ -26,6 +26,7 @@ export function mockQuery(opts: { delayMs?: number } = {}): QueryFn {
     let cachedTokens = 0;
     let cumulative = 0;
     let interrupted = false;
+    let compactAt = Number((options?.settings as { autoCompactWindow?: number } | undefined)?.autoCompactWindow) || 0;
 
     async function* gen() {
       for await (const m of prompt) {
@@ -33,6 +34,13 @@ export function mockQuery(opts: { delayMs?: number } = {}): QueryFn {
         const text = typeof m.message.content === "string" ? m.message.content : JSON.stringify(m.message.content);
         const tier = (tierOfModel(model) ?? 1) as Tier;
         history += tokens(text);
+        // Auto-compact like Claude Code: past ~90% of the window, older turns become a short summary.
+        if (compactAt && history > compactAt * 0.9) {
+          const pre = history;
+          history = SYSTEM_TOKENS + 2_000 + tokens(text);
+          cachedModel = null;
+          yield { type: "system", subtype: "compact_boundary", session_id: sessionId, uuid: `c-${counter}`, compact_metadata: { trigger: "auto", pre_tokens: pre, post_tokens: history } };
+        }
 
         // Cache model: same model → read what was cached; new model → everything is a cold write.
         const warm = cachedModel === model ? Math.min(cachedTokens, history) : 0;
@@ -79,7 +87,10 @@ export function mockQuery(opts: { delayMs?: number } = {}): QueryFn {
     return Object.assign(it, {
       interrupt: async () => { interrupted = true; return undefined; },
       setModel: async (m?: string) => { model = m ?? MODELS[1].id; },
-      applyFlagSettings: async (s: { effortLevel?: string | null }) => { if (s.effortLevel) effort = s.effortLevel; },
+      applyFlagSettings: async (s: { effortLevel?: string | null; autoCompactWindow?: number | null }) => {
+        if (s.effortLevel) effort = s.effortLevel;
+        if (s.autoCompactWindow !== undefined) compactAt = s.autoCompactWindow ?? 0;
+      },
     }) as never;
   };
 }

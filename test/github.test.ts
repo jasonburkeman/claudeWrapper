@@ -112,3 +112,18 @@ test("clone: a real git clone leaves no token in .git/config", { skip: !process.
   const cfg = readFileSync(join(r.path, ".git", "config"), "utf8");
   assert.ok(!cfg.includes(TOKEN) && !cfg.includes("extraheader") && !cfg.includes("x-access-token"));
 });
+
+test("hosted clones are shallow (latest commit only); local clones keep full history", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { GitHubConnector, ManagedGitHub } = await import("../src/github.ts");
+  const dir = mkdtempSync(join(tmpdir(), "cw-shallow-"));
+  const seen: string[][] = [];
+  const git = async (args: string[]) => { seen.push(args); return { code: 0, stderr: "" }; };
+  await new ManagedGitHub(undefined, git).clone("owner/big", dir);
+  assert.deepEqual(seen[0]!.slice(0, 4), ["clone", "--depth", "1", "--no-tags"]);
+  await new GitHubConnector(null, undefined, git).clone("owner/big", dir, "full");
+  assert.equal(seen[1]![0], "clone");
+  assert.ok(!seen[1]!.includes("--depth"));
+});

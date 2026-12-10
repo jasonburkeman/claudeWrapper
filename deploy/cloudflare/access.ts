@@ -10,7 +10,15 @@ export interface AccessConfig {
   aud: string;
   /** The email(s) allowed in, separated by commas. Compared case-insensitively. */
   allowedEmail: string;
+  /**
+   * Optional: the Client ID of the one Cloudflare Access service token allowed in (`cw sync` on the PC).
+   * A service-token login has no email; its common_name is the Client ID. Empty: none allowed.
+   */
+  serviceClientId?: string;
 }
+
+/** Who a valid login token belongs to: a person (email) or the sync service token (service). */
+export type AccessIdentity = { email: string; service?: undefined } | { email: ""; service: string };
 
 interface Jwk { kid: string; kty: string; n: string; e: string; alg?: string }
 type CertsFetch = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
@@ -43,7 +51,7 @@ async function keys(cfg: AccessConfig, fetchFn: CertsFetch, refresh: boolean): P
 }
 
 /** Throws AccessError unless the token is a valid, current Access login for the allowed email. */
-export async function verifyAccessJwt(token: string, cfg: AccessConfig, fetchFn: CertsFetch = fetch as unknown as CertsFetch, now = Date.now()): Promise<{ email: string }> {
+export async function verifyAccessJwt(token: string, cfg: AccessConfig, fetchFn: CertsFetch = fetch as unknown as CertsFetch, now = Date.now()): Promise<AccessIdentity> {
   const allowed = allowedEmails(cfg.allowedEmail);
   // Name only the missing secrets (never their values), so the fix is obvious.
   const missing = [!cfg.teamDomain?.trim() && "ACCESS_TEAM_DOMAIN", !cfg.aud?.trim() && "ACCESS_AUD", !allowed.length && "ALLOWED_EMAIL"].filter(Boolean);
@@ -71,6 +79,13 @@ export async function verifyAccessJwt(token: string, cfg: AccessConfig, fetchFn:
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!aud.includes(cfg.aud)) throw new AccessError("login token is for a different Access application");
   const email = typeof payload.email === "string" ? payload.email : "";
+  // Service token: no email, common_name is its Client ID. Only the configured one gets in.
+  const cn = typeof payload.common_name === "string" ? payload.common_name.trim() : "";
+  if (!email && cn) {
+    const want = (cfg.serviceClientId ?? "").trim();
+    if (want && cn === want) return { email: "", service: cn };
+    throw new AccessError("this service token isn't allowed on the dashboard (SYNC_CLIENT_ID doesn't match)");
+  }
   if (!email || !allowed.includes(email.trim().toLowerCase())) throw new AccessError("this account isn't allowed on the dashboard");
   return { email };
 }

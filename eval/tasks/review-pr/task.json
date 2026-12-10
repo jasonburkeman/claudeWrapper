@@ -1,0 +1,16 @@
+{
+  "id": "review-pr",
+  "kind": "code review",
+  "routeType": "ordinary",
+  "basedOn": "Reviews of PRs 24-26 (Today, outside sync, continue session)",
+  "prompt": "Review the pull request in PR.diff. List only real problems (bugs, security, data loss), each with the file and line and one sentence on why it matters. Don't change any files.",
+  "chatFiles": ["PR.diff"],
+  "review": {
+    "issues": [
+      { "name": "token logged", "any": ["log", "console"], "all": ["token"] },
+      { "name": "missing await on save", "any": ["await", "not awaited", "unawaited", "floating promise", "fire-and-forget", "race"], "all": ["save"] },
+      { "name": "off-by-one drops last turn", "any": ["off-by-one", "off by one", "last", "length - 1", "length-1", "drops", "skips"], "all": ["slice"] }
+    ],
+    "passIfFound": 3
+  }
+}
