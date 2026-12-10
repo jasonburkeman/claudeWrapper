@@ -49,8 +49,13 @@ while :; do
   # `wait` also returns when a trapped signal arrives; keep waiting until the app has really exited.
   code=0
   while kill -0 "$child" 2>/dev/null; do wait "$child"; code=$?; done
+  # After a restart request the last `wait` returned 128+SIGUSR2 (140), not the app's own code; asking
+  # again gives the app's real exit status (127 means the shell no longer knows it, so keep what we have).
+  wait "$child" 2>/dev/null; last=$?
+  [ "$last" -ne 127 ] && code=$last
   [ "$stopping" = 1 ] && exit 0
-  # 137 = killed (usually out of memory), 143 = stopped for a restart, other non-zero = crashed.
+  # 0 = the app shut down cleanly (for example after a restart request), 137 = killed (usually out of
+  # memory), other non-zero = crashed.
   echo "[supervisor] app exited (code $code); starting it again in 2 s" >&2
   child=0
   sleep 2
