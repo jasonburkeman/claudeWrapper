@@ -135,6 +135,10 @@ export class GitHubConnector {
     return this.status();
   }
 
+  protected rejectedMessage(): string {
+    return "GitHub rejected the saved token; remove it and connect again";
+  }
+
   /** Repos the token can see, newest activity first (up to 1,000). */
   async repos(): Promise<GitHubRepo[]> {
     const token = this.token();
@@ -142,7 +146,7 @@ export class GitHubConnector {
     const out: GitHubRepo[] = [];
     for (let page = 1; page <= 10; page++) {
       const res = await this.fetchFn(`${API}/user/repos?per_page=100&page=${page}&sort=updated&affiliation=owner,collaborator,organization_member`, { headers: this.headers(token) });
-      if (res.status === 401) throw new HttpError(400, "GitHub rejected the saved token; remove it and connect again");
+      if (res.status === 401) throw new HttpError(400, this.rejectedMessage());
       if (!res.ok) throw new HttpError(502, `GitHub answered ${res.status}`);
       const batch = (await res.json()) as Array<Record<string, unknown>>;
       for (const r of batch) {
@@ -474,5 +478,8 @@ export class ManagedGitHub extends GitHubConnector {
   }
   protected override token(): string {
     return "managed-by-worker";
+  }
+  protected override rejectedMessage(): string {
+    return "GitHub rejected the token (expired or mistyped?). Make a new fine-grained token and set it with  npx wrangler secret put GITHUB_TOKEN, then reload.";
   }
 }
