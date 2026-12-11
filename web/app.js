@@ -127,12 +127,11 @@ function render() {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
   $("view-today").classList.toggle("hidden", S.view !== "today");
   $("view-command").classList.toggle("hidden", S.view !== "command");
-  $("view-ops").classList.toggle("hidden", S.view !== "ops");
   renderTodayCount();
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
   $("view-chat").classList.toggle("hidden", S.view !== "chat");
   document.body.classList.toggle("in-chat", S.view === "chat");
-  for (const v of ["command", "ops", "today", "chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
+  for (const v of ["command", "today", "chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
   $("view-costs").classList.toggle("hidden", S.view !== "costs");
   $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
   renderProjects();
@@ -140,7 +139,6 @@ function render() {
   if (S.view === "chat") renderChatView();
   else if (S.view === "today") renderToday();
   else if (S.view === "command") renderCommand();
-  else if (S.view === "ops") renderOps();
   else if (S.view === "sessions") { renderSessions(); renderSession(); }
   else if (S.view === "costs") renderCosts();
   else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
@@ -1070,7 +1068,6 @@ function setView(v) {
   touchView();
   if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
   if (v === "command") { loadToday().then(render).catch(() => undefined); loadIntel(false); }
-  if (v === "ops") loadOps();
   if (v === "today") { loadToday().then(render).catch((e) => toast(e.message)); loadBranches(false); }
   if (v === "sessions" && !S.outside) loadOutside(false);
   render();
@@ -1740,7 +1737,6 @@ function connect() {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(window.CW.token)}`);
   es.addEventListener("update", scheduleRefresh);
   es.addEventListener("auth", () => checkAuth(true));
-  es.addEventListener("ops", () => { if (S.view === "ops") loadOps(); }); // an action ran (maybe in another tab)
   es.addEventListener("outside", () => loadOutside(false)); // the PC just sent its session list
   // A cap passed 80% or 100%: the chat gets a note too; this makes sure it's seen from any tab.
   es.addEventListener("alert", (e) => {
@@ -1975,251 +1971,3 @@ function renderCommand() {
 $("cmd-refresh").onclick = () => loadIntel(true);
 $("cmd-vsearch").oninput = (e) => { S.cmd.vq = e.target.value; renderCommand(); };
 document.querySelectorAll(".cmd-seg-btn").forEach((b) => { b.onclick = () => { S.cmd.vtab = b.dataset.vtab; renderCommand(); }; });
-
-// ---------- Ops: sysadmin and network operations ----------
-// Fleet health and actions through providers (src/ops/). Every action: preview (steps, impact,
-// back-out) -> typed confirmation for destructive ones -> run -> audit log. The server enforces
-// all of it; this page only shows it. On the hosted site and in demo mode the fleet is made up.
-S.ops = { data: null, error: null, loading: false, selected: null, filter: "all", q: "" };
-const KIND_LABEL = { server: "Server", workstation: "Workstation", switch: "Switch", router: "Router", firewall: "Firewall", "access-point": "Access point" };
-const NET_KINDS = ["switch", "router", "firewall", "access-point"];
-async function loadOps() {
-  if (S.ops.loading) return;
-  S.ops.loading = true;
-  try { S.ops.data = await api("GET", "/api/ops"); S.ops.error = null; }
-  catch (e) { S.ops.error = e.message; }
-  finally { S.ops.loading = false; }
-  renderOpsCount();
-  if (S.view === "ops") renderOps();
-}
-const worstDisk = (m) => m.disks.reduce((w, d) => (!w || d.usedGB / d.sizeGB > w.usedGB / w.sizeGB ? d : w), null);
-const critPatches = (m) => (m.patches?.pending ?? []).filter((p) => p.severity === "critical").length;
-function opsIssues(m) {
-  const out = [];
-  if (m.status === "offline") out.push(`offline since ${rel(m.lastSeen)}`);
-  for (const d of m.disks) if (d.usedGB / d.sizeGB >= 0.85) out.push(`${d.mount} ${Math.round((d.usedGB / d.sizeGB) * 100)}% full`);
-  for (const s of m.services) if (s.state === "failed") out.push(`${s.display} failed`);
-  if (m.cpu >= 0.9) out.push(`CPU ${pct(m.cpu)}`);
-  if (m.mem >= 0.9) out.push(`memory ${pct(m.mem)}`);
-  const cp = critPatches(m);
-  if (cp) out.push(`${cp} critical patch${cp === 1 ? "" : "es"}`);
-  if (m.patches?.rebootPending) out.push("restart pending");
-  for (const a of m.accounts) if (a.locked) out.push(`${a.name} locked`);
-  for (const i of m.interfaces) if (i.errors > 1000) out.push(`${i.name} ${num(i.errors)} errors`);
-  if (m.backup && !m.backup.ok) out.push("last backup failed");
-  return out;
-}
-function renderOpsCount() {
-  const ms = S.ops.data?.machines ?? [];
-  const n = ms.filter((m) => m.status !== "online").length;
-  const el = $("ops-count");
-  el.textContent = String(n);
-  el.title = `${n} machine${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} a look`;
-  el.classList.toggle("hidden", n === 0);
-}
-function meter(v, label) {
-  const tone = v >= 0.9 ? "hot" : v >= 0.8 ? "warn" : "ok";
-  return h("span", { class: `ops-meter ${tone}`, title: label ? `${label}: ${pct(v)}` : pct(v) },
-    h("span", { class: "ops-meter-bar" }, h("span", { style: `width:${Math.min(100, Math.round(v * 100))}%` })),
-    h("span", { class: "ops-meter-num" }, pct(v)));
-}
-function statusDot(st) { return h("span", { class: `ops-dot ${st}`, title: st }); }
-function riskPill(r) { return h("span", { class: `ops-risk ${r}` }, `${r} risk`); }
-
-function renderOps() {
-  const d = S.ops.data;
-  const ms = d?.machines ?? [];
-  const demo = ms.some((m) => m.demo);
-  $("ops-demo").classList.toggle("hidden", !demo);
-  const off = ms.filter((m) => m.status === "offline").length;
-  const deg = ms.filter((m) => m.status === "degraded").length;
-  $("ops-sub").textContent = S.ops.error ? `Couldn't load the fleet: ${S.ops.error}`
-    : !d ? "Loading…"
-    : `${ms.length} machines and devices across ${new Set(ms.map((m) => m.site)).size} sites · ${deg} degraded · ${off} offline${demo ? " · sample data, nothing real is touched" : ""}`;
-  const fullDisks = ms.reduce((n, m) => n + m.disks.filter((x) => x.usedGB / x.sizeGB >= 0.85).length, 0);
-  const crit = ms.filter((m) => critPatches(m) > 0).length;
-  const failed = ms.reduce((n, m) => n + m.services.filter((s) => s.state === "failed").length, 0);
-  const locked = ms.reduce((n, m) => n + m.accounts.filter((a) => a.locked).length, 0);
-  $("ops-kpis").replaceChildren(
-    kpi("Online", d ? `${ms.length - off}/${ms.length}` : "—", `${deg} degraded, ${off} offline`, deg + off ? "warn" : "calm"),
-    kpi("Disks 85%+ full", d ? String(fullDisks) : "—", "grow, or clear temp", fullDisks ? "hot" : "calm"),
-    kpi("Critical patches", d ? String(crit) : "—", "machines with critical updates", crit ? "warn" : "calm"),
-    kpi("Failed services", d ? String(failed) : "—", "set to start automatically", failed ? "hot" : "calm"),
-    kpi("Locked accounts", d ? String(locked) : "—", "check before unlocking", locked ? "info" : "calm"),
-  );
-  const chip = (label, key) => h("button", { class: `cmd-chip ${S.ops.filter === key ? "on" : ""}`, type: "button", onclick: () => { S.ops.filter = key; renderOps(); } }, label);
-  $("ops-filters").replaceChildren(chip("All", "all"), chip("Needs a look", "issues"), chip("Servers", "server"), chip("Workstations", "workstation"), chip("Network", "net"));
-  const q = S.ops.q.trim().toLowerCase();
-  const shown = ms.filter((m) => (S.ops.filter === "all" || (S.ops.filter === "issues" ? opsIssues(m).length > 0 : S.ops.filter === "net" ? NET_KINDS.includes(m.kind) : m.kind === S.ops.filter))
-    && (!q || `${m.name} ${m.role} ${m.site} ${m.os} ${m.ip}`.toLowerCase().includes(q)))
-    .sort((a, b) => opsIssues(b).length - opsIssues(a).length || a.name.localeCompare(b.name));
-  $("ops-fleet-count").textContent = d ? String(shown.length) : "";
-  $("ops-list").replaceChildren(...(shown.length ? shown.map((m) => {
-    const wd = worstDisk(m);
-    const issues = opsIssues(m);
-    return h("button", { class: `ops-row ${S.ops.selected === m.id ? "sel" : ""} ${m.status}`, type: "button", role: "listitem", onclick: () => { S.ops.selected = m.id; renderOps(); if (matchMedia("(max-width: 1000px)").matches) $("ops-detail").scrollIntoView({ behavior: "smooth", block: "start" }); } },
-      h("span", { class: "ops-row-main" },
-        h("span", { class: "ops-row-name" }, statusDot(m.status), h("strong", {}, m.name), h("span", { class: "ops-kind" }, KIND_LABEL[m.kind] || m.kind)),
-        h("span", { class: "ops-row-sub" }, `${m.role} · ${m.site} · ${m.ip}`),
-        issues.length ? h("span", { class: "ops-row-issues" }, issues.slice(0, 3).join(" · ")) : null),
-      h("span", { class: "ops-row-meters" },
-        m.status === "offline" ? h("span", { class: "ops-muted" }, `seen ${rel(m.lastSeen)}`) : [meter(m.cpu, "CPU"), meter(m.mem, "Memory")],
-        wd ? h("span", { class: "ops-disk-mini", title: `Fullest volume ${wd.mount}` }, h("span", { class: "ops-mini-label" }, wd.mount), meter(wd.usedGB / wd.sizeGB, wd.mount)) : null));
-  }) : [h("p", { class: "cmd-empty" }, !d ? "Loading…" : "Nothing matches.")]));
-  if (!S.ops.selected || !ms.some((m) => m.id === S.ops.selected)) S.ops.selected = shown[0]?.id ?? null;
-  renderOpsDetail(ms.find((m) => m.id === S.ops.selected));
-  renderOpsAudit();
-  renderOpsCaps();
-}
-
-function opsActionsFor(m, target) {
-  return (S.ops.data?.actions ?? []).filter((a) => a.kinds.includes(m.kind) && a.providers.includes(m.provider) && a.target === target);
-}
-function actBtn(m, a, target, label) {
-  return h("button", { class: `ops-act ${a.destructive ? "danger" : ""}`, type: "button", title: a.description, disabled: m.status === "offline" ? true : undefined,
-    onclick: () => opsStart(m, a, target) }, label || a.label);
-}
-function renderOpsDetail(m) {
-  const root = $("ops-detail");
-  if (!m) { root.replaceChildren(h("p", { class: "cmd-empty" }, S.ops.data ? "Pick a machine." : "Loading…")); return; }
-  const sec = (title, ...kids) => h("div", { class: "ops-sec" }, h("h4", {}, title), ...kids);
-  const pick = (target, ids) => opsActionsFor(m, target).filter((a) => ids.includes(a.id));
-  const issues = opsIssues(m);
-  const parts = [
-    h("header", { class: "ops-dh" },
-      h("div", {}, h("div", { class: "ops-dname" }, statusDot(m.status), m.name, m.demo ? h("span", { class: "ops-demo small" }, "DEMO") : null),
-        h("div", { class: "cmd-meta" }, `${KIND_LABEL[m.kind]} · ${m.role} · ${m.os} · ${m.site} · ${m.ip}`),
-        h("div", { class: "cmd-meta" }, m.status === "offline" ? `Offline, last seen ${rel(m.lastSeen)}. Actions run when it checks in again.` : `Up ${m.uptimeHours >= 48 ? `${Math.round(m.uptimeHours / 24)} days` : `${m.uptimeHours} h`} · seen ${rel(m.lastSeen)}`))),
-    issues.length ? h("div", { class: "ops-issues" }, ...issues.map((x) => h("span", { class: "cmd-tag hot" }, x))) : null,
-    m.status !== "offline" && (m.kind === "server" || m.kind === "workstation" || m.cpu) ? h("div", { class: "ops-facts" },
-      h("span", {}, "CPU ", meter(m.cpu)), h("span", {}, "Memory ", meter(m.mem)), m.tempGB ? h("span", {}, `Temp files ${m.tempGB} GB`) : null) : null,
-  ];
-  const machineActs = opsActionsFor(m, null);
-  if (machineActs.length) parts.push(sec("Actions", h("div", { class: "ops-acts" }, ...machineActs.map((a) => actBtn(m, a, null)))));
-  if (m.disks.length) parts.push(sec("Volumes", ...m.disks.map((d) => h("div", { class: "ops-item" },
-    h("div", { class: "ops-item-main" }, h("strong", {}, d.mount), h("span", { class: "ops-muted" }, ` ${d.label} · ${d.fs} · ${d.usedGB} of ${d.sizeGB} GB${d.growableGB ? ` · ${d.growableGB} GB unallocated` : ""}`), meter(d.usedGB / d.sizeGB, d.mount)),
-    h("div", { class: "ops-acts" }, ...pick("disk", ["volume.grow", "volume.shrink"]).map((a) => actBtn(m, a, d.id, a.id === "volume.grow" ? "Grow" : "Shrink")))))));
-  if (m.services.length) parts.push(sec("Services", ...m.services.map((s) => h("div", { class: "ops-item" },
-    h("div", { class: "ops-item-main" }, h("span", { class: `ops-state ${s.state}` }, s.state), h("strong", {}, s.display), h("span", { class: "ops-muted" }, ` ${s.name} · ${s.startup}${s.critical ? " · critical" : ""}`)),
-    h("div", { class: "ops-acts" }, ...pick("service", s.state === "running" ? ["service.restart", "service.stop"] : ["service.start"]).map((a) => actBtn(m, a, s.name, a.label.replace(" service", ""))))))));
-  if (m.accounts.length) parts.push(sec("Accounts", ...m.accounts.map((a) => h("div", { class: "ops-item" },
-    h("div", { class: "ops-item-main" }, a.locked ? h("span", { class: "ops-state failed" }, "locked") : h("span", { class: "ops-state running" }, "active"), h("strong", {}, a.display),
-      h("span", { class: "ops-muted" }, ` ${a.name}${a.admin ? " · admin" : ""}${a.failedLogons ? ` · ${a.failedLogons} failed sign-ins` : ""}${a.lastLogon ? ` · last sign-in ${rel(a.lastLogon)}` : ""}${a.mustChangePassword ? " · must change password" : ""}`)),
-    h("div", { class: "ops-acts" }, ...pick("account", [a.locked ? "account.unlock" : "account.lock", ...(a.mustChangePassword ? [] : ["account.force-reset"])]).map((x) => actBtn(m, x, a.name, x.id === "account.force-reset" ? "New password" : x.label.replace(" account", ""))))))));
-  if (m.interfaces.length) parts.push(sec("Interfaces", ...m.interfaces.map((i) => h("div", { class: "ops-item" },
-    h("div", { class: "ops-item-main" }, h("span", { class: `ops-state ${i.adminState === "down" ? "stopped" : i.state === "up" ? "running" : "failed"}` }, i.adminState === "down" ? "shut" : i.state),
-      h("strong", {}, i.name), h("span", { class: "ops-muted" }, ` ${i.description}${i.vlan ? ` · VLAN ${i.vlan}` : ""}${i.ip ? ` · ${i.ip}` : ""} · ${i.speedMbps >= 1000 ? `${i.speedMbps / 1000} Gb` : `${i.speedMbps} Mb`}${i.uplink ? " · uplink" : ""}${i.errors ? ` · ${num(i.errors)} errors` : ""}`),
-      i.state === "up" ? meter(i.utilization, "Utilization") : null),
-    h("div", { class: "ops-acts" }, ...pick("interface", [i.adminState === "down" ? "interface.enable" : "interface.disable", ...(i.uplink ? [] : ["interface.vlan"])]).map((a) => actBtn(m, a, i.name, a.id === "interface.disable" ? "Shut" : a.id === "interface.enable" ? "Bring up" : "VLAN")))))));
-  if (m.firewallRules.length) parts.push(sec("Firewall rules", ...m.firewallRules.map((r) => h("div", { class: "ops-item" },
-    h("div", { class: "ops-item-main" }, h("span", { class: `ops-state ${r.action === "deny" ? "failed" : "running"}` }, r.action), h("strong", {}, r.id), h("span", { class: "ops-muted" }, ` ${r.source} → ${r.dest} port ${r.port}${r.note ? ` · ${r.note}` : ""}${r.createdBy === "dashboard" ? " · added here" : ""}`)),
-    h("div", { class: "ops-acts" }, ...(r.createdBy === "dashboard" ? pick("rule", ["firewall.unblock"]).map((a) => actBtn(m, a, r.id, "Remove")) : []))))));
-  if (m.patches) parts.push(sec("Patches", h("div", { class: "ops-muted" }, `${m.patches.pending.length} pending · last patched ${rel(m.patches.lastPatched)}${m.patches.rebootPending ? " · restart pending" : ""}`),
-    ...m.patches.pending.slice(0, 8).map((p) => h("div", { class: "ops-item slim" }, h("div", { class: "ops-item-main" }, h("span", { class: `ops-state ${p.severity === "critical" ? "failed" : "stopped"}` }, p.severity), h("strong", {}, p.id), h("span", { class: "ops-muted" }, ` ${p.title}`))))));
-  if (m.backup) parts.push(sec("Backup", h("div", { class: "ops-muted" }, `Last run ${rel(m.backup.lastRun)} · ${m.backup.ok ? "OK" : "FAILED"} · ${m.backup.sizeGB} GB to ${m.backup.target}`)));
-  root.replaceChildren(...parts);
-}
-
-function renderOpsAudit() {
-  const list = S.ops.data?.audit ?? [];
-  $("ops-audit-count").textContent = list.length ? String(list.length) : "";
-  const label = { preview: "Preview", executed: "Ran", failed: "Failed", refused: "Refused" };
-  $("ops-audit").replaceChildren(...(list.length ? list.slice(0, 60).map((a) => h("div", { class: `ops-audit-row ph-${a.phase}` },
-    h("span", { class: "ops-phase" }, label[a.phase] || a.phase),
-    h("div", { class: "cmd-item-main" },
-      h("div", { class: "ops-audit-msg" }, a.message),
-      h("div", { class: "cmd-meta" }, `${rel(a.at)} · ${a.user} · ${a.machineName} · ${a.action}${a.target ? ` ${a.target}` : ""}${a.demo ? " · demo" : ""}`),
-      a.phase === "executed" && a.backout ? h("div", { class: "cmd-meta" }, `Back-out: ${a.backout}`) : null),
-  )) : [h("p", { class: "cmd-empty" }, "Nothing yet. Previews, runs and refusals show up here.")]));
-}
-
-function renderOpsCaps() {
-  const d = S.ops.data;
-  if (!d) return;
-  const ready = d.capabilities.reduce((n, c) => n + c.items.filter((i) => i.status === "ready").length, 0);
-  const all = d.capabilities.reduce((n, c) => n + c.items.length, 0);
-  $("ops-caps-count").textContent = `${ready}/${all} ready`;
-  $("ops-providers").replaceChildren(...d.providers.map((p) => h("div", { class: `ops-prov ${p.configured ? "on" : "off"}` },
-    statusDot(p.configured ? "online" : "offline"), h("strong", {}, p.label), h("span", { class: "ops-muted" }, ` ${p.detail}`))),
-    ...(d.errors ?? []).map((e) => h("div", { class: "ops-prov off" }, statusDot("degraded"), h("strong", {}, e.provider), h("span", { class: "ops-muted" }, ` ${e.error}`))));
-  $("ops-caps").replaceChildren(...d.capabilities.map((c) => h("div", { class: "ops-cap" },
-    h("div", { class: "ops-cap-area" }, c.area),
-    h("div", { class: "ops-cap-items" }, ...c.items.map((i) => h("span", { class: `ops-cap-item ${i.status}`, title: i.status === "ready" ? "Available" : "Planned" }, i.name))))));
-}
-
-// ---------- action flow: parameters -> preview -> confirm -> result ----------
-function opsDialog(...kids) {
-  const d = $("ops-dlg");
-  $("ops-dlg-body").replaceChildren(...kids.filter((k) => k !== null && k !== undefined && k !== false));
-  if (!d.open) d.showModal();
-  return d;
-}
-function opsClose() { const d = $("ops-dlg"); if (d.open) d.close(); }
-$("ops-dlg").addEventListener("click", (e) => { if (e.target === $("ops-dlg")) opsClose(); });
-function opsStart(m, a, target) {
-  if (!a.params.length) return opsPreview({ machineId: m.id, action: a.id, target, params: {} });
-  const inputs = {};
-  const fields = a.params.map((p) => {
-    const input = p.type === "select"
-      ? h("select", {}, ...p.options.map((o) => h("option", { value: o.value, selected: String(p.default) === o.value ? true : undefined }, o.label)))
-      : h("input", { type: p.type === "number" ? "number" : "text", min: p.min, max: p.max, value: p.default ?? "", placeholder: p.help || "", inputmode: p.type === "number" ? "numeric" : undefined });
-    inputs[p.name] = input;
-    return h("label", { class: "ops-field" }, p.label, input, p.help ? h("span", { class: "ops-muted" }, p.help) : null);
-  });
-  const go = (e) => { e.preventDefault(); const params = {}; for (const [k, el] of Object.entries(inputs)) params[k] = el.value; opsPreview({ machineId: m.id, action: a.id, target, params }); };
-  opsDialog(h("form", { class: "ops-form", onsubmit: go },
-    h("h3", { id: "ops-dlg-title" }, `${a.label} · ${m.name}${target ? ` · ${target}` : ""}`),
-    h("p", { class: "ops-muted" }, a.description),
-    ...fields,
-    h("div", { class: "ops-dlg-actions" }, h("button", { type: "button", class: "btn", onclick: opsClose }, "Cancel"), h("button", { type: "submit", class: "btn primary" }, "Preview"))));
-  Object.values(inputs)[0]?.focus();
-}
-async function opsPreview(req) {
-  opsDialog(h("p", { class: "ops-muted" }, "Preparing the preview…"));
-  let plan;
-  try { plan = await api("POST", "/api/ops/preview", req); }
-  catch (e) {
-    loadOps();
-    return opsDialog(h("h3", { id: "ops-dlg-title" }, "Can't do that"), h("p", {}, e.message), h("p", { class: "ops-muted" }, "Nothing was changed. This was written to the audit log."),
-      h("div", { class: "ops-dlg-actions" }, h("button", { type: "button", class: "btn primary", onclick: opsClose }, "OK")));
-  }
-  loadOps();
-  const confirm = plan.destructive ? h("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": `Type ${plan.confirmPhrase} to confirm`, placeholder: plan.confirmPhrase }) : null;
-  const run = h("button", { type: "button", class: `btn primary ${plan.destructive ? "danger" : ""}`, disabled: plan.destructive ? true : undefined }, plan.demo ? "Run (demo)" : "Run");
-  if (confirm) confirm.oninput = () => { run.disabled = confirm.value.trim() !== plan.confirmPhrase; };
-  run.onclick = () => opsExecute(plan, confirm ? confirm.value : "");
-  opsDialog(
-    h("h3", { id: "ops-dlg-title" }, plan.summary),
-    h("div", { class: "ops-plan-tags" }, riskPill(plan.risk), plan.destructive ? h("span", { class: "ops-risk high" }, "needs confirmation") : null, plan.demo ? h("span", { class: "ops-demo small" }, "DEMO: sample data only") : null),
-    ...plan.warnings.map((w) => h("p", { class: "ops-warn" }, w)),
-    h("div", { class: "ops-plan-sec" }, h("h4", {}, "Steps"), h("ol", {}, ...plan.steps.map((s) => h("li", {}, s)))),
-    h("div", { class: "ops-plan-sec" }, h("h4", {}, "Impact"), h("p", {}, plan.impact)),
-    h("div", { class: "ops-plan-sec" }, h("h4", {}, "Back-out"), h("p", {}, plan.backout)),
-    confirm ? h("label", { class: "ops-field ops-confirm" }, h("span", {}, "Type ", h("code", {}, plan.confirmPhrase), " to run this"), confirm) : null,
-    h("p", { class: "ops-muted small-text" }, "This preview is good for 10 minutes and runs once. Nothing has changed yet."),
-    h("div", { class: "ops-dlg-actions" }, h("button", { type: "button", class: "btn", onclick: opsClose }, "Cancel"), run));
-  (confirm || run).focus();
-}
-async function opsExecute(plan, confirmText) {
-  opsDialog(h("p", { class: "ops-muted" }, `Running: ${plan.summary}…`));
-  let r;
-  try { r = await api("POST", "/api/ops/execute", { planId: plan.id, confirm: confirmText }); }
-  catch (e) {
-    loadOps();
-    return opsDialog(h("h3", { id: "ops-dlg-title" }, "Didn't run"), h("p", {}, e.message), h("p", { class: "ops-muted" }, `Back-out if anything changed: ${plan.backout}`),
-      h("div", { class: "ops-dlg-actions" }, h("button", { type: "button", class: "btn primary", onclick: opsClose }, "OK")));
-  }
-  await loadOps();
-  const undo = r.result.undo;
-  opsDialog(
-    h("h3", { id: "ops-dlg-title" }, r.result.ok ? "Done" : "Failed"),
-    h("p", {}, r.result.message),
-    r.result.details.length ? h("ul", { class: "ops-muted" }, ...r.result.details.map((x) => h("li", {}, x))) : null,
-    h("div", { class: "ops-plan-sec" }, h("h4", {}, "Back-out"), h("p", {}, plan.backout)),
-    h("div", { class: "ops-dlg-actions" },
-      undo ? h("button", { type: "button", class: "btn", title: "Shows a preview of the undo first", onclick: () => opsPreview(undo) }, "Undo…") : null,
-      h("button", { type: "button", class: "btn primary", onclick: opsClose }, "Close")));
-}
-$("ops-refresh").onclick = () => loadOps();
-$("ops-search").oninput = (e) => { S.ops.q = e.target.value; renderOps(); };
-if (S.view === "ops") loadOps();

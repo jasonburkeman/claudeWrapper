@@ -33,7 +33,6 @@
     </div>
     <nav class="tabs">
       <button data-view="command" class="tab" title="IT command center: security news, exploited vulnerabilities, alerts and service health">Command <span id="command-count" class="tab-count hidden"></span></button>
-      <button data-view="ops" class="tab" title="Sysadmin and network operations: fleet health and actions (grow volumes, restart services, lock accounts, shut ports…)">Ops <span id="ops-count" class="tab-count hidden"></span></button>
       <button data-view="today" class="tab" title="What needs you across every project: replies waiting, branches to merge, spend">Today <span id="today-count" class="tab-count hidden"></span></button>
       <button data-view="chat" class="tab active" title="One chat for every project. Type @ and a project name to switch">Chat</button>
       <button data-view="sessions" class="tab">Sessions</button>
@@ -108,42 +107,6 @@
           </section>
         </div>
         <div class="cmd-foot muted small-text" id="cmd-foot"></div>
-      </section>
-
-      <section id="view-ops" class="cmd-view ops-view hidden" aria-label="Sysadmin and network operations">
-        <div class="cmd-hero">
-          <div class="cmd-hero-top">
-            <div>
-              <div class="cmd-kicker"><span class="cmd-live" aria-hidden="true"></span> Ops · systems and network</div>
-              <h2 class="cmd-title">Fleet</h2>
-              <div class="cmd-sub" id="ops-sub">Loading…</div>
-            </div>
-            <div class="cmd-hero-actions">
-              <span id="ops-demo" class="ops-demo hidden" title="Made-up machines and network devices. Actions only change sample data, which resets when the app restarts.">DEMO DATA</span>
-              <button id="ops-refresh" class="cmd-btn" title="Read the fleet again">Refresh</button>
-            </div>
-          </div>
-          <div class="cmd-kpis" id="ops-kpis"></div>
-        </div>
-        <div class="ops-grid">
-          <section class="cmd-panel ops-fleet">
-            <header class="cmd-ph"><h3>Machines and devices</h3><span class="cmd-count" id="ops-fleet-count"></span></header>
-            <div id="ops-filters" class="cmd-chips"></div>
-            <input id="ops-search" class="cmd-search" type="search" placeholder="Filter by name, role, site, OS or IP…" autocomplete="off">
-            <div id="ops-list" class="ops-list" role="list"></div>
-          </section>
-          <section class="cmd-panel ops-detail" id="ops-detail" aria-live="polite"></section>
-          <section class="cmd-panel ops-audit">
-            <header class="cmd-ph"><h3>Audit log</h3><span class="cmd-count" id="ops-audit-count"></span></header>
-            <div id="ops-audit" class="cmd-list"></div>
-          </section>
-          <section class="cmd-panel ops-caps">
-            <header class="cmd-ph"><h3>Capabilities</h3><span class="cmd-count" id="ops-caps-count"></span></header>
-            <div id="ops-providers"></div>
-            <div id="ops-caps"></div>
-          </section>
-        </div>
-        <div class="cmd-foot muted small-text" id="ops-foot">Every action is previewed first (steps, impact and how to back it out), destructive ones need the machine's name typed, and everything is written to the audit log.</div>
       </section>
 
       <section id="view-today" class="today-view hidden">
@@ -356,7 +319,6 @@
     </form>
   </dialog>
 
-  <dialog id="ops-dlg" class="ops-dlg" aria-labelledby="ops-dlg-title"><div id="ops-dlg-body"></div></dialog>
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
   <script src="/help.js"></script>
