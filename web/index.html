@@ -32,7 +32,6 @@
       </div>
     </div>
     <nav class="tabs">
-      <button data-view="today" class="tab" title="What needs you across every project: replies waiting, branches to merge, spend">Today <span id="today-count" class="tab-count hidden"></span></button>
       <button data-view="chat" class="tab active" title="One chat for every project. Type @ and a project name to switch">Chat</button>
       <button data-view="sessions" class="tab">Sessions</button>
       <button data-view="costs" class="tab">Costs</button>
@@ -63,41 +62,6 @@
     </aside>
 
     <main id="main">
-      <section id="view-today" class="today-view hidden">
-        <div class="row-head">
-          <div>
-            <h2 id="today-title">Today</h2>
-            <div id="today-summary" class="muted"></div>
-          </div>
-          <div class="row-actions">
-            <button id="today-refresh" class="btn small" title="Check GitHub and this computer's Claude Code and Cowork sessions again">Refresh</button>
-          </div>
-        </div>
-        <div class="today-grid">
-          <section class="card today-card">
-            <h3>Needs you</h3>
-            <div id="today-waiting"></div>
-          </section>
-          <section class="card today-card">
-            <h3>Branches to merge</h3>
-            <div id="today-branches"></div>
-          </section>
-          <section class="card today-card">
-            <h3>Working now</h3>
-            <div id="today-running"></div>
-          </section>
-          <section class="card today-card today-wide">
-            <h3>Outside the wrapper <span id="outside-count" class="muted small-text"></span></h3>
-            <p class="muted small-text">Work you did directly in Claude Code, Claude Code on the web or Cowork: last 7 days on this computer, last 30 days of unmerged branches on GitHub.</p>
-            <div id="today-outside"></div>
-          </section>
-          <section class="card today-card">
-            <h3>Spend</h3>
-            <div id="today-spend"></div>
-          </section>
-        </div>
-      </section>
-
       <section id="view-chat" class="chat-view">
         <div class="cv-head">
           <div class="cv-target">

@@ -296,11 +296,8 @@ body.in-chat .layout { min-height: 0; }
 /* In the Chat tab the header above the chat has its own project switch and New chat. */
 body.in-chat #picker-btn { display: none; }
 
-/* ---------- Today view ---------- */
+/* ---------- Item rows (Sessions › Elsewhere) ---------- */
 .tab-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
-.today-view .row-head { align-items: flex-start; }
-.today-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; margin-top: 12px; }
-.today-card h3 { margin: 0 0 10px; font-size: 15px; }
 .today-item { border-top: 1px solid var(--border); padding: 10px 0; }
 .today-item:first-child { border-top: none; padding-top: 0; }
 .today-item .ti-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -308,22 +305,15 @@ body.in-chat #picker-btn { display: none; }
 .today-item .ti-preview { margin: 4px 0 6px; color: var(--muted); overflow-wrap: anywhere; }
 .today-item.stopped .ti-preview { color: var(--warn); }
 .today-item .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.today-empty { color: var(--muted); }
-.today-spend table { width: 100%; border-collapse: collapse; }
-.today-spend th, .today-spend td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.today-spend th:first-child, .today-spend td:first-child { text-align: left; white-space: normal; }
-.today-spend tfoot td { font-weight: 700; border-bottom: none; }
 .budget-bar { display: block; height: 4px; margin-top: 3px; border-radius: 2px; background: var(--chip); overflow: hidden; }
 .budget-bar > span { display: block; height: 100%; background: var(--ok); }
 .budget-bar.warn > span { background: var(--warn); }
 .budget-bar.over > span { background: var(--danger); }
 .branch-proj { margin-top: 10px; }
 .branch-proj:first-child { margin-top: 0; }
-@media (max-width: 800px) { .today-grid { grid-template-columns: 1fr; } }
 .today-item a.btn { text-decoration: none; display: inline-block; }
 
 /* Outside the wrapper */
-.today-wide { grid-column: 1 / -1; }
 .src { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); background: var(--chip); white-space: nowrap; }
 .src-claude-web { color: var(--t2); border-color: currentColor; }
 .src-claude-code { color: var(--ok); border-color: currentColor; }
@@ -363,7 +353,7 @@ body.in-chat #picker-btn { display: none; }
 .cost-tables .card { overflow-x: auto; }
 .cost-table { width: 100%; }
 
-/* Spend alerts (Today › Spend) */
+/* Spend alerts (Costs tab) */
 .spend-alerts { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .spend-alert { border-left: 3px solid var(--warn); padding: 4px 8px; background: var(--chip); border-radius: 4px; font-size: 13px; }
 .spend-alert.over { border-left-color: var(--danger); }
@@ -469,10 +459,8 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
 .cv-status { border-radius: var(--radius); }
 .send-error { border-radius: 10px; }
 
-/* Today: a calmer grid */
-.today-grid { gap: 14px; }
-.today-card h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-.today-view, #view-sessions, #view-costs, #view-connectors { max-width: 1180px; margin: 0 auto; }
+/* Calmer page widths */
+#view-sessions, #view-costs, #view-connectors { max-width: 1180px; margin: 0 auto; }
 
 /* Sessions: the rarely used controls sit behind "More controls" */
 .more-ctl { position: relative; }
@@ -526,10 +514,6 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
   table.sessions th:nth-child(5), table.sessions td:nth-child(5),
   table.sessions th:nth-child(7), table.sessions td:nth-child(7) { display: none; }
   .row-head h2 { font-size: 17px; }
-  .today-grid { grid-template-columns: minmax(0, 1fr); }
-  .today-grid > *, main > section { min-width: 0; }
-  .today-spend { overflow-x: auto; }
-  .today-spend th, .today-spend td { padding: 4px 4px; font-size: 13px; }
   .proj-btn > span[aria-hidden] { display: none; }
   #cv-new { font-size: 0; padding: 4px 10px; }
   #cv-new::before { content: "+ New"; font-size: 12.5px; }

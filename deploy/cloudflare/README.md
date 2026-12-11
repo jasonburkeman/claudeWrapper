@@ -125,7 +125,7 @@ npx tsx src\cli.ts sync --dry-run    # prints what would be sent; sends nothing
 npx tsx src\cli.ts sync              # sends once; should say "sent N sessions"
 ```
 
-The settings go to `%USERPROFILE%\.claudewrapper\sync.json`, readable only by your Windows user. Open **Today** on the dashboard: *Outside the wrapper* now says "PC sessions from <your PC>, sent …".
+The settings go to `%USERPROFILE%\.claudewrapper\sync.json`, readable only by your Windows user. Open a project in the **Sessions** tab on the dashboard: *Elsewhere* now lists the PC's Claude Code and Cowork sessions for that project.
 
 ### 4. Keep it running (every 10 minutes, starts at logon)
 

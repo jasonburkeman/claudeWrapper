@@ -19,7 +19,7 @@ import { paidLedgerPath } from "./agent/cli.js";
 import { OpenRouterAgentModel, readOpenRouterKey, type ChatModel } from "./agent/model.js";
 import { DEFAULT_CAPS, FileLedger, MemoryLedger, MoneyGuard } from "./agent/money.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
-import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, workBranch, type HostedConfig } from "./hosted.js";
+import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 import { demoTranscript, readTranscript, type ReadTranscript } from "./transcript.js";
 import { branchItems, claudeCodeItems, coworkItems, demoOutside, scanCowork, type CoworkSession, type OutsideItem } from "./outside.js";
@@ -129,30 +129,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     return info;
   };
 
-  // Today view: cw/ branches per project, from GitHub. Cached so opening Today doesn't hit GitHub every time.
-  let branchCache: { at: number; data: unknown } | null = null;
-  const BRANCH_TTL_MS = 3 * 60_000;
-  const workBranches = async () => {
-    const projects = manager.listProjects();
-    const sessions = manager.listSessions();
-    const results = await Promise.all(projects.map(async (p) => {
-      if (!p.repo) return { projectId: p.id, repo: null, branches: [], error: null, prsKnown: true };
-      const own = sessions.filter((s) => s.projectId === p.id);
-      const known = own.map((s) => workBranch(s.id));
-      try {
-        const r = await withTimeout(github.workBranches(p.repo, known), 25_000, "GitHub didn't answer in 25 s");
-        return { projectId: p.id, ...r, error: null,
-          branches: r.branches.map((b) => {
-            const s = own.find((x) => workBranch(x.id) === b.name);
-            return { ...b, sessionId: s?.id ?? null, sessionTitle: s?.title ?? null };
-          }) };
-      } catch (e) {
-        return { projectId: p.id, repo: p.repo, branches: [], prsKnown: true, error: e instanceof Error ? e.message : String(e) };
-      }
-    }));
-    return { checkedAt: new Date().toISOString(), projects: results };
-  };
-
   // The wrapper's own Agent SDK sessions live in Claude Code's store too; don't offer them back as
   // "Claude Code sessions". A linked one (continued in place) is Bart's session: keep it listed,
   // pointing at the dashboard session that continues it.
@@ -164,6 +140,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     return { own, continuedIn };
   };
 
+  const BRANCH_TTL_MS = 3 * 60_000;
   // Work outside the dashboard: GitHub branches (everywhere), plus Claude Code and Cowork sessions on
   // this computer (local) or as last sent by `cw sync` from the PC (hosted). See src/outside.ts.
   let outsideGhCache: { at: number; items: OutsideItem[]; errors: { projectId: string; error: string }[]; prsKnown: boolean } | null = null;
@@ -435,19 +412,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     // GET /api/alerts : caps at 80% or more (agent per-chat and per-day caps, project budgets, hosted cap)
     if (req.method === "GET" && path === "/api/alerts") {
       return send(res, 200, { alerts: manager.alerts() });
-    }
-    // ---------- Today view ----------
-    // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
-    if (req.method === "GET" && path === "/api/today") {
-      const tz = Number(url.searchParams.get("tz") ?? 0);
-      return send(res, 200, manager.today(Number.isFinite(tz) && Math.abs(tz) <= 14 * 60 ? tz : 0));
-    }
-    // GET /api/today/branches[?fresh=1] : cw/ branches ahead of the default branch, per project (GitHub, read-only)
-    if (req.method === "GET" && path === "/api/today/branches") {
-      if (url.searchParams.get("fresh") === "1" || !branchCache || Date.now() - branchCache.at > BRANCH_TTL_MS) {
-        branchCache = { at: Date.now(), data: await workBranches() };
-      }
-      return send(res, 200, branchCache.data);
     }
 
     // GET /api/outside[?fresh=1] : sessions and branches from outside the dashboard (read-only)
