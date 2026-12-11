@@ -49,18 +49,6 @@
   <div id="hosted-note" class="hosted-note hidden" role="note"></div>
 
   <div class="layout">
-    <aside class="sidebar">
-      <div class="side-head">
-        <h2>Projects</h2>
-        <div class="row-actions">
-          <button id="import-projects" class="btn small" title="Find projects you've used with Claude Code on this computer">Import</button>
-          <button id="new-project" class="btn small">+ New</button>
-        </div>
-      </div>
-      <ul id="project-list" class="project-list"></ul>
-      <section id="policy" class="policy card hidden"></section>
-    </aside>
-
     <main id="main">
       <section id="view-chat" class="chat-view">
         <div class="cv-head">
@@ -212,10 +200,11 @@
         <div class="row-head">
           <div>
             <h2>Settings</h2>
-            <div class="muted small-text">Connect GitHub and other models. Per-project settings (budget, highest model) are under Project settings, beside the project list.</div>
+            <div class="muted small-text">Settings for the project picked at the top (budget, highest model), then GitHub and other models.</div>
           </div>
           <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
         </div>
+        <section id="policy" class="policy card hidden"></section>
         <div id="connectors"></div>
       </section>
 

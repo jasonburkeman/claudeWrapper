@@ -110,8 +110,8 @@ The app reads the OpenRouter key at start-up and removes it from its own environ
 ## Add projects
 
 In the web app:
-- **Import:** pick a folder you've already used with Claude Code.
-- **+ New:** enter a name and an existing folder (for example `<your projects folder>/my-app`).
+- **Project ▾ at the top:** pick a folder you've already used with Claude Code.
+- **+ Add a folder… (in that menu):** enter a name and an existing folder (for example `<your projects folder>/my-app`).
 - **Connectors tab:** paste a GitHub token to list your repos, then **Clone & add**. Existing folders are never overwritten.
 
 Then click **+ New session**, type at the bottom and press Enter. Claude works inside that project's folder and can edit files and run commands there, so only add folders you're happy for it to change. Use git so you can review and undo.
