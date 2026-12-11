@@ -112,7 +112,7 @@ function render() {
   $("account").classList.toggle("hidden", st.mode !== "hosted");
   // Hosted runs in the cloud and can't see the user's computer: hide the controls that scan or add
   // local folders. Repos come in from Settings > Clone & add instead.
-  for (const id of ["import-projects", "new-project", "picker-new", "picker-roots", "picker-details", "picker-rescan"]) $(id).classList.toggle("hidden", st.mode === "hosted");
+  for (const id of ["picker-new", "picker-roots", "picker-details", "picker-rescan"]) $(id).classList.toggle("hidden", st.mode === "hosted");
   if (st.mode === "hosted") {
     $("account-email").textContent = st.hosted?.user ?? "";
     $("account-email").title = st.hosted?.user ? `Signed in as ${st.hosted.user}` : "";
@@ -409,7 +409,7 @@ function showScanDetails(rep, error) {
 }
 
 $("picker-roots").onclick = () => { closePicker(); rootsDialog(); };
-$("picker-new").onclick = () => { closePicker(); $("new-project").click(); };
+$("picker-new").onclick = () => { closePicker(); newProject(); };
 
 function renderPickerLabel() {
   const p = S.state.projects.find((x) => x.id === S.projectId);
@@ -419,22 +419,6 @@ function renderPickerLabel() {
 
 function renderProjects() {
   renderPickerLabel();
-  const ul = $("project-list");
-  ul.replaceChildren();
-  for (const p of S.state.projects) {
-    const sp = S.state.spend.byProject[p.id]?.total ?? 0;
-    const budget = p.policy.budgetUSD;
-    const ratio = budget ? Math.min(sp / budget, 1) : 0;
-    const running = S.state.sessions.some((x) => x.projectId === p.id && x.status === "running");
-    ul.append(h("li", { class: p.id === S.projectId ? "active" : "", onclick: () => chooseProject(p.id) },
-      h("div", { class: "pname" }, h("span", { class: `pdot ${running ? "running" : ""}`, title: running ? "Claude is working here" : "" }), p.name),
-      h("div", { class: "muted small-text" }, `${usd(sp)}${budget ? ` of ${usd(budget)} budget` : ""} · ${p.path || "no path"}`),
-      budget ? h("div", { class: `bar ${sp > budget ? "over" : ""}` }, h("span", { style: `width:${ratio * 100}%` })) : null,
-    ));
-  }
-  if (!S.state.projects.length) ul.append(h("li", { class: "muted empty-help" }, window.CW.mode === "hosted"
-    ? "No projects yet. Open Settings and click Clone & add on a repo."
-    : "No projects yet. Click Import to bring in folders you've used with Claude Code, or + New to add a folder."));
 }
 
 function renderPolicy() {
@@ -468,7 +452,7 @@ function renderPolicy() {
     );
   }).catch(() => { /* older server */ });
   let open = false;
-  try { open = localStorage.getItem("cw.policyOpen") === "1"; } catch { /* ignore */ }
+  try { open = localStorage.getItem("cw.policyOpen") !== "0"; } catch { /* ignore */ }
   const det = h("details", { open: open ? "" : null, ontoggle: (e) => { try { localStorage.setItem("cw.policyOpen", e.target.open ? "1" : "0"); } catch { /* ignore */ } } },
     h("summary", { title: `Settings for ${p.name}` }, h("h4", { class: "inline" }, "Project settings")));
   box.replaceChildren(det);
@@ -788,40 +772,7 @@ function dialog(title, fields) {
   });
 }
 
-$("import-projects").onclick = () => guard(async () => {
-  const d = $("dlg");
-  $("dlg-title").textContent = "Import from Claude Code";
-  $("dlg-ok").classList.add("hidden");
-  const list = h("ul", { class: "import-list" }, h("li", { class: "muted" }, "Looking for Claude Code projects on this computer…"));
-  $("dlg-body").replaceChildren(h("p", { class: "muted small-text" }, "Folders where you've used Claude Code. Adding one doesn't change anything in Claude Code."), list);
-  d.onclose = () => { $("dlg-ok").classList.remove("hidden"); refresh(); };
-  d.showModal();
-  const r = await api("GET", "/api/discover");
-  list.replaceChildren();
-  if (r.error) list.append(h("li", { class: "muted" }, `Couldn't read Claude Code sessions: ${r.error}`));
-  if (!r.projects.length && !r.error) list.append(h("li", { class: "muted" }, "No Claude Code sessions found in your user folder (.claude\\projects). Use + New to add a folder instead."));
-  list.after(h("p", { class: "small-text" }, h("button", { class: "btn small", onclick: () => { d.close(); showScanDetails(r.report, r.error); } }, "Scan details")));
-  for (const p of r.projects) {
-    const gone = p.exists === false;
-    const btn = p.projectId
-      ? h("button", { class: "btn small", onclick: () => { d.close(); chooseProject(p.projectId); } }, "Open")
-      : h("button", { class: "btn small primary", onclick: () => guard(async () => {
-          const res = await api("POST", "/api/import", { path: p.path, name: p.name });
-          p.projectId = res.project.id;
-          S.found = null;
-          chooseProject(res.project.id);
-          btn.textContent = "Added ✓";
-          btn.disabled = true;
-        }) }, "Add");
-    if (gone && !p.projectId && window.CW.mode !== "demo") { btn.disabled = true; btn.title = "Folder no longer exists"; }
-    list.append(h("li", {},
-      h("div", { class: "ip" }, h("div", { class: "pname" }, p.name), h("div", { class: "muted small-text" }, p.path), h("div", { class: "muted small-text" }, gone ? "Folder no longer exists on this computer" : p.sessionCount ? `${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"} · last used ${ago(p.lastModified)}` : "Opened in Claude Code; no saved sessions left")),
-      btn,
-    ));
-  }
-});
-
-$("new-project").onclick = () => guard(async () => {
+const newProject = () => guard(async () => {
   const v = await projectDialog();
   if (!v) return;
   const p = await api("POST", "/api/projects", v);
@@ -1116,7 +1067,7 @@ function renderChatView() {
   renderFeed();
   markChatSeen();
   const n = st.projects.length;
-  $("cv-hint").textContent = !n ? "Add a project first (Settings › Clone & add, or + New on the left)."
+  $("cv-hint").textContent = !n ? "Add a project first (Settings › Clone & add, or + Add a folder in the project menu at the top)."
     : p ? `To ${p.name}${running ? " (busy: @ another project to use it meanwhile)" : ""} · type @ to switch project`
     : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
 }

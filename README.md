@@ -24,7 +24,7 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."     # or set it once with: setx ANTHROPIC_
 npm run live
 ```
 Then in the browser:
-1. **Add a project.** Either click **Import** to pick a folder you've already used with Claude Code, or click **+ New** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist.
+1. **Add a project.** Click **Project ▾** at the top: it lists folders you've already used with Claude Code, or click **+ Add a folder…** and enter a name and folder (for example `C:\dev\my-app`). The folder must exist. Per-project settings (budget, highest model) are at the top of the Settings tab.
 2. **Start a session.** Pick the project in the Chat tab, type in the box at the bottom and press Enter (or use **+ New session** on the Sessions tab). Each message is routed to Haiku, Sonnet, Opus or Fable, and Claude works inside the project folder.
 3. **Or continue an old Claude Code session.** Under "Claude Code sessions in this folder", click **Continue here**. Its earlier messages are shown and it stays the same conversation: what you send in the wrapper also shows in Claude Code (`claude --resume`), and anything you add there is pulled in the next time you open it here. Don't send from both at once. This works in the PC version only; the hosted dashboard shows titles from `cw sync` but never the chat text. Cowork tasks are listed but can't be continued here (Cowork keeps the conversation inside the desktop app's sandbox).
 4. **Steer it** with the buttons above the chat: Force stop, Switch… (shows the cost first), Set pin, Sub-session…, Override floor.

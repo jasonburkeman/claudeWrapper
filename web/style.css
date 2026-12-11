@@ -58,21 +58,12 @@ h4 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
 .tab.active { color: var(--text); border-color: var(--border); background: var(--chip); }
 #total-spend { margin-left: auto; }
 
-.layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 52px); }
-.sidebar { border-right: 1px solid var(--border); padding: 16px; background: var(--panel); }
+.layout { display: flex; flex-direction: column; min-height: calc(100vh - 52px); }
+.layout > main { flex: 1; }
 main { padding: 16px; min-width: 0; }
-@media (max-width: 800px) {
-  .layout { grid-template-columns: 1fr; }
-  .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
-}
 
-.side-head, .row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .row-actions { display: flex; gap: 8px; }
-.project-list { list-style: none; margin: 0 0 16px; padding: 0; }
-.project-list li { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px; }
-.project-list li:hover { background: var(--chip); }
-.project-list li.active { background: var(--chip); outline: 1px solid var(--border); }
-.project-list .pname { font-weight: 600; }
 .bar { height: 4px; background: var(--border); border-radius: 2px; margin-top: 6px; overflow: hidden; }
 .bar > span { display: block; height: 100%; background: var(--accent); }
 .bar.over > span { background: var(--danger); }
@@ -404,22 +395,13 @@ th { text-transform: none; }
 .tier.t3 { --t-c: var(--t3); background: color-mix(in srgb, var(--t3) 14%, transparent); }
 .tier.ext { --t-c: var(--muted); background: var(--chip); }
 
-/* Sidebar: just names, quieter */
-.layout { grid-template-columns: 236px 1fr; min-height: 0; }
-.sidebar { padding: 14px 10px; background: transparent; }
-.side-head { padding: 0 6px; }
-.side-head h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
-.project-list li { padding: 7px 10px; margin-bottom: 2px; }
-.project-list li.active { background: var(--panel); outline: none; box-shadow: var(--shadow), 0 0 0 1px var(--border); }
-.project-list .pname { font-weight: 550; }
-.project-list .muted.small-text { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.policy { box-shadow: none; background: transparent; border-style: dashed; }
+.layout { min-height: 0; }
+.policy { box-shadow: none; background: transparent; border-style: dashed; max-width: 560px; margin-bottom: 16px; }
 main { padding: 16px 20px; }
 
 /* Chat: one centred column, no box around the conversation */
 body.in-chat { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 body.in-chat .layout { flex: 1; min-height: 0; }
-body.in-chat .sidebar { overflow-y: auto; }
 body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: column; padding-bottom: 10px; }
 .chat-view { max-width: 860px; width: 100%; margin: 0 auto; gap: 6px; }
 .cv-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
@@ -483,16 +465,13 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
   .work-status { margin-left: auto; }
   body.in-chat .work-status { display: none; }
   /* Tabs become a bottom bar, thumb-reachable */
-  .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; border-radius: 0; display: grid; grid-template-columns: repeat(5, 1fr);
+  .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; border-radius: 0; display: grid; grid-template-columns: repeat(4, 1fr);
     background: var(--panel); border-top: 1px solid var(--border); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
   .tab { padding: 10px 2px; font-size: 13px; text-align: center; position: relative; }
   .tab.active { box-shadow: none; background: var(--chip); color: var(--accent); }
   .tab .tab-count { position: absolute; top: 2px; right: 10%; margin: 0; }
-  /* The project list lives in the picker on phones; project settings show under Settings */
+  
   .layout { grid-template-columns: 1fr; display: flex; flex-direction: column; }
-  .sidebar { display: none; border: none; }
-  body.view-connectors .sidebar { display: block; order: 2; padding: 0 14px 14px; }
-  body.view-connectors .project-list { display: none; }
   main { padding: 12px 12px; }
   body.in-chat main { padding: 0 10px 8px; }
   .cv-head { padding: 8px 0; position: sticky; top: 0; }
