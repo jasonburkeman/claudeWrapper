@@ -167,7 +167,7 @@ export interface SessionRecord {
   effortPin?: Effort | null;
   /** While a turn runs: what Claude is doing now, for the "thinking…" indicator. Not saved. */
   progress?: { phase: string; detail: string; since: string } | null;
-  /** Today view: messages[0..seenUpTo) have been seen by the user. Anything after a finished turn is "waiting". */
+  /** messages[0..seenUpTo) have been seen by the user. Anything after a finished turn is "waiting". */
   seenUpTo?: number;
   /** Chat with a non-Claude model (plain chat, no tools). null/absent = Claude. */
   external?: { model: string; label: string; agent?: boolean } | null;
@@ -177,26 +177,9 @@ export interface SessionRecord {
   claudeMissedFrom?: number | null;
 }
 
-/** What a session needs from the user, for the Today view. */
+/** What a session needs from the user (an unread reply or a stop notice). */
 export type Attention = { kind: "reply" | "stopped"; at: string; preview: string } | null;
 
-export interface TodayItem {
-  sessionId: string;
-  projectId: string;
-  title: string;
-  kind: "reply" | "stopped" | "running";
-  at: string;
-  preview: string;
-  costUSD: number;
-}
-
-export interface TodaySpend { today: number; month: number; total: number; budgetUSD: number }
-
-export interface Today {
-  generatedAt: string;
-  items: TodayItem[];
-  spend: { byProject: Record<string, TodaySpend>; today: number; month: number; total: number };
-}
 
 export interface UiState {
   /** Project chosen in the picker last time, restored on the next start. */
@@ -273,7 +256,7 @@ export class SessionManager extends EventEmitter {
       chatSessions: data.ui.chatSessions && typeof data.ui.chatSessions === "object" ? { ...data.ui.chatSessions } : {},
     };
     for (const s of data.sessions) {
-      // Sessions saved before the Today view existed: count their history as already seen.
+      // Sessions saved before read tracking existed: count their history as already seen.
       s.seenUpTo = Math.min(typeof s.seenUpTo === "number" ? s.seenUpTo : s.messages.length, s.messages.length);
       if (s.status === "running") {
         // A restart (deploy, crash, container sleep) ends running turns. Say so in the chat, or the
@@ -1372,7 +1355,7 @@ export class SessionManager extends EventEmitter {
     return child;
   }
 
-  // ---------- Today view ----------
+  // ---------- PC sync and read state ----------
 
   /** The PC's latest session list (from `cw sync`). */
   synced(): SyncSnapshot | null {
@@ -1397,7 +1380,7 @@ export class SessionManager extends EventEmitter {
     return null;
   }
 
-  /** Mark everything in the session as seen (opened it, or "Done" on the Today view). */
+  /** Mark everything in the session as seen (opened it in Chat or Sessions). */
   markSeen(sessionId: string): SessionRecord {
     const s = this.session(sessionId);
     if (s.seenUpTo !== s.messages.length) {
@@ -1407,41 +1390,6 @@ export class SessionManager extends EventEmitter {
     return s;
   }
 
-  /**
-   * Everything that needs the user across projects, plus spend. tzOffsetMin is the browser's
-   * Date.getTimezoneOffset(), so "today" is the user's day, not UTC's. Month follows the UTC month
-   * like the hosted spending cap.
-   */
-  today(tzOffsetMin = 0): Today {
-    const now = Date.now();
-    const local = new Date(now - tzOffsetMin * 60_000);
-    const dayStart = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) + tzOffsetMin * 60_000;
-    const month = new Date(now).toISOString().slice(0, 7);
-    const items: TodayItem[] = [];
-    const byProject: Record<string, TodaySpend> = {};
-    for (const p of this.projects.values()) byProject[p.id] = { today: 0, month: 0, total: 0, budgetUSD: p.policy.budgetUSD };
-    let today = 0, monthTotal = 0, total = 0;
-    for (const s of this.sessions.values()) {
-      const sp = byProject[s.projectId];
-      if (!sp) continue;
-      for (const t of s.turns) {
-        sp.total += t.costUSD; total += t.costUSD;
-        if (t.at.startsWith(month)) { sp.month += t.costUSD; monthTotal += t.costUSD; }
-        if (Date.parse(t.at) >= dayStart) { sp.today += t.costUSD; today += t.costUSD; }
-      }
-      if (s.parentId) continue; // sub-sessions post their result back to the parent
-      const base = { sessionId: s.id, projectId: s.projectId, title: s.title, costUSD: s.costUSD };
-      if (s.status === "running") {
-        const lastUser = [...s.messages].reverse().find((m) => m.role === "user");
-        items.push({ ...base, kind: "running", at: s.progress?.since ?? lastUser?.at ?? s.createdAt, preview: preview(lastUser?.text ?? "") });
-        continue;
-      }
-      const a = this.attention(s);
-      if (a) items.push({ ...base, ...a });
-    }
-    items.sort((x, y) => y.at.localeCompare(x.at));
-    return { generatedAt: new Date(now).toISOString(), items, spend: { byProject, today, month: monthTotal, total } };
-  }
 
   // ---------- spend ----------
 
@@ -1494,7 +1442,7 @@ export class SessionManager extends EventEmitter {
     return uses;
   }
 
-  /** Alerts in effect right now, for the Today view. */
+  /** Alerts in effect right now, for the Costs tab. */
   alerts(): Alert[] {
     return currentAlerts(this.capUses()).sort((a, b) => b.fraction - a.fraction);
   }

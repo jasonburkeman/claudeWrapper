@@ -23,8 +23,6 @@
   const STEPS = [
     { at: [".brand"], title: "What this app does",
       text: "You chat with Claude about one of your project folders, and Claude can read and change the code there. For every message, the app picks the cheapest Claude model that can do the job well, so you don't have to." },
-    { at: [".tab[data-view=today]"], title: "Today: what needs you",
-      text: "The app opens here. It lists replies you haven't read yet, sessions that stopped, cw/ branches on GitHub waiting to be merged, work you did outside the dashboard (Claude Code, Claude Code on the web, Cowork), and what you've spent today and this month in every project. Open in chat jumps to that conversation." },
     { at: ["#cv-msg", "#picker-btn"], title: "1. One chat for every project",
       text: "Type @ and a project name, then your task, for example \"@orchaestra fix the printer timeout\". Your next messages stay on that project until you @ another one. Each project keeps its own conversation with Claude underneath." },
     { at: ["#cv-project", "#picker-btn"], title: "2. Or switch by hand",
@@ -89,8 +87,7 @@
 
   // Plain-language glossary, shown in the Help dialog.
   const GLOSSARY = [
-    ["Today", "The home screen. Needs you: replies you haven't opened yet and sessions that stopped. A reply counts as read once you open it, see it in the Chat tab, or press Done. Branches to merge: cw/ branches on GitHub with commits your main branch doesn't have yet (hosted dashboard, or projects cloned from Settings)."],
-    ["Outside the wrapper", "Work you did without the dashboard. Claude Code on the web: claude/ branches on GitHub. Pushed branch: any other branch pushed to GitHub, for example from Claude Code on your PC. Claude Code and Cowork: sessions on your PC (last 7 days), matched to a project by folder. The dashboard can't see chats on claude.ai, and can't read Claude Code or Cowork conversations themselves, only their titles."],
+    ["Elsewhere", "Work you did without the dashboard, listed per project in the Sessions tab. Claude Code on the web: claude/ branches on GitHub. Pushed branch: any other branch pushed to GitHub, for example from Claude Code on your PC. Claude Code and Cowork: sessions on your PC (last 7 days), matched to a project by folder. The dashboard can't see chats on claude.ai, and can't read Claude Code or Cowork conversations themselves, only their titles."],
     ["PC sync", "The hosted dashboard runs in the cloud, so it can't read your PC. On the PC, run  cw sync --setup  once (dashboard address plus a Cloudflare Access service token), then  cw sync --every 10  at logon. It sends session titles, folders and times only, never the chats. See deploy/cloudflare/README.md, section PC sync."],
     ["Auto (router decides)", "For each message the app picks the model and effort. Simple asks go to Haiku (cheapest), normal work to Sonnet, hard problems to Opus or Fable. It only switches between messages, never in the middle of one."],
     ["Security and database work", "Anything that looks like security or database schema changes always gets Opus or better for the rest of that session. You can lift this per session, and that is logged."],

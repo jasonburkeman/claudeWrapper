@@ -168,7 +168,7 @@ Options: `--max-steps N`, `--cap-session USD`, `--cap-day USD`, `--max-tier 0-3`
 
 ## Costs tab
 
-Spend today, this month and all time; spend per day (7, 30 or 90 days); per project, model and kind of work; and "Saved vs Fable", an estimate of what the same work would have cost on the top model. On a subscription login, Claude amounts are list-price *value*, not charges. The **Today** screen also shows what needs you, branches to merge, and spend against budgets.
+Spend today, this month and all time; spend per day (7, 30 or 90 days); per project, model and kind of work; and "Saved vs Fable", an estimate of what the same work would have cost on the top model. On a subscription login, Claude amounts are list-price *value*, not charges. Caps at 80% or more are listed at the top.
 
 ## Settings (per project)
 

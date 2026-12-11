@@ -13,13 +13,13 @@ function pageTop() {
   window.scrollTo(0, 0);
   requestAnimationFrame(() => { window.scrollTo(0, 0); requestAnimationFrame(() => window.scrollTo(0, 0)); });
 }
-// Home screen: open on Today unless the dashboard was in use in the last 30 minutes (then reopen that tab).
+// Home screen: open on Chat unless the dashboard was in use in the last 30 minutes (then reopen that tab).
 function initialView() {
   try {
     const v = localStorage.getItem("cw.view");
     const at = Number(localStorage.getItem("cw.viewAt") || 0);
-    return v && Date.now() - at < 30 * 60_000 ? v : "today";
-  } catch { return "today"; }
+    return v && v !== "today" && Date.now() - at < 30 * 60_000 ? v : "chat";
+  } catch { return "chat"; }
 }
 function touchView() { try { localStorage.setItem("cw.viewAt", String(Date.now())); } catch { /* ignore */ } }
 function storedProject() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
@@ -75,17 +75,13 @@ async function guard(fn) {
 
 // ---------- data ----------
 async function refresh() {
-  const wasRunning = new Set((S.state?.sessions ?? []).filter((x) => x.status === "running").map((x) => x.id));
   S.state = await api("GET", "/api/state");
-  // A turn just finished: on the hosted dashboard it may have pushed a cw/ branch, so check GitHub again.
-  if (S.view === "today" && S.state.mode === "hosted" && S.state.sessions.some((x) => wasRunning.has(x.id) && x.status !== "running")) loadBranches(true);
   if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) {
     const remembered = [S.state.ui?.lastProjectId, storedProject()].find((id) => id && S.state.projects.some((p) => p.id === id));
     S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
   }
   if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
   if (S.view === "chat") await loadFeed();
-  if (S.view === "today") await loadToday();
   render();
 }
 
@@ -124,18 +120,15 @@ function render() {
   $("total-spend").textContent = `${usd(st.spend.total)} spent`;
   renderWorkStatus();
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
-  $("view-today").classList.toggle("hidden", S.view !== "today");
-  renderTodayCount();
   $("view-sessions").classList.toggle("hidden", S.view !== "sessions");
   $("view-chat").classList.toggle("hidden", S.view !== "chat");
   document.body.classList.toggle("in-chat", S.view === "chat");
-  for (const v of ["today", "chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
+  for (const v of ["chat", "sessions", "costs", "connectors"]) document.body.classList.toggle(`view-${v}`, S.view === v);
   $("view-costs").classList.toggle("hidden", S.view !== "costs");
   $("view-connectors").classList.toggle("hidden", S.view !== "connectors");
   renderProjects();
   renderPolicy();
   if (S.view === "chat") renderChatView();
-  else if (S.view === "today") renderToday();
   else if (S.view === "sessions") { renderSessions(); renderSession(); }
   else if (S.view === "costs") renderCosts();
   else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
@@ -703,7 +696,9 @@ async function loadCosts() {
   if (S.costsLoading) return;
   S.costsLoading = true;
   try {
-    S.costs = await api("GET", `/api/costs?tz=${tzOffset()}&days=${S.costDays || 30}`);
+    const [costs, al] = await Promise.all([api("GET", `/api/costs?tz=${tzOffset()}&days=${S.costDays || 30}`), api("GET", "/api/alerts").catch(() => ({ alerts: [] }))]);
+    S.costs = costs;
+    S.alerts = al.alerts;
     S.costsAt = Date.now();
   } finally { S.costsLoading = false; }
   if (S.view === "costs") renderCosts();
@@ -754,8 +749,11 @@ function renderCosts() {
     "Prompt cache: Claude Code caches Claude's prompts itself. For other models the app keeps each chat on one OpenRouter provider and keeps the start of the history steady, so the provider's cache gets hits.",
     t.turnsWithoutTokens ? `${t.turnsWithoutTokens} agent-mode turns have no token counts and are left out of the savings.` : "",
   ].filter(Boolean);
+  // Caps at 80% or more (agent mode per chat and per day, project budgets, the hosted monthly cap).
+  const alerts = S.alerts?.length ? h("ul", { class: "spend-alerts" },
+    ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))) : "";
   box.replaceChildren(h("div", { class: "costs-view" },
-    tiles, chart,
+    alerts, tiles, chart,
     h("div", { class: "cost-tables" },
       table("By project", "Project", Object.entries(c.byProject).map(([id, b]) => [projName(id), b, () => { S.view = "sessions"; S.projectId = id; render(); }])),
       table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
@@ -1064,7 +1062,6 @@ function setView(v) {
   try { localStorage.setItem("cw.view", v); } catch { /* ignore */ }
   touchView();
   if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
-  if (v === "today") { loadToday().then(render).catch((e) => toast(e.message)); loadBranches(false); }
   if (v === "sessions" && !S.outside) loadOutside(false);
   render();
 }
@@ -1440,8 +1437,7 @@ async function loadOutside(fresh) {
   try { S.outside = await api("GET", `/api/outside${fresh ? "?fresh=1" : ""}`); }
   catch (e) { S.outsideError = e.message; }
   finally { S.outsideLoading = false; }
-  if (S.view === "today") renderToday();
-  else if (S.view === "sessions") { const p = S.state?.projects.find((x) => x.id === S.projectId); if (p) renderOutsideProject(p); }
+  if (S.view === "sessions") { const p = S.state?.projects.find((x) => x.id === S.projectId); if (p) renderOutsideProject(p); }
 }
 function srcChip(src) { const [label, title] = SRC[src] ?? [src, ""]; return h("span", { class: `src src-${src}`, title }, label); }
 function outsideRow(x, showProject) {
@@ -1481,38 +1477,6 @@ function outsideRow(x, showProject) {
     h("div", { class: "muted small-text" }, ...metaKids),
     actions.length ? h("div", { class: "row-actions" }, ...actions) : null);
 }
-function outsideNote(o) {
-  const parts = [];
-  if (o.pc.mode === "synced") parts.push(`PC sessions from ${o.pc.device}, sent ${ago(Date.parse(o.pc.syncedAt))}.`);
-  else if (o.pc.mode === "none") parts.push("Claude Code and Cowork sessions on your PC show here once  cw sync  runs on it (see Help › PC sync).");
-  else if (o.pc.coworkFound === false) parts.push("No Cowork sessions folder found on this computer.");
-  if (o.pc.error) parts.push(`Couldn't read Claude Code sessions: ${o.pc.error}.`);
-  for (const e of o.github.errors) parts.push(`${projName(e.projectId)}: ${e.error}.`);
-  if (!o.github.prsKnown) parts.push("PR status needs the token's Pull requests: Read permission.");
-  parts.push(`GitHub checked ${ago(Date.parse(o.checkedAt))}.`);
-  return h("p", { class: "muted small-text" }, parts.join(" "));
-}
-function renderTodayOutside(projectIds) {
-  const box = $("today-outside");
-  if (!S.outside) { box.replaceChildren(h("p", { class: "today-empty" }, S.outsideError ? `Couldn't check: ${S.outsideError}` : "Checking GitHub and this computer…")); $("outside-count").textContent = ""; return; }
-  const week = Date.now() - 7 * 86_400_000;
-  const all = S.outside.items.filter((x) => (!x.projectId || projectIds.has(x.projectId)) && (x.url || Date.parse(x.at) >= week));
-  const f = S.outsideFilter ?? "all";
-  const shown = all.filter((x) => f === "all" || (f === "github" ? x.url : f === "unmatched" ? !x.projectId : x.source === f));
-  $("outside-count").textContent = all.length ? `(${all.length})` : "";
-  const counts = { all: all.length, "claude-code": 0, cowork: 0, github: 0, unmatched: 0 };
-  for (const x of all) { if (x.url) counts.github++; else counts[x.source] = (counts[x.source] ?? 0) + 1; if (!x.projectId) counts.unmatched++; }
-  const filters = [["all", "All"], ["github", "GitHub branches"], ["claude-code", "Claude Code"], ["cowork", "Cowork"], ["unmatched", "No project"]]
-    .filter(([k]) => k === "all" || counts[k])
-    .map(([k, label]) => h("button", { class: `btn small${f === k ? " active" : ""}`, onclick: () => { S.outsideFilter = k; renderToday(); } }, `${label} ${counts[k]}`));
-  const LIMIT = S.outsideMore ? 200 : 12;
-  box.replaceChildren(
-    all.length > 3 ? h("div", { class: "outside-filter" }, ...filters) : "",
-    ...(shown.length ? shown.slice(0, LIMIT).map((x) => outsideRow(x, true)) : [h("p", { class: "today-empty" }, "Nothing outside the dashboard in the last week.")]),
-    shown.length > LIMIT ? h("button", { class: "btn small", onclick: () => { S.outsideMore = true; renderToday(); } }, `Show all ${shown.length}`) : "",
-    outsideNote(S.outside),
-    S.outsideLoading ? h("p", { class: "muted small-text" }, "Checking again…") : "");
-}
 function renderOutsideProject(p) {
   const box = $("outside-sessions");
   if (!p || !S.outside) { box.classList.add("hidden"); return; }
@@ -1524,27 +1488,9 @@ function renderOutsideProject(p) {
   $("outside-proj").replaceChildren(...items.slice(0, 50).map((x) => outsideRow(x, false)));
 }
 
-// ---------- Today (home screen) ----------
-// What needs you across every project: replies you haven't read, sessions that stopped, cw/ branches
-// on GitHub waiting to be merged, and spend. A reply counts as read once you open it here, in the
-// Chat tab (while the page is on screen) or in the Sessions tab, or press Done.
+// Read state: a reply counts as read once you open it in the Chat tab (while the page is on screen)
+// or in the Sessions tab.
 function tzOffset() { return new Date().getTimezoneOffset(); }
-async function loadToday() {
-  const [today, al] = await Promise.all([api("GET", `/api/today?tz=${tzOffset()}`), api("GET", "/api/alerts").catch(() => ({ alerts: [] }))]);
-  S.today = today;
-  S.alerts = al.alerts;
-}
-async function loadBranches(fresh) {
-  loadOutside(fresh);
-  if (S.branchesLoading) return;
-  S.branchesLoading = true;
-  S.branchesError = null;
-  if (S.view === "today") renderToday();
-  try { S.branches = await api("GET", `/api/today/branches${fresh ? "?fresh=1" : ""}`); }
-  catch (e) { S.branchesError = e.message; }
-  finally { S.branchesLoading = false; }
-  render();
-}
 const seenPosted = new Map(); // sessionId -> seenUpTo we already asked for, so re-renders don't repeat it
 function markSeen(id) {
   const s = S.state?.sessions.find((x) => x.id === id);
@@ -1563,15 +1509,6 @@ function markChatSeen() {
   }
 }
 document.addEventListener("visibilitychange", () => { if (S.state) { markChatSeen(); if (document.visibilityState === "visible") touchView(); } });
-function waitingCount() { return S.state ? S.state.sessions.filter((x) => x.attention && !x.parentId).length : 0; }
-function branchCount() { return S.branches ? S.branches.projects.reduce((n, p) => n + p.branches.length, 0) : 0; }
-function renderTodayCount() {
-  const n = waitingCount();
-  const el = $("today-count");
-  el.textContent = String(n);
-  el.title = `${n} repl${n === 1 ? "y" : "ies"} or notice${n === 1 ? "" : "s"} waiting for you`;
-  el.classList.toggle("hidden", n === 0);
-}
 async function openInChat(projectId, sessionId) {
   await api("POST", `/api/sessions/${sessionId}/chat`);
   markSeen(sessionId);
@@ -1580,112 +1517,6 @@ async function openInChat(projectId, sessionId) {
   await refresh();
   scrollFeed(true);
 }
-function renderToday() {
-  const st = S.state, t = S.today;
-  if (!st) return;
-  const projectIds = new Set(st.projects.map((p) => p.id));
-  const items = (t?.items ?? []).filter((x) => projectIds.has(x.projectId));
-  // The state (pushed live) is fresher than /api/today: drop items it says were read or finished.
-  const live = new Map(st.sessions.map((x) => [x.id, x]));
-  const waiting = items.filter((x) => x.kind !== "running" && live.get(x.sessionId)?.attention);
-  const running = st.sessions.filter((x) => x.status === "running" && !x.parentId);
-  const nBranches = branchCount();
-  $("today-title").textContent = `Today · ${new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}`;
-  const spendToday = t?.spend.today ?? 0;
-  $("today-summary").textContent = [
-    waiting.length ? `${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : "Nothing waiting on you",
-    S.branches ? `${nBranches} branch${nBranches === 1 ? "" : "es"} to merge` : null,
-    running.length ? `${running.length} running` : null,
-    `${usd(spendToday)} spent today`,
-  ].filter(Boolean).join(" · ");
-
-  // Needs you
-  $("today-waiting").replaceChildren(...(waiting.length ? waiting.map((x) => h("div", { class: `today-item ${x.kind}` },
-    h("div", { class: "ti-head" }, projTag(x.projectId), h("span", { class: "ti-title" }, x.title),
-      h("span", { class: "muted small-text" }, `${x.kind === "stopped" ? "stopped" : "replied"} ${ago(Date.parse(x.at))}`)),
-    h("div", { class: "ti-preview small-text" }, x.preview || "(no text)"),
-    h("div", { class: "row-actions" },
-      h("button", { class: "btn small primary", onclick: () => guard(() => openInChat(x.projectId, x.sessionId)) }, "Open in chat"),
-      h("button", { class: "btn small", title: "Mark as read without opening it", onclick: () => { markSeen(x.sessionId); renderToday(); renderTodayCount(); } }, "Done")),
-  )) : [h("p", { class: "today-empty" }, st.projects.length ? "All caught up. New replies show up here until you read them." : "No projects yet. Add one from Settings or the Projects list.")]));
-
-  // Working now
-  $("today-running").closest("section").classList.toggle("hidden", !running.length); // only shown while something runs
-  $("today-running").replaceChildren(...(running.length ? running.map((s) => h("div", { class: "today-item" },
-    h("div", { class: "ti-head" }, h("span", { class: "spinner", "aria-hidden": "true" }), projTag(s.projectId), h("span", { class: "ti-title" }, s.title)),
-    h("div", { class: "ti-preview small-text today-progress", "data-sid": s.id }, progressText(S.feedProgress?.[s.id] || s.progress || { phase: "thinking" })),
-    h("div", { class: "row-actions" }, h("button", { class: "btn small", onclick: () => guard(() => openInChat(s.projectId, s.id)) }, "Watch in chat")),
-  )) : [h("p", { class: "today-empty" }, "Nothing running.")]));
-
-  // Branches to merge
-  const bx = $("today-branches");
-  if (!S.branches) {
-    bx.replaceChildren(h("p", { class: "today-empty" }, S.branchesError ? `Couldn't check GitHub: ${S.branchesError}` : "Checking GitHub…"));
-  } else {
-    const rows = [];
-    const unlinked = [];
-    for (const pb of S.branches.projects) {
-      if (!projectIds.has(pb.projectId)) continue;
-      if (!pb.repo) { unlinked.push(projName(pb.projectId)); continue; }
-      if (pb.error) { rows.push(h("div", { class: "branch-proj" }, projTag(pb.projectId), " ", h("span", { class: "small-text", style: "color:var(--warn)" }, pb.error))); continue; }
-      if (!pb.branches.length) continue;
-      rows.push(h("div", { class: "branch-proj" },
-        h("div", { class: "ti-head" }, projTag(pb.projectId), h("span", { class: "muted small-text" }, `${pb.repo} → ${pb.defaultBranch}`)),
-        ...pb.branches.map((b) => h("div", { class: "today-item" },
-          h("div", { class: "ti-head" }, h("code", {}, b.name), b.sessionTitle ? h("span", {}, b.sessionTitle) : null),
-          h("div", { class: "muted small-text" },
-            `${b.aheadBy} commit${b.aheadBy === 1 ? "" : "s"} ahead`, b.behindBy ? `, ${b.behindBy} behind` : "",
-            b.lastCommitAt ? ` · last ${ago(Date.parse(b.lastCommitAt))}` : "",
-            b.pr ? ` · PR #${b.pr.number}${b.pr.draft ? " (draft)" : ""}` : pb.prsKnown ? " · no PR yet" : ""),
-          h("div", { class: "row-actions" },
-            h("a", { class: "btn small primary", href: b.url, target: "_blank", rel: "noopener noreferrer" }, b.pr ? "Review & merge on GitHub" : "Create PR on GitHub"),
-            b.sessionId ? h("button", { class: "btn small", onclick: () => guard(() => openInChat(pb.projectId, b.sessionId)) }, "Open chat") : null)))));
-    }
-    if (!rows.length) rows.push(h("p", { class: "today-empty" }, "No cw/ branches waiting. Everything Claude pushed is merged."));
-    rows.push(h("p", { class: "muted small-text" }, `Checked ${ago(Date.parse(S.branches.checkedAt))}.`,
-      unlinked.length ? ` Not linked to a GitHub repo: ${unlinked.join(", ")}.` : "",
-      S.branches.projects.some((p) => p.repo && !p.prsKnown) ? " PR status needs the token's Pull requests: Read permission." : ""));
-    if (S.branchesLoading) rows.push(h("p", { class: "muted small-text" }, "Checking again…"));
-    bx.replaceChildren(...rows);
-  }
-
-  renderTodayOutside(projectIds);
-
-  // Spend
-  const sp = t?.spend;
-  if (!sp) { $("today-spend").replaceChildren(h("p", { class: "today-empty" }, "Loading…")); return; }
-  const bar = (spent, budget) => {
-    if (!budget) return null;
-    const f = spent / budget;
-    return h("span", { class: `budget-bar ${f >= 1 ? "over" : f >= 0.8 ? "warn" : ""}`, title: `${usd(spent)} of ${usd(budget)} this month` }, h("span", { style: `width:${Math.min(100, f * 100).toFixed(1)}%` }));
-  };
-  const projRows = st.projects.map((p) => ({ p, v: sp.byProject[p.id] ?? { today: 0, month: 0, total: 0, budgetUSD: 0 } }))
-    .sort((a, b) => b.v.month - a.v.month || b.v.total - a.v.total);
-  const cap = st.hosted?.monthlyBudgetUSD;
-  $("today-spend").replaceChildren(h("div", { class: "today-spend" },
-    h("table", {},
-      h("thead", {}, h("tr", {}, h("th", {}, "Project"), h("th", {}, "Today"), h("th", {}, "This month"), h("th", {}, "All time"), h("th", {}, "Budget"))),
-      h("tbody", {}, ...projRows.map(({ p, v }) => h("tr", {},
-        h("td", {}, projTag(p.id)), h("td", {}, usd(v.today)), h("td", {}, usd(v.month), bar(v.month, v.budgetUSD)), h("td", {}, usd(v.total)),
-        h("td", { class: "muted" }, v.budgetUSD ? usd(v.budgetUSD) : "–")))),
-      h("tfoot", {}, h("tr", {}, h("td", {}, "All projects"), h("td", {}, usd(sp.today)), h("td", {}, usd(sp.month), cap ? bar(sp.month, cap) : null), h("td", {}, usd(sp.total)),
-        h("td", { class: "muted" }, cap ? `${usd(cap)} cap` : "–")))),
-    h("p", { class: "muted small-text" }, "Today is your local day. Month is the calendar month in UTC, the same one the budget cap uses.")));
-  // Caps at 80% or more: shown above the table, worst first.
-  if (S.alerts?.length) $("today-spend").prepend(h("ul", { class: "spend-alerts" },
-    ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))));
-}
-$("today-refresh").onclick = () => guard(async () => { await loadToday(); render(); await loadBranches(true); });
-// Keep "Working now" timers moving while Today is on screen.
-setInterval(() => {
-  if (S.view !== "today") return;
-  document.querySelectorAll("#today-running .today-progress").forEach((el) => {
-    const s = S.state?.sessions.find((x) => x.id === el.dataset.sid);
-    const p = S.feedProgress?.[el.dataset.sid] || s?.progress;
-    if (p) el.textContent = progressText(p);
-  });
-}, 1000);
-
 // ---------- live updates ----------
 let pending = false;
 function scheduleRefresh() {
@@ -1738,7 +1569,7 @@ function connect() {
   es.addEventListener("alert", (e) => {
     const d = JSON.parse(e.data);
     toast(d.text, 10_000);
-    if (S.view === "today") loadToday().then(render).catch(() => undefined);
+    if (S.view === "costs") loadCosts().catch(() => undefined);
   });
   es.addEventListener("progress", (e) => {
     const d = JSON.parse(e.data);
@@ -1768,7 +1599,7 @@ function connect() {
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
 }
 
-refresh().then(() => { connect(); if (S.view === "today") loadBranches(false); else loadOutside(false); }).catch((e) => toast(e.message));
+refresh().then(() => { connect(); loadOutside(false); }).catch((e) => toast(e.message));
 touchView();
 // Safety net: while anything shows as running, re-check with the server every 15 s.
 setInterval(() => {
