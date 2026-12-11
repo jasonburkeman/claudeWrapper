@@ -17,7 +17,6 @@
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AccessError, verifyAccessJwt } from "./access";
-import { IntelCache } from "../../src/intel";
 import { containerUrl, isSyncRequest, restartPhrase, sleepMinutes, TIMED_OUT, withTimeout } from "./forward";
 
 export interface Env {
@@ -92,9 +91,6 @@ export default {
         headers.set("x-cw-user", "cw sync");
       } else {
         headers.set("x-cw-user", who.email);
-        // IT news, vulnerabilities and alerts (public feeds): answered here, not by the container, so the
-        // container's egress stays limited to Anthropic and GitHub, and the page loads while it sleeps.
-        if (request.method === "GET" && url.pathname === "/api/intel") return await intelAnswer(url.searchParams.get("fresh") === "1");
       }
       return await env.DASH.getByName("main").fetch(new Request(request, { headers }));
     } catch (e) {
@@ -105,13 +101,6 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>;
-
-// One cached report per Worker isolate (15 min; "fresh" at most once a minute). Public data only.
-const intel = new IntelCache((u, init) => fetch(u, init));
-async function intelAnswer(fresh: boolean): Promise<Response> {
-  const report = await intel.get(fresh);
-  return new Response(JSON.stringify(report), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
-}
 
 const SECRET_NAMES = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "ALLOWED_EMAIL", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"] as const;
 

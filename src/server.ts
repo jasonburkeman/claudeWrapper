@@ -25,12 +25,6 @@ import { demoTranscript, readTranscript, type ReadTranscript } from "./transcrip
 import { branchItems, claudeCodeItems, coworkItems, demoOutside, scanCowork, type CoworkSession, type OutsideItem } from "./outside.js";
 import { syncedItems, validateSnapshot } from "./sync.js";
 import { DemoProvider, OpenRouter, type ExternalProvider } from "./providers.js";
-import { demoIntel, IntelCache, type Fetcher } from "./intel.js";
-import { OpsEngine } from "./ops/engine.js";
-import { OpsError } from "./ops/errors.js";
-import { DemoOpsProvider } from "./ops/demo.js";
-import { AgentProvider, loadOpsConfig } from "./ops/agent.js";
-import type { OpsProvider } from "./ops/types.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WEB = join(here, "..", "web");
@@ -53,10 +47,6 @@ export interface ServerOptions {
   hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
   /** Non-Claude models (tests). Default: demo models in demo mode, else OpenRouter if OPENROUTER_API_KEY is set. */
   external?: ExternalProvider | null;
-  /** Fetch used for the IT news/vulnerability feeds (tests). Default: global fetch (demo mode: sample data). */
-  intelFetch?: Fetcher;
-  /** Ops module (tests). Default: demo fleet only on hosted and in demo mode; on the PC, ~/.claudewrapper/ops.json. */
-  ops?: OpsEngine;
   /** Agent mode for non-Claude models (tests). Default: on for the PC with an OpenRouter key; off on hosted and in demo. */
   agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null;
 }
@@ -141,8 +131,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
   // Today view: cw/ branches per project, from GitHub. Cached so opening Today doesn't hit GitHub every time.
   let branchCache: { at: number; data: unknown } | null = null;
-  let intel: IntelCache | null = null;
-  const ops = opts.ops ?? buildOps(Boolean(hosted) || opts.demo, opts.storePath);
   const BRANCH_TTL_MS = 3 * 60_000;
   const workBranches = async () => {
     const projects = manager.listProjects();
@@ -233,7 +221,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
-      const status = e instanceof HttpError || e instanceof OpsError ? e.status : 500;
+      const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) console.error(e);
       send(res, status, { error: e instanceof Error ? e.message : String(e) });
     });
@@ -448,34 +436,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "GET" && path === "/api/alerts") {
       return send(res, 200, { alerts: manager.alerts() });
     }
-    // ---------- Command (IT news, vulnerabilities, alerts) ----------
-    // GET /api/intel[?fresh=1] : public security feeds, cached 15 min. On hosted, the Worker answers this
-    // route itself (the container can't reach these sites); this copy serves the PC and demo mode.
-    if (req.method === "GET" && path === "/api/intel") {
-      if (opts.demo && !opts.intelFetch) return send(res, 200, demoIntel());
-      intel ??= new IntelCache(opts.intelFetch ?? ((u, i) => fetch(u, i)));
-      return send(res, 200, await intel.get(url.searchParams.get("fresh") === "1"));
-    }
-    // ---------- Ops (sysadmin and network engineering), see src/ops/ ----------
-    // Hosted and demo mode load only the made-up demo fleet (OpsEngine refuses anything else there).
-    // GET /api/ops : fleet, actions, providers, capability map, recent audit log
-    if (req.method === "GET" && path === "/api/ops") {
-      return send(res, 200, { mode: hosted ? "hosted" : opts.demo ? "demo" : "live", ...(await ops.overview()) });
-    }
-    // POST /api/ops/preview {machineId, action, target?, params?} : the plan (steps, impact, back-out). Changes nothing.
-    if (req.method === "POST" && path === "/api/ops/preview") {
-      return send(res, 200, await ops.preview(body, opsUser(req, Boolean(hosted))));
-    }
-    // POST /api/ops/execute {planId, confirm?} : run a previewed plan (destructive: confirm must be the machine name)
-    if (req.method === "POST" && path === "/api/ops/execute") {
-      const r = await ops.execute(str(body.planId), str(body.confirm), opsUser(req, Boolean(hosted)));
-      broadcast("ops", { machineId: r.plan.machineId });
-      return send(res, 200, r);
-    }
-    // GET /api/ops/audit : last 500 entries, newest first
-    if (req.method === "GET" && path === "/api/ops/audit") {
-      return send(res, 200, { audit: ops.recentAudit(500) });
-    }
     // ---------- Today view ----------
     // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
     if (req.method === "GET" && path === "/api/today") {
@@ -623,23 +583,6 @@ function effortOrNull(v: unknown): Effort | null {
 
 function tierOrNull(v: unknown): Tier | null {
   return v === null || v === undefined || v === "" || v === "off" ? null : tier(v);
-}
-
-/** Who did it, for the ops audit log: the Access email on hosted (set by the Worker), else this PC. */
-function opsUser(req: IncomingMessage, hosted: boolean): string {
-  if (!hosted) return "you (this computer)";
-  return String(req.headers["x-cw-user"] ?? "").slice(0, 200) || "signed-in user";
-}
-
-/** Hosted and demo: the demo fleet only. PC: ~/.claudewrapper/ops.json picks providers; audit log on disk. */
-function buildOps(demoOnly: boolean, storePath: string | null): OpsEngine {
-  if (demoOnly) return new OpsEngine([new DemoOpsProvider()], { demoOnly: true, auditPath: null });
-  const dir = storePath ? dirname(storePath) : null;
-  const cfg = loadOpsConfig(dir ? join(dir, "ops.json") : null);
-  const providers: OpsProvider[] = [];
-  if (cfg.demoFleet) providers.push(new DemoOpsProvider());
-  cfg.providers.forEach((p, i) => providers.push(new AgentProvider({ ...p, id: p.id ?? (i ? `agents-${i + 1}` : "agents") })));
-  return new OpsEngine(providers, { auditPath: dir ? join(dir, "ops-audit.jsonl") : null });
 }
 
 export function defaultStorePath(demo: boolean): string | null {
