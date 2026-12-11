@@ -25,7 +25,6 @@ import { demoTranscript, readTranscript, type ReadTranscript } from "./transcrip
 import { branchItems, claudeCodeItems, coworkItems, demoOutside, scanCowork, type CoworkSession, type OutsideItem } from "./outside.js";
 import { syncedItems, validateSnapshot } from "./sync.js";
 import { DemoProvider, OpenRouter, type ExternalProvider } from "./providers.js";
-import { demoIntel, IntelCache, type Fetcher } from "./intel.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WEB = join(here, "..", "web");
@@ -48,8 +47,6 @@ export interface ServerOptions {
   hosted?: HostedConfig & { onFlush?: () => void; git?: Parameters<typeof pushWork>[3] };
   /** Non-Claude models (tests). Default: demo models in demo mode, else OpenRouter if OPENROUTER_API_KEY is set. */
   external?: ExternalProvider | null;
-  /** Fetch used for the IT news/vulnerability feeds (tests). Default: global fetch (demo mode: sample data). */
-  intelFetch?: Fetcher;
   /** Agent mode for non-Claude models (tests). Default: on for the PC with an OpenRouter key; off on hosted and in demo. */
   agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null;
 }
@@ -134,7 +131,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
   // Today view: cw/ branches per project, from GitHub. Cached so opening Today doesn't hit GitHub every time.
   let branchCache: { at: number; data: unknown } | null = null;
-  let intel: IntelCache | null = null;
   const BRANCH_TTL_MS = 3 * 60_000;
   const workBranches = async () => {
     const projects = manager.listProjects();
@@ -439,14 +435,6 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     // GET /api/alerts : caps at 80% or more (agent per-chat and per-day caps, project budgets, hosted cap)
     if (req.method === "GET" && path === "/api/alerts") {
       return send(res, 200, { alerts: manager.alerts() });
-    }
-    // ---------- Command (IT news, vulnerabilities, alerts) ----------
-    // GET /api/intel[?fresh=1] : public security feeds, cached 15 min. On hosted, the Worker answers this
-    // route itself (the container can't reach these sites); this copy serves the PC and demo mode.
-    if (req.method === "GET" && path === "/api/intel") {
-      if (opts.demo && !opts.intelFetch) return send(res, 200, demoIntel());
-      intel ??= new IntelCache(opts.intelFetch ?? ((u, i) => fetch(u, i)));
-      return send(res, 200, await intel.get(url.searchParams.get("fresh") === "1"));
     }
     // ---------- Today view ----------
     // GET /api/today?tz=<Date.getTimezoneOffset()> : replies waiting, running work, spend per project
