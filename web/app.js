@@ -529,7 +529,7 @@ function renderSessions() {
         h("option", { value: "" }, defaultLabel() ? `Your default (${defaultLabel()})` : "Auto (router decides)"),
         defaultLabel() ? h("option", { value: "off" }, "Auto (router decides)") : null,
         ...TIERS.map((t, i) => h("option", { value: String(i) }, `Pin to ${t}`))),
-      extGroup(null));
+      ...extGroup(null));
     np.value = [...np.options].some((o) => o.value === keep) ? keep : "";
   }
   loadExt();
@@ -626,7 +626,7 @@ function fillTierSelect(sel, current, withOff, external) {
   sel.replaceChildren(
     ...(withOff ? [h("option", { value: "off" }, "No pin")] : []),
     ...TIERS.map((t, i) => h("option", { value: String(i) }, t)),
-    ...(withOff ? [extGroup(external ?? null)] : []),
+    ...(withOff ? extGroup(external ?? null) : []),
   );
   sel.value = keep && [...sel.options].some((o) => o.value === keep) ? keep : current === null ? "off" : String(current);
 }
@@ -1122,8 +1122,8 @@ function renderModelSettings(p, cs) {
 }
 
 // ---------- Model and effort dropdowns: above the chat, in Settings › Model & effort, and in Sessions ----------
-// Both chat pickers act on the project's chat session. "Other models" come from OpenRouter (featured ones listed,
-// "More models…" opens the searchable picker).
+// Both chat pickers act on the project's chat session. "Other models" come from OpenRouter, behind one entry
+// that opens the searchable picker.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 function loadExt() {
   if (S.ext || S.extLoading) return;
@@ -1133,12 +1133,13 @@ function loadExt() {
     .catch(() => { S.ext = { configured: false, models: [] }; })
     .finally(() => { S.extLoading = false; });
 }
+// Other models stay collapsed: one "Other models…" entry opens the searchable picker. The model in use, if it is
+// one of them, is listed too so the dropdown can show it. Returns options, not a group, so no header shows.
 function extGroup(current) {
-  const ms = (S.ext?.models ?? []).filter((m) => m.featured).slice(0, 14).map((m) => ({ id: m.id, name: m.name }));
-  if (current && !ms.some((m) => m.id === current.model)) ms.unshift({ id: current.model, name: current.label });
-  return h("optgroup", { label: "Other models" },
-    ...ms.map((m) => h("option", { value: `ext:${m.id}` }, m.name)),
-    h("option", { value: "ext:pick" }, S.ext && !S.ext.configured ? "Set up other models…" : "More models…"));
+  const opts = [];
+  if (current) opts.push(h("option", { value: `ext:${current.model}` }, current.label));
+  opts.push(h("option", { value: "ext:pick" }, S.ext && !S.ext.configured ? "Set up other models…" : "Other models…"));
+  return opts;
 }
 function fillModelSelect(sel, cs, p) {
   sel.disabled = !p;
@@ -1146,7 +1147,7 @@ function fillModelSelect(sel, cs, p) {
   const auto = !cs?.external && cs?.router.pinned == null && cs?.turns.length ? `Auto · ${TIERS[cs.router.tier]}` : "Auto";
   sel.replaceChildren(
     h("optgroup", { label: "Claude" }, h("option", { value: "off" }, auto), ...TIERS.map((t, i) => h("option", { value: String(i) }, t))),
-    extGroup(cs?.external));
+    ...extGroup(cs?.external));
   sel.value = cs?.external ? `ext:${cs.external.model}` : cs?.router.pinned == null ? "off" : String(cs.router.pinned);
 }
 function fillEffortSelect(sel, cs, p) {
@@ -1193,7 +1194,7 @@ function fillDefaultSelects() {
   if (document.activeElement !== ms) {
     ms.replaceChildren(
       h("optgroup", { label: "Claude" }, h("option", { value: "off" }, "Auto"), ...TIERS.map((t, i) => h("option", { value: String(i) }, t))),
-      extGroup(d.external ? { model: d.external.model, label: d.external.label } : null));
+      ...extGroup(d.external ? { model: d.external.model, label: d.external.label } : null));
     ms.value = d.external ? `ext:${d.external.model}` : d.tier === null ? "off" : String(d.tier);
   }
   ef.disabled = Boolean(d.external);

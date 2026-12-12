@@ -28,7 +28,7 @@
     { at: ["#cv-project", "#picker-btn"], title: "2. Or switch by hand",
       text: "Click the project name here or at the top, or press Ctrl+K. New chat starts a fresh conversation in that project; older ones stay under the Sessions tab." },
     { at: ["#cv-model", "#sv-badges"], title: "3. Model and effort",
-      text: "The two dropdowns above the chat pick the model and the effort. Leave both on Auto and the app picks the cheapest model that can do the job. Other models (GPT, Gemini and more) are in the same Model list. A pick holds for this project's chat until you set Auto again; Settings › Model & effort has the same choice." },
+      text: "The two dropdowns above the chat pick the model and the effort. Leave both on Auto and the app picks the cheapest model that can do the job. Other models (GPT, Gemini and more) sit behind Other models… at the bottom of the Model list. A pick holds for this project's chat until you set Auto again; Settings › Model & effort has the same choice." },
     { at: ["#cv-cost", ".tab[data-view=costs]"], title: "4. See what it costs",
       text: "Every reply shows the project, the model, the effort and its cost. Settings › Billing & usage adds up this chat, this project and all projects. The Costs tab has the breakdown." },
     { at: [".tab[data-view=sessions]"], title: "5. The full controls",
