@@ -2,11 +2,11 @@
 // Add --all to print every case, not just the misses.
 
 import { scoreRouting } from "./score.js";
-import { MODELS } from "../../src/models.js";
+import { MODELS, type Tier } from "../../src/models.js";
 
 const s = scoreRouting();
 const pct = (x: number) => `${Math.round(x * 100)}%`;
-const label = (t: number) => MODELS[t]?.label ?? String(t);
+const label = (t: number) => MODELS[t as Tier]?.label ?? String(t);
 console.log(`Routing set: ${s.n} cases`);
 console.log(`  task type right: ${pct(s.typeAccuracy)}   tier acceptable: ${pct(s.tierAccuracy)}`);
 console.log(`  security/schema below Opus: ${s.floorMisses.length} (must be 0)`);
