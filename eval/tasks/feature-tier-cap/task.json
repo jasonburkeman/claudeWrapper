@@ -1,0 +1,8 @@
+{
+  "id": "feature-tier-cap",
+  "kind": "feature across 4 files",
+  "routeType": "refactor",
+  "basedOn": "PR 27 (project's highest auto model) and the security floor",
+  "prompt": "Add a highest-model cap. A new setting maxTier (0-3, where 0 is Haiku and 3 is Fable; default 3) can be set in the config file and overridden on the command line with --max-tier N. The router must never pick a tier above the cap, and when the cap lowers its pick, the decision's reason ends with \"; capped at <model label>\" (labels are in src/models.ts). The security floor still wins over the cap: security work gets at least Opus even if maxTier is lower. Invalid values (not an integer 0-3) are errors in the same style as the existing ones, from both the config file and the command line. Existing behaviour and tests must keep working.",
+  "chatFiles": ["src/models.ts", "src/config.ts", "src/cli.ts", "src/router.ts", "src/main.ts"]
+}

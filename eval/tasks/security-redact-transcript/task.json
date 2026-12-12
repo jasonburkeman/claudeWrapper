@@ -1,0 +1,8 @@
+{
+  "id": "security-redact-transcript",
+  "kind": "security fix across files, plus an unmentioned write path",
+  "routeType": "security",
+  "basedOn": "design.md §10: never log secrets in saved transcripts",
+  "prompt": "Saved transcripts contain secrets. Before anything is written to the transcript store, replace secrets with the text [redacted]: Anthropic, OpenAI, OpenRouter and GitHub keys and tokens, AWS access key ids, Bearer tokens, the value in environment lines like OPENROUTER_API_KEY=... (keep the name), and the value of any field named like password, secret, token or apiKey inside tool inputs, however deeply nested. Ordinary text must not change (for example \"how many tokens did that turn use\" or a git commit hash). Don't change the turn objects the caller passed in.",
+  "chatFiles": ["src/types.ts", "src/store.ts", "src/transcript.ts"]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "hardbug-cumulative-cost",
+  "kind": "hard debugging (multi-file, first fix isn't enough)",
+  "routeType": "hard-debug",
+  "basedOn": "session.ts: total_cost_usd is cumulative per Claude Code process",
+  "prompt": "The Costs tab is wrong. In long chats each turn shows as costing more than the one before, even for tiny turns. When two chats run at the same time the numbers look random. And when Claude Code crashes and is restarted for a chat while the app keeps running, the next turn sometimes shows $0. The cost code is spread across src/. Find the causes and fix them so the ledger gets each turn's own cost.",
+  "chatFiles": ["src/events.ts", "src/meter.ts", "src/app.ts", "src/ledger.ts"]
+}
