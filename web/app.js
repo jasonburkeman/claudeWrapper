@@ -746,8 +746,10 @@ function renderCosts() {
   // Caps at 80% or more (agent mode per chat and per day, project budgets, the hosted monthly cap).
   const alerts = S.alerts?.length ? h("ul", { class: "spend-alerts" },
     ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))) : "";
+  // The price table is checked by hand; say so once it's old, since every number here depends on it.
+  const stale = st.priceTableAgeDays > st.priceTableMaxAgeDays ? h("ul", { class: "spend-alerts" }, h("li", { class: "spend-alert warn" }, h("strong", {}, "Prices may be out of date"), ` The price table was last checked ${st.priceTableAgeDays} days ago (${st.priceTable}). Costs, caps and savings are worked out from it, so re-check src/models.ts against Anthropic's pricing page.`)) : "";
   box.replaceChildren(h("div", { class: "costs-view" },
-    alerts, tiles, payback, chart,
+    stale, alerts, tiles, payback, chart,
     table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
     h("details", { class: "card more" }, h("summary", {}, "More: by project, by kind of work"),
       h("div", { class: "cost-tables" },

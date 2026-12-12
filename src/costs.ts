@@ -6,7 +6,7 @@
 // less, a smaller one sometimes needs a retry. Turns with no token counts (agent mode) are left out
 // of the savings, never guessed.
 
-import { cacheWriteRate, MODELS, inputPrice, outputPrice, type Tier } from "./models.js";
+import { cacheReadPrice, cacheWriteRate, MODELS, inputPrice, outputPrice, type Tier } from "./models.js";
 import type { TaskType } from "./classify.js";
 import type { TurnTokens } from "./session.js";
 import { routingReport, type PaybackTurn, type RoutingReport } from "./payback.js";
@@ -31,7 +31,7 @@ export const TOP_TIER: Tier = 3;
 export function priceTokens(tier: Tier, t: TurnTokens): number {
   const ctx = t.input + t.cacheRead + t.cacheWrite;
   const inP = inputPrice(tier, ctx);
-  return (t.input * inP + t.cacheWrite * cacheWriteRate(tier, ctx) + t.cacheRead * MODELS[tier].cacheRead + t.output * outputPrice(tier, ctx)) / 1e6;
+  return (t.input * inP + t.cacheWrite * cacheWriteRate(tier, ctx) + t.cacheRead * cacheReadPrice(tier, ctx) + t.output * outputPrice(tier, ctx)) / 1e6;
 }
 
 function hasTokens(t: TurnTokens): boolean {
@@ -83,7 +83,7 @@ export function cacheSaved(t: CostTurn): number {
   const k = t.tokens;
   const ctx = k.input + k.cacheRead + k.cacheWrite;
   const inP = inputPrice(t.tier, ctx);
-  return (k.cacheRead * (inP - MODELS[t.tier].cacheRead) - k.cacheWrite * (cacheWriteRate(t.tier, ctx) - inP)) / 1e6;
+  return (k.cacheRead * (inP - cacheReadPrice(t.tier, ctx)) - k.cacheWrite * (cacheWriteRate(t.tier, ctx) - inP)) / 1e6;
 }
 
 /** Local calendar day for a time, given the browser's Date.getTimezoneOffset(). */

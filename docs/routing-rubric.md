@@ -1,12 +1,12 @@
 # Routing rubric: task type → model + effort
 
-Status: draft for review · Pricing/model facts cached 2026-11-03 from Anthropic's API reference `[verified, stale-able]` — re-check before shipping.
+Status: draft for review · Prices checked against Anthropic's pricing page 2026-12-12 `[verified, stale-able]`; the Costs tab warns once the table is 45 days old.
 
 ## 1. The tiers
 
 | Tier | Model ID | $/1M in | $/1M out | Cache read $/1M | Use for |
 |---|---|---|---|---|---|
-| T0 | `claude-haiku-5-5` | 0.10 (≤100K ctx) / 0.50 | 0.50 / 2.50 | — `[unverified]` | Lookups, reformatting, bulk mechanical edits, classification, summaries |
+| T0 | `claude-haiku-5-5` | 0.10 (≤100K ctx) / 0.50 | 0.50 / 2.50 | 0.01 / 0.05 | Lookups, reformatting, bulk mechanical edits, classification, summaries |
 | T1 | `claude-sonnet-5-5` | 2.00 | 10.00 | 0.10 | Ordinary coding, edits, analysis, drafting |
 | T2 | `claude-opus-5-5` | 4.00 | 20.00 | 0.20 | Architecture, hard debugging, multi-file refactors, risky ops |
 | T3 | `claude-fable-5-2` | 8.00 | 40.00 | 0.20 | Long-horizon autonomous work, problems T2 failed on |
