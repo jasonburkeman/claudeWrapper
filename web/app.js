@@ -723,18 +723,29 @@ function renderCosts() {
       h("tbody", {}, ...rows.sort((a, b) => b[1].spentUSD - a[1].spentUSD).map(([name, b, onclick]) => h("tr", onclick ? { onclick, class: "clickable" } : {},
         h("td", {}, name), h("td", {}, usd(b.spentUSD)), h("td", {}, String(b.turns)), h("td", { class: "muted" }, cacheShare(b)), h("td", { class: "muted" }, usd(b.topUSD)), h("td", {}, usd(b.savedUSD) + pct(b)))))));
   const projName = (id) => st.projects.find((p) => p.id === id)?.name ?? "(removed project)";
+  // Is Auto paying off: switch payback and $ per completed task (src/payback.ts).
+  const ro = c.routing;
+  const rate = (b) => (b.passRate === null ? "no judged turns yet" : `${Math.round(b.passRate * 100)}% of ${b.judged} judged turns passed`);
+  const signed = (n) => (n >= 0 ? usd(n) : `−${usd(-n)}`);
+  const payback = ro ? h("div", { class: "card" }, h("h3", {}, "Is Auto paying off?"),
+    h("table", { class: "cost-table" }, h("tbody", {},
+      h("tr", {}, h("td", {}, "Down switches"), h("td", {}, ro.down.count ? `${ro.down.good} of ${ro.down.count} paid back · net ${signed(ro.down.netUSD)}` : "none yet")),
+      h("tr", {}, h("td", {}, "Up switches"), h("td", {}, ro.up.count ? `${usd(ro.up.netUSD)} extra · ${ro.up.good} of ${ro.up.count} then passed` : "none yet")),
+      h("tr", {}, h("td", {}, "Auto, per completed task"), h("td", {}, ro.auto.completed ? `${usd(ro.auto.perTaskUSD)} over ${ro.auto.completed} tasks (${usd(ro.auto.onOpusUSD / ro.auto.completed)} on Opus) · ${rate(ro.auto)}` : `no completed tasks yet · ${rate(ro.auto)}`)),
+      h("tr", {}, h("td", {}, "Model you picked, per task"), h("td", {}, ro.picked.completed ? `${usd(ro.picked.perTaskUSD)} over ${ro.picked.completed} tasks · ${rate(ro.picked)}` : `no completed tasks yet · ${rate(ro.picked)}`))))) : "";
   const notes = [
     `Prompt cache saved ${usd(t.cacheSavedUSD)} (${cacheShare(t)} of prompt tokens read from cache) over ${t.turns} turns.`,
     `"Saved" re-prices each turn's own tokens at ${c.topModel}'s list price (prices ${st.priceTable}). It assumes ${c.topModel} would have used the same tokens, so it's an estimate.`,
     c.claudeBilled ? "Claude is billed to an API key here, so Claude costs are real charges." : "Claude runs on your plan sign-in here, so Claude costs are list-price value, not charges. Other models (OpenRouter) are real charges.",
     "Prompt cache: Claude Code caches Claude's prompts itself. For other models the app keeps each chat on one OpenRouter provider and keeps the start of the history steady, so the provider's cache gets hits.",
+    "Down switches: the turns after each automatic down switch are re-priced on the model it left, with its cache warm; a switch paid back when staying would have cost more than switching did, rebuild included. A task is the turns up to one that passed (finished, tests green, and your next message wasn't \"that's wrong\"). \"On Opus\" assumes the same tokens, so it's an estimate.",
     t.turnsWithoutTokens ? `${t.turnsWithoutTokens} agent-mode turns have no token counts and are left out of the savings.` : "",
   ].filter(Boolean);
   // Caps at 80% or more (agent mode per chat and per day, project budgets, the hosted monthly cap).
   const alerts = S.alerts?.length ? h("ul", { class: "spend-alerts" },
     ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))) : "";
   box.replaceChildren(h("div", { class: "costs-view" },
-    alerts, tiles, chart,
+    alerts, tiles, payback, chart,
     table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
     h("details", { class: "card more" }, h("summary", {}, "More: by project, by kind of work"),
       h("div", { class: "cost-tables" },

@@ -9,6 +9,7 @@
 import { cacheWriteRate, MODELS, inputPrice, outputPrice, type Tier } from "./models.js";
 import type { TaskType } from "./classify.js";
 import type { TurnTokens } from "./session.js";
+import { routingReport, type PaybackTurn, type RoutingReport } from "./payback.js";
 
 /** The fields of a saved turn this module reads. */
 export interface CostTurn {
@@ -22,7 +23,7 @@ export interface CostTurn {
   cacheSavedUSD?: number;
 }
 
-export interface CostSession { projectId: string; turns: CostTurn[] }
+export interface CostSession { projectId: string; turns: PaybackTurn[] }
 
 export const TOP_TIER: Tier = 3;
 
@@ -67,6 +68,8 @@ export interface CostReport {
   byTaskType: Record<string, Bucket>;
   /** Oldest first, one entry per local day, including days with no spend. */
   byDay: DayBucket[];
+  /** Is Auto paying off: switch payback and $ per completed task (src/payback.ts). */
+  routing: RoutingReport;
 }
 
 const empty = (): Bucket => ({ spentUSD: 0, turns: 0, topUSD: 0, savedUSD: 0, promptTokens: 0, cacheReadTokens: 0, cacheSavedUSD: 0 });
@@ -132,5 +135,5 @@ export function costReport(sessions: CostSession[], opts: { tzOffsetMin?: number
       if (d) { add(d, t, sv); d.byModel[label] = (d.byModel[label] ?? 0) + t.costUSD; }
     }
   }
-  return { generatedAt: new Date(now).toISOString(), topModel: MODELS[TOP_TIER].label, totals, byProject, byModel, byTaskType, byDay: [...byDay.values()] };
+  return { generatedAt: new Date(now).toISOString(), topModel: MODELS[TOP_TIER].label, totals, byProject, byModel, byTaskType, byDay: [...byDay.values()], routing: routingReport(sessions) };
 }
