@@ -498,3 +498,18 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
   #cv-new::before { content: "+ New"; font-size: 12.5px; }
   .cost-tables { grid-template-columns: 1fr; }
 }
+
+/* Simpler look: routing notes are quiet one-liners, not banners; extra detail folds away */
+.msg.system:not(.ask) { background: transparent; color: var(--muted); font-size: 12px; padding: 2px 8px; box-shadow: none; border: none; }
+.msg.system:not(.ask) .tag, .msg.system:not(.ask) .proj-tag { opacity: .8; }
+details.more { margin: 0; }
+details.more > summary { cursor: pointer; font-weight: 600; }
+details.card.more > summary { padding: 2px 0; }
+details.more .cost-tables { margin-top: 12px; }
+.costs-view .card { overflow-x: auto; min-width: 0; }
+@media (max-width: 700px) {
+  .cost-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .cost-tile .big { font-size: 18px; }
+  /* Phones: just name, spend, turns and saved */
+  .cost-table th:nth-child(4), .cost-table td:nth-child(4), .cost-table th:nth-child(5), .cost-table td:nth-child(5) { display: none; }
+}
