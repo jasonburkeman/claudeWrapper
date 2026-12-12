@@ -367,7 +367,6 @@ body.in-chat #picker-btn { display: none; }
 .policy .advanced { margin: 8px 0; }
 .policy .advanced summary { cursor: pointer; color: var(--muted); }
 .policy h4.inline { text-transform: none; letter-spacing: 0; }
-#cv-model { max-width: 220px; }
 
 /* ================= v2 look: calmer, chat-first, phone-friendly =================
    Everything below only restyles; ids and behaviour are unchanged. */
@@ -410,15 +409,6 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
 .cv-actions { display: flex; align-items: center; gap: 6px; }
 .proj-btn { border: none; background: none; padding: 2px 4px; }
 .proj-btn .ptag { font-size: 13px; line-height: 22px; padding: 0 10px; }
-.cv-route { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; }
-.cv-route:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
-.rc-mode { font-weight: 600; }
-.rc-tier { font-weight: 600; }
-.rc-tier.tc0 { color: var(--t0); } .rc-tier.tc1 { color: var(--t1); } .rc-tier.tc2 { color: var(--t2); } .rc-tier.tc3 { color: var(--t3); }
-.rc-dim, .rc-caret { color: var(--muted); }
-.rc-cost { color: var(--muted); font-variant-numeric: tabular-nums; }
-.rc-mode::after, .rc-tier::after, .rc-dim::after { content: "·"; margin-left: 6px; color: var(--border); }
-.rc-mode:has(+ .rc-tier)::after { content: "→"; color: var(--muted); }
 .feed { background: transparent; border: none; padding: 12px 2px; gap: 14px; }
 .msg { max-width: 100%; padding: 0; border-radius: 0; line-height: 1.55; }
 .msg.user { max-width: 82%; background: var(--user-bubble); padding: 9px 14px; border-radius: 16px 16px 4px 16px; }
@@ -476,7 +466,6 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
   .ptag { white-space: nowrap; }
   .cv-target { flex: 0 1 auto; }
   .cv-actions { margin-left: auto; }
-  .cv-route { padding: 4px 8px; }
   .feed { min-height: 0; }
   .msg.user { max-width: 90%; }
   .cv-input textarea { min-height: 40px; font-size: 16px; }
@@ -543,9 +532,24 @@ details.more .cost-tables { margin-top: 12px; }
   .set-title { font-size: 18px; }
 }
 .set-pane .setting .help { font-size: 12.5px; color: var(--muted); line-height: 1.4; margin-top: 4px; }
-.set-pane select#cv-model, .set-pane select#cv-effort { width: 320px; max-width: 100%; }
+.set-pane select#set-model, .set-pane select#set-effort { width: 320px; max-width: 100%; }
 .set-pane .policy { max-width: none; margin: 0; }
 .set-pane .policy .setting > label { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 14px; }
 .set-pane .policy .setting > label:has(input[type=checkbox]) { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
 .set-pane .policy input:not([type=checkbox]), .set-pane .policy select { width: 100%; max-width: 420px; }
 .set-actions { display: flex; gap: 8px; justify-content: space-between; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
+
+/* Chat header: compact Model and Effort dropdowns, same row as the project and New chat */
+.cv-picks { display: inline-flex; align-items: center; gap: 6px; }
+select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 999px; height: 28px; width: auto; max-width: 170px; }
+.cv-cost { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 800px) {
+  .cv-head { flex-wrap: nowrap; gap: 6px; }
+  .cv-target { flex: 0 1 auto; min-width: 0; }
+  .cv-target .ptag { max-width: 28vw; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle; }
+  .cv-picks { gap: 4px; }
+  #cv-new { white-space: nowrap; flex: none; padding: 4px 8px; }
+  .cv-actions { margin-left: auto; min-width: 0; }
+  .cv-cost { display: none; }
+  select.compact { max-width: 24vw; padding: 3px 18px 3px 8px; font-size: 12px; background-position: right 4px center; }
+}

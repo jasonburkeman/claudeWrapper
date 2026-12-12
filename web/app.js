@@ -158,6 +158,7 @@ function renderSettings() {
   const p = S.state.projects.find((x) => x.id === S.projectId) ?? null;
   $("sn-project").textContent = p ? p.name : "no project";
   renderModelSettings(p, p ? chatSessionOf(p.id) : null);
+  loadExt();
   if (sec === "github" && !S.connShown) { S.connShown = true; renderConnectors(); }
 }
 document.querySelectorAll("#settings-nav .sn-item").forEach((b) => { b.onclick = () => openSettings(b.dataset.sec); });
@@ -520,6 +521,15 @@ function renderPolicy() {
 
 function renderSessions() {
   const p = S.state.projects.find((x) => x.id === S.projectId);
+  const np = $("new-session-pin");
+  if (document.activeElement !== np) {
+    const keep = np.value;
+    np.replaceChildren(
+      h("optgroup", { label: "Claude" }, h("option", { value: "" }, "Auto (router decides)"), ...TIERS.map((t, i) => h("option", { value: String(i) }, `Pin to ${t}`))),
+      extGroup(null));
+    np.value = [...np.options].some((o) => o.value === keep) ? keep : "";
+  }
+  loadExt();
   $("sessions-title").textContent = p ? `Sessions · ${p.name}` : "Sessions";
   $("no-project-hint").classList.toggle("hidden", Boolean(p));
   renderFirstRun(p);
@@ -531,7 +541,7 @@ function renderSessions() {
     tb.append(h("tr", { class: s.id === S.sessionId ? "active" : "", onclick: () => openSession(s.id) },
       h("td", {}, s.title, s.status !== "idle" ? h("span", { class: `muted small-text status-${s.status}` }, s.status === "running" ? "  · working…" : `  · ${s.status}`) : null),
       h("td", { title: [s.lastReason && `Why: ${s.lastReason}`, hit === null ? "" : `Cache hit ${pct(hit)}`].filter(Boolean).join(" · ") },
-        tierChip(s.router.tier), " ", h("span", { class: "muted small-text" }, s.router.effort),
+        s.external ? h("span", { class: "tier ext" }, s.external.label) : tierChip(s.router.tier), " ", s.external ? null : h("span", { class: "muted small-text" }, s.router.effort),
         s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null),
       h("td", {}, usd(s.costUSD)),
     ));
@@ -585,7 +595,7 @@ function renderSession() {
   const r = s.router;
   const floorActive = r.floor !== null && !r.floorOverride;
   $("sv-badges").replaceChildren(...[
-    tierChip(r.tier),
+    s.external ? h("span", { class: "tier ext" }, s.external.label) : tierChip(r.tier),
     h("span", { class: "pill" }, `effort ${r.effort}`),
     h("span", { class: `pill status-${s.status}` }, s.status),
     r.pinned !== null ? h("span", { class: "pill" }, `pinned ${TIERS[r.pinned]}`) : h("span", { class: "pill" }, "auto-routing"),
@@ -600,7 +610,7 @@ function renderSession() {
   $("btn-floor").textContent = r.floorOverride ? "Restore floor" : "Override floor";
   $("btn-floor").disabled = r.floor === null;
   fillTierSelect($("sel-switch"), r.tier, false);
-  fillTierSelect($("sel-pin"), r.pinned, true);
+  fillTierSelect($("sel-pin"), s.external ? `ext:${s.external.model}` : r.pinned, true, s.external);
   $("msg").disabled = s.status === "running";
   $("msg").placeholder = `Message this session in ${S.state.projects.find((x) => x.id === s.projectId)?.name ?? "this project"}. Type @ and a project name to send it to another project instead.`;
   renderPreview();
@@ -608,11 +618,12 @@ function renderSession() {
   renderTurns(s);
 }
 
-function fillTierSelect(sel, current, withOff) {
+function fillTierSelect(sel, current, withOff, external) {
   const keep = sel.value;
   sel.replaceChildren(
     ...(withOff ? [h("option", { value: "off" }, "No pin")] : []),
     ...TIERS.map((t, i) => h("option", { value: String(i) }, t)),
+    ...(withOff ? [extGroup(external ?? null)] : []),
   );
   sel.value = keep && [...sel.options].some((o) => o.value === keep) ? keep : current === null ? "off" : String(current);
 }
@@ -925,8 +936,11 @@ $("new-session").onclick = () => guard(async () => {
   }
   S.view = "sessions";
   const pin = $("new-session-pin").value;
-  const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" ? null : Number(pin) });
+  const ext = pin.startsWith("ext:");
+  const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" || ext ? null : Number(pin) });
   $("new-session-pin").value = ""; // back to Auto for the next one
+  if (pin === "ext:pick") await openModelPicker(s);
+  else if (ext) await setSessionModel(s, pin);
   await refresh();
   await openSession(s.id);
   $("msg").focus({ preventScroll: true }); // focus the box without jumping the page
@@ -1012,7 +1026,8 @@ $("btn-switch").onclick = () => guard(async () => {
 
 $("btn-pin").onclick = () => guard(async () => {
   const v = $("sel-pin").value;
-  await api("POST", `/api/sessions/${S.session.id}/pin`, { tier: v === "off" ? null : Number(v) });
+  if (v === "ext:pick") return openModelPicker(S.session);
+  await setSessionModel(S.session, v);
   await refresh();
 });
 
@@ -1074,7 +1089,10 @@ function renderChatView() {
   $("cv-session").title = cs ? `Last routing decision: ${cs.lastReason}` : "";
   $("cv-new").disabled = !p;
   const running = cs?.status === "running";
-  renderRouteChip(p, cs);
+  fillModelSelect($("cv-model"), cs, p);
+  fillEffortSelect($("cv-effort"), cs, p);
+  $("cv-cost").textContent = p ? usd(cs?.costUSD ?? 0) : "";
+  loadExt();
   renderFeed();
   markChatSeen();
   const n = st.projects.length;
@@ -1086,15 +1104,8 @@ function renderChatView() {
 // Settings › Model & effort: the pickers and the spend line for the project's chat.
 function renderModelSettings(p, cs) {
   const st = S.state;
-  const ms = $("cv-model"), ef = $("cv-effort");
-  const extGroup = $("cv-model-ext");
-  extGroup.replaceChildren(
-    ...(cs?.external ? [h("option", { value: `ext:${cs.external.model}` }, cs.external.label)] : []),
-    h("option", { value: "ext:pick" }, "Choose another model…"));
-  if (document.activeElement !== ms) ms.value = cs?.external ? `ext:${cs.external.model}` : cs?.router.pinned == null ? "off" : String(cs.router.pinned);
-  if (document.activeElement !== ef) ef.value = cs?.effortPin ?? "auto";
-  ms.disabled = !p;
-  ef.disabled = !p || Boolean(cs?.external);
+  fillModelSelect($("set-model"), cs, p);
+  fillEffortSelect($("set-effort"), cs, p);
   const spent = p ? st.spend.byProject[p.id]?.total ?? 0 : 0;
   const budget = p?.policy.budgetUSD;
   const row = (label, value, note) => h("div", { class: "bill-row" }, h("span", {}, label), h("strong", {}, value), note ? h("span", { class: "muted small-text" }, note) : h("span"));
@@ -1105,22 +1116,66 @@ function renderModelSettings(p, cs) {
     st.hosted ? row("This month (hosted)", usd(st.hosted.monthSpend), `cap ${usd(st.hosted.monthlyBudgetUSD)}`) : "");
 }
 
-// The chip above the chat: "Auto · Sonnet medium · $0.04". The pickers live in Settings › Model &
-// effort, so the chat keeps its full height; tapping the chip goes there.
-function renderRouteChip(p, cs) {
-  const chip = $("cv-route");
-  chip.disabled = !p;
-  const mode = cs?.external ? cs.external.label : cs?.router.pinned != null ? TIERS[cs.router.pinned] : "Auto";
-  const now = cs?.external ? null : cs?.turns.length ? cs.router.tier : null;
-  const effort = cs?.external ? null : cs?.effortPin ?? (cs?.turns.length ? cs.router.effort : null);
-  chip.replaceChildren(...[
-    h("span", { class: "rc-mode" }, mode),
-    mode === "Auto" && now !== null ? h("span", { class: `rc-tier tc${now}` }, TIERS[now]) : null,
-    effort ? h("span", { class: "rc-dim" }, effort) : null,
-    h("span", { class: "rc-cost" }, usd(cs?.costUSD ?? 0)),
-    h("span", { class: "rc-caret", "aria-hidden": "true" }, "⚙")].filter(Boolean));
+// ---------- Model and effort dropdowns: above the chat, in Settings › Model & effort, and in Sessions ----------
+// Both chat pickers act on the project's chat session. "Other models" come from OpenRouter (featured ones listed,
+// "More models…" opens the searchable picker).
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function loadExt() {
+  if (S.ext || S.extLoading) return;
+  S.extLoading = true;
+  api("GET", "/api/models/external")
+    .then((r) => { S.ext = r; render(); })
+    .catch(() => { S.ext = { configured: false, models: [] }; })
+    .finally(() => { S.extLoading = false; });
 }
-$("cv-route").onclick = () => openSettings("model");
+function extGroup(current) {
+  const ms = (S.ext?.models ?? []).filter((m) => m.featured).slice(0, 14).map((m) => ({ id: m.id, name: m.name }));
+  if (current && !ms.some((m) => m.id === current.model)) ms.unshift({ id: current.model, name: current.label });
+  return h("optgroup", { label: "Other models" },
+    ...ms.map((m) => h("option", { value: `ext:${m.id}` }, m.name)),
+    h("option", { value: "ext:pick" }, S.ext && !S.ext.configured ? "Set up other models…" : "More models…"));
+}
+function fillModelSelect(sel, cs, p) {
+  sel.disabled = !p;
+  if (document.activeElement === sel) return;
+  const auto = !cs?.external && cs?.router.pinned == null && cs?.turns.length ? `Auto · ${TIERS[cs.router.tier]}` : "Auto";
+  sel.replaceChildren(
+    h("optgroup", { label: "Claude" }, h("option", { value: "off" }, auto), ...TIERS.map((t, i) => h("option", { value: String(i) }, t))),
+    extGroup(cs?.external));
+  sel.value = cs?.external ? `ext:${cs.external.model}` : cs?.router.pinned == null ? "off" : String(cs.router.pinned);
+}
+function fillEffortSelect(sel, cs, p) {
+  sel.disabled = !p || Boolean(cs?.external);
+  if (document.activeElement === sel) return;
+  const auto = !cs?.effortPin && cs?.turns.length && !cs.external ? `Auto · ${cs.router.effort}` : "Auto effort";
+  sel.replaceChildren(h("option", { value: "auto" }, auto), ...EFFORTS.map((e) => h("option", { value: e }, e)));
+  sel.value = cs?.effortPin ?? "auto";
+}
+async function chooseChatModel(sel) {
+  const v = sel.value;
+  sel.blur();
+  const cs = await ensureChatSession();
+  if (v === "ext:pick") { render(); return openModelPicker(cs); }
+  await setSessionModel(cs, v);
+  toast(v === "off" ? "Model: Auto (the router picks per message)" : v.startsWith("ext:") ? `${projName(S.projectId)} chat: ${sel.selectedOptions[0]?.textContent}. Pick Auto to go back to Claude.` : `Model: ${TIERS[Number(v)]} for ${projName(S.projectId)} until you set Auto`);
+  await refresh();
+}
+/** v: "off" (Auto), "0".."3" (pin a Claude tier) or "ext:<openrouter id>". */
+async function setSessionModel(s, v) {
+  if (v.startsWith("ext:")) return api("POST", `/api/sessions/${s.id}/external`, { model: v.slice(4) });
+  if (s.external) await api("POST", `/api/sessions/${s.id}/external`, { model: null });
+  await api("POST", `/api/sessions/${s.id}/pin`, { tier: v === "off" ? null : Number(v) });
+}
+async function chooseChatEffort(sel) {
+  const v = sel.value;
+  sel.blur();
+  const cs = await ensureChatSession();
+  await api("POST", `/api/sessions/${cs.id}/effort`, { effort: v });
+  toast(v === "auto" ? "Effort: Auto" : `Effort: ${v} for ${projName(S.projectId)} until you set Auto`);
+  await refresh();
+}
+for (const id of ["cv-model", "set-model"]) $(id).onchange = (e) => guard(() => chooseChatModel(e.target));
+for (const id of ["cv-effort", "set-effort"]) $(id).onchange = (e) => guard(() => chooseChatEffort(e.target));
 
 // Question cards from agent mode: spend, run a command, apply changes. One press answers it.
 function askCard(m, sessionId) {
@@ -1242,17 +1297,6 @@ async function ensureChatSession() {
   if (!cs) { cs = await api("POST", "/api/chat/session", { projectId: S.projectId }); S.chatSessions[S.projectId] = cs.id; }
   return cs;
 }
-$("cv-model").onchange = () => guard(async () => {
-  const v = $("cv-model").value;
-  const cs = await ensureChatSession();
-  if (v === "ext:pick") { $("cv-model").blur(); render(); return openModelPicker(cs); }
-  if (v.startsWith("ext:")) return;
-  if (cs.external) await api("POST", `/api/sessions/${cs.id}/external`, { model: null });
-  await api("POST", `/api/sessions/${cs.id}/pin`, { tier: v === "off" ? null : Number(v) });
-  toast(v === "off" ? "Model: Auto (the router picks per message)" : `Model: ${TIERS[Number(v)]} for ${projName(S.projectId)} until you set Auto`);
-  $("cv-model").blur();
-  await refresh();
-});
 // Venice-style picker for non-Claude models: search, grouped by company, price per 1M tokens.
 async function openModelPicker(cs) {
   const r = await api("GET", "/api/models/external");
@@ -1296,15 +1340,6 @@ async function openModelPicker(cs) {
   d.showModal();
   search.focus();
 }
-
-$("cv-effort").onchange = () => guard(async () => {
-  const v = $("cv-effort").value;
-  const cs = await ensureChatSession();
-  await api("POST", `/api/sessions/${cs.id}/effort`, { effort: v });
-  toast(v === "auto" ? "Effort: Auto" : `Effort: ${v} for ${projName(S.projectId)} until you set Auto`);
-  $("cv-effort").blur();
-  await refresh();
-});
 
 $("cv-composer").onsubmit = (e) => {
   e.preventDefault();
