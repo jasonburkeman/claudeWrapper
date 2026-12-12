@@ -1044,6 +1044,7 @@ function renderChatView() {
   $("cv-session").textContent = cs ? `· ${cs.title}` : p ? (st.sessions.some((x) => x.projectId === p.id && !x.parentId) ? "· continues your latest conversation" : "· new conversation") : "";
   $("cv-session").title = cs ? `Last routing decision: ${cs.lastReason}` : "";
   $("cv-new").disabled = !p;
+  $("cv-models").disabled = !p;
   const running = cs?.status === "running";
   const ms = $("cv-model"), ef = $("cv-effort");
   const extGroup = $("cv-model-ext");
@@ -1204,6 +1205,7 @@ function feedProgress(d) {
 }
 
 $("cv-project").onclick = (e) => { e.stopPropagation(); openPicker(); };
+$("cv-models").onclick = () => guard(async () => openModelPicker(await ensureChatSession()));
 $("cv-new").onclick = () => guard(async () => {
   if (!S.projectId) return;
   await api("POST", "/api/chat/session", { projectId: S.projectId, fresh: true });
