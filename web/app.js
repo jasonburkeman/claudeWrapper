@@ -81,7 +81,7 @@ async function refresh() {
     S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
   }
   if (S.sessionId) S.session = await api("GET", `/api/sessions/${S.sessionId}`).catch(() => null);
-  if (S.view === "chat") await loadFeed();
+  if (S.view === "chat" || S.view === "connectors") await loadFeed();
   render();
 }
 
@@ -103,10 +103,11 @@ function render() {
   mb.textContent = st.mode === "demo" ? "Demo" : st.mode === "hosted" ? "Hosted" : "Live";
   mb.title = st.mode === "demo" ? "Simulated Claude: no API calls, no cost" : st.mode === "hosted" ? "Runs in the cloud on copies of your GitHub repos. Real API calls" : "Runs on this computer. Real API calls";
   mb.className = `pill ${st.mode === "hosted" ? "live" : st.mode}`;
+  // The hosted explainer lives in Settings › Hosted dashboard, not as a banner over every tab.
   const hn = $("hosted-note");
-  hn.classList.toggle("hidden", st.mode !== "hosted");
+  $("hosted-box").classList.toggle("hidden", st.mode !== "hosted");
   if (st.mode === "hosted" && st.hosted) {
-    hn.textContent = `Hosted dashboard: Claude works on copies of your GitHub repos, cloned from the Settings tab. After every answer its changes are pushed to a cw/… branch on GitHub; review and merge them there. Chats, sessions and costs are saved privately in your Cloudflare account. This month: ${usd(st.hosted.monthSpend)} of the ${usd(st.hosted.monthlyBudgetUSD)} cap.`;
+    hn.textContent = `Hosted dashboard: Claude works on copies of your GitHub repos, cloned from Settings › GitHub & repos. After every answer its changes are pushed to a cw/… branch on GitHub; review and merge them there. Chats, sessions and costs are saved privately in your Cloudflare account. This month: ${usd(st.hosted.monthSpend)} of the ${usd(st.hosted.monthlyBudgetUSD)} cap.`;
   }
   // Hosted: who is signed in, and a Sign out link (Cloudflare Access logout). Signing in is Access's own page.
   $("account").classList.toggle("hidden", st.mode !== "hosted");
@@ -131,8 +132,36 @@ function render() {
   if (S.view === "chat") renderChatView();
   else if (S.view === "sessions") { renderSessions(); renderSession(); }
   else if (S.view === "costs") renderCosts();
-  else if (S.view === "connectors" && !S.connShown) { S.connShown = true; renderConnectors(); }
+  else if (S.view === "connectors") renderSettings();
 }
+
+// ---------- settings: section list on the left, the picked section on the right ----------
+const SEC_KEY = "cw.settingsSec";
+const SECTIONS = ["model", "project", "billing", "github", "check"];
+function settingsSec() {
+  let v = null;
+  try { v = localStorage.getItem(SEC_KEY); } catch { /* ignore */ }
+  return SECTIONS.includes(v) ? v : "model";
+}
+function openSettings(sec) {
+  try { localStorage.setItem(SEC_KEY, sec); } catch { /* ignore */ }
+  if (S.view === "connectors") render(); else setView("connectors");
+}
+function renderSettings() {
+  const sec = settingsSec();
+  document.querySelectorAll("#settings-nav .sn-item").forEach((b) => {
+    const on = b.dataset.sec === sec;
+    b.classList.toggle("active", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
+  document.querySelectorAll("#view-connectors .set-pane").forEach((el) => el.classList.toggle("hidden", el.dataset.pane !== sec));
+  const p = S.state.projects.find((x) => x.id === S.projectId) ?? null;
+  $("sn-project").textContent = p ? p.name : "no project";
+  renderModelSettings(p, p ? chatSessionOf(p.id) : null);
+  if (sec === "github" && !S.connShown) { S.connShown = true; renderConnectors(); }
+}
+document.querySelectorAll("#settings-nav .sn-item").forEach((b) => { b.onclick = () => openSettings(b.dataset.sec); });
+document.querySelectorAll("#view-connectors [data-goto]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); openSettings(a.dataset.goto); }; });
 
 // ---------- connectors ----------
 // Built once per visit to the tab (not on every live update), so typing isn't interrupted.
@@ -289,7 +318,7 @@ function renderPickerList() {
   else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "None added yet"));
   if (window.CW.mode === "hosted") {
     ul.append(h("li", { class: "muted small-text empty-help" }, "This online dashboard can't see the folders on your computer. To add a project, clone its GitHub repo."));
-    ul.append(h("li", { class: "group" }, h("button", { class: "btn small primary", onclick: () => { closePicker(); S.view = "connectors"; S.connShown = false; render(); } }, "Add a repo from Settings")));
+    ul.append(h("li", { class: "group" }, h("button", { class: "btn small primary", onclick: () => { closePicker(); openSettings("github"); } }, "Add a repo from Settings")));
     return;
   }
   const addable = notAdded.filter((it) => it.exists || window.CW.mode === "demo");
@@ -424,6 +453,7 @@ function renderProjects() {
 function renderPolicy() {
   const box = $("policy");
   const p = S.state.projects.find((x) => x.id === S.projectId);
+  $("policy-none").classList.toggle("hidden", Boolean(p));
   if (!p) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
   const field = (label, input) => h("label", {}, label, input);
@@ -431,7 +461,7 @@ function renderPolicy() {
   const turnsIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.minTurnsBetweenSwitches });
   const budgetIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.budgetUSD });
   const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
-  const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
+  const pathIn = h("input", { type: "text", value: p.path });
   const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
   const smartIn = h("input", { type: "checkbox", checked: p.policy.smartAuto !== false, style: "width:auto", title: "When the quick rules aren't sure how hard a message is, Haiku takes a look first (a fraction of a cent)." });
   const trimIn = h("input", { type: "checkbox", checked: p.policy.trimContext !== false, style: "width:auto", title: "Long chats: older turns are summarized so each new turn sends fewer tokens. Claude Code does it for Claude (not during security or schema work); Haiku does it for other models." });
@@ -451,10 +481,7 @@ function renderPolicy() {
       }); } }, "Reset"),
     );
   }).catch(() => { /* older server */ });
-  let open = false;
-  try { open = localStorage.getItem("cw.policyOpen") !== "0"; } catch { /* ignore */ }
-  const det = h("details", { open: open ? "" : null, ontoggle: (e) => { try { localStorage.setItem("cw.policyOpen", e.target.open ? "1" : "0"); } catch { /* ignore */ } } },
-    h("summary", { title: `Settings for ${p.name}` }, h("h4", { class: "inline" }, "Project settings")));
+  const det = h("div", { class: "set-form" });
   box.replaceChildren(det);
   // Each setting gets one plain line of help under it.
   const setting = (label, input, help) => h("div", { class: "setting" }, h("label", {}, label, input), h("div", { class: "help" }, help));
@@ -471,7 +498,8 @@ function renderPolicy() {
     setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80% and new messages stop at 100%."),
     setting("Highest auto model", maxSel, "The most expensive model Auto may pick. Security and schema work still gets Opus or higher."),
     adv,
-    h("button", { class: "btn small", onclick: () => guard(async () => {
+    h("div", { class: "row-actions set-actions" },
+    h("button", { class: "btn primary", onclick: () => guard(async () => {
       await api("PATCH", `/api/projects/${p.id}`, {
         path: pathIn.value, logTranscripts: logIn.checked,
         policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked, trimContext: trimIn.checked, trimAtTokens: Number(trimAtIn.value) },
@@ -479,14 +507,14 @@ function renderPolicy() {
       toast("Settings saved");
       await refresh();
     }) }, "Save"),
-    h("button", { class: "btn small danger", title: "Takes the project off this dashboard. Nothing on GitHub changes.", onclick: () => guard(async () => {
+    h("button", { class: "btn danger", title: "Takes the project off this dashboard. Nothing on GitHub changes.", onclick: () => guard(async () => {
       const where = window.CW.mode === "hosted" ? "Its copy on the dashboard is deleted; anything Claude did is already on its cw/… branches on GitHub." : "The folder on this computer is not touched.";
       if (!window.confirm(`Remove ${p.name} from the dashboard, with its sessions? ${where}`)) return;
       await api("DELETE", `/api/projects/${p.id}`);
       if (S.projectId === p.id) S.projectId = null;
       toast(`Removed ${p.name}`);
       await refresh();
-    }) }, "Remove project"),
+    }) }, "Remove project")),
   );
 }
 
@@ -1012,6 +1040,7 @@ function setView(v) {
   try { localStorage.setItem("cw.view", v); } catch { /* ignore */ }
   touchView();
   if (v === "chat") { loadFeed().then(render).catch((e) => toast(e.message)); scrollFeed(true); }
+  if (v === "connectors") loadFeed().then(render).catch((e) => toast(e.message));
   if (v === "sessions" && !S.outside) loadOutside(false);
   render();
 }
@@ -1045,6 +1074,18 @@ function renderChatView() {
   $("cv-session").title = cs ? `Last routing decision: ${cs.lastReason}` : "";
   $("cv-new").disabled = !p;
   const running = cs?.status === "running";
+  renderRouteChip(p, cs);
+  renderFeed();
+  markChatSeen();
+  const n = st.projects.length;
+  $("cv-hint").textContent = !n ? "Add a project first (Settings › GitHub & repos › Clone & add, or + Add a folder in the project menu at the top)."
+    : p ? `To ${p.name}${running ? " (busy: @ another project to use it meanwhile)" : ""} · type @ to switch project`
+    : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
+}
+
+// Settings › Model & effort: the pickers and the spend line for the project's chat.
+function renderModelSettings(p, cs) {
+  const st = S.state;
   const ms = $("cv-model"), ef = $("cv-effort");
   const extGroup = $("cv-model-ext");
   extGroup.replaceChildren(
@@ -1056,30 +1097,18 @@ function renderChatView() {
   ef.disabled = !p || Boolean(cs?.external);
   const spent = p ? st.spend.byProject[p.id]?.total ?? 0 : 0;
   const budget = p?.policy.budgetUSD;
+  const row = (label, value, note) => h("div", { class: "bill-row" }, h("span", {}, label), h("strong", {}, value), note ? h("span", { class: "muted small-text" }, note) : h("span"));
   $("cv-costs").replaceChildren(
-    p ? h("span", {}, h("strong", {}, usd(cs?.costUSD ?? 0)), " this chat · ", h("strong", {}, usd(spent)), ` ${p.name}${budget ? ` of ${usd(budget)}` : ""}`) : "",
-    p ? " · " : "", h("span", {}, h("strong", {}, usd(st.spend.total)), " all projects"),
-    st.hosted ? h("span", {}, ` · month ${usd(st.hosted.monthSpend)} of ${usd(st.hosted.monthlyBudgetUSD)}`) : "",
-    cs?.external ? h("span", { class: "muted" }, " · now on ", h("span", { class: "tier ext" }, cs.external.label), cs.external.agent ? " (agent)" : " (chat only)")
-      : cs && cs.status !== "running" && cs.turns.length ? h("span", { class: "muted" }, " · now on ", tierChip(cs.router.tier), ` ${cs.router.effort}`) : "");
-  renderRouteChip(p, cs);
-  renderFeed();
-  markChatSeen();
-  const n = st.projects.length;
-  $("cv-hint").textContent = !n ? "Add a project first (Settings › Clone & add, or + Add a folder in the project menu at the top)."
-    : p ? `To ${p.name}${running ? " (busy: @ another project to use it meanwhile)" : ""} · type @ to switch project`
-    : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
+    p ? row("This chat", usd(cs?.costUSD ?? 0), cs?.external ? `now on ${cs.external.label}${cs.external.agent ? " (agent)" : " (chat only)"}` : cs && cs.status !== "running" && cs.turns.length ? `now on ${TIERS[cs.router.tier]} ${cs.router.effort}` : "") : "",
+    p ? row(`${p.name}, all time`, usd(spent), budget ? `budget ${usd(budget)} a month` : "no budget cap") : "",
+    row("All projects, all time", usd(st.spend.total), ""),
+    st.hosted ? row("This month (hosted)", usd(st.hosted.monthSpend), `cap ${usd(st.hosted.monthlyBudgetUSD)}`) : "");
 }
 
-// The chip above the chat: "Auto · Sonnet medium · $0.04". Tapping it shows the model and effort
-// pickers and the cost breakdown, so they're one tap away without filling the screen.
-const ROUTE_KEY = "cw.routeOpen";
-function routeOpen() { try { return localStorage.getItem(ROUTE_KEY) === "1"; } catch { return false; } }
+// The chip above the chat: "Auto · Sonnet medium · $0.04". The pickers live in Settings › Model &
+// effort, so the chat keeps its full height; tapping the chip goes there.
 function renderRouteChip(p, cs) {
   const chip = $("cv-route");
-  const open = routeOpen();
-  $("cv-details").classList.toggle("hidden", !open);
-  chip.setAttribute("aria-expanded", String(open));
   chip.disabled = !p;
   const mode = cs?.external ? cs.external.label : cs?.router.pinned != null ? TIERS[cs.router.pinned] : "Auto";
   const now = cs?.external ? null : cs?.turns.length ? cs.router.tier : null;
@@ -1089,12 +1118,9 @@ function renderRouteChip(p, cs) {
     mode === "Auto" && now !== null ? h("span", { class: `rc-tier tc${now}` }, TIERS[now]) : null,
     effort ? h("span", { class: "rc-dim" }, effort) : null,
     h("span", { class: "rc-cost" }, usd(cs?.costUSD ?? 0)),
-    h("span", { class: "rc-caret", "aria-hidden": "true" }, open ? "▴" : "▾")].filter(Boolean));
+    h("span", { class: "rc-caret", "aria-hidden": "true" }, "⚙")].filter(Boolean));
 }
-$("cv-route").onclick = () => {
-  try { localStorage.setItem(ROUTE_KEY, routeOpen() ? "0" : "1"); } catch { /* ignore */ }
-  renderChatView();
-};
+$("cv-route").onclick = () => openSettings("model");
 
 // Question cards from agent mode: spend, run a command, apply changes. One press answers it.
 function askCard(m, sessionId) {
@@ -1219,7 +1245,7 @@ async function ensureChatSession() {
 $("cv-model").onchange = () => guard(async () => {
   const v = $("cv-model").value;
   const cs = await ensureChatSession();
-  if (v === "ext:pick") { $("cv-model").blur(); renderChatView(); return openModelPicker(cs); }
+  if (v === "ext:pick") { $("cv-model").blur(); render(); return openModelPicker(cs); }
   if (v.startsWith("ext:")) return;
   if (cs.external) await api("POST", `/api/sessions/${cs.id}/external`, { model: null });
   await api("POST", `/api/sessions/${cs.id}/pin`, { tier: v === "off" ? null : Number(v) });

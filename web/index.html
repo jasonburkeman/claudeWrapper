@@ -46,7 +46,6 @@
     </span>
   </header>
   <div id="auth-banner" class="auth-banner hidden" role="alert"></div>
-  <div id="hosted-note" class="hosted-note hidden" role="note"></div>
 
   <div class="layout">
     <main id="main">
@@ -57,22 +56,8 @@
             <span id="cv-session" class="muted small-text"></span>
           </div>
           <div class="cv-actions">
-            <button id="cv-route" class="cv-route" type="button" aria-controls="cv-details" aria-expanded="false" title="Model, effort and cost for this chat"></button>
+            <button id="cv-route" class="cv-route" type="button" title="Model, effort and cost for this chat. Click to change them in Settings › Model"></button>
             <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
-          </div>
-          <div id="cv-details" class="cv-details hidden">
-            <div class="cv-controls">
-              <label class="muted small-text" for="cv-model">Model</label>
-              <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
-                <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
-                <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
-              </select>
-              <label class="muted small-text" for="cv-effort">Effort</label>
-              <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
-                <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
-              </select>
-            </div>
-            <div id="cv-costs" class="cv-costs small-text"></div>
           </div>
         </div>
         <div id="feed" class="chat feed" aria-live="polite"></div>
@@ -190,15 +175,66 @@
       </section>
 
       <section id="view-connectors" class="hidden">
-        <div class="row-head">
-          <div>
-            <h2>Settings</h2>
-            <div class="muted small-text">Settings for the project picked at the top (budget, highest model), then GitHub and other models.</div>
+        <div class="settings-layout">
+          <nav class="settings-nav" id="settings-nav" aria-label="Settings sections">
+            <div class="sn-head"><span class="muted small-text">Settings for</span> <strong id="sn-project">no project</strong></div>
+            <button type="button" class="sn-item" data-sec="model"><span class="sn-ico" aria-hidden="true">◇</span>Model &amp; effort</button>
+            <button type="button" class="sn-item" data-sec="project"><span class="sn-ico" aria-hidden="true">▤</span>Project</button>
+            <button type="button" class="sn-item" data-sec="billing"><span class="sn-ico" aria-hidden="true">$</span>Billing &amp; usage</button>
+            <div class="sn-group muted small-text">Access</div>
+            <button type="button" class="sn-item" data-sec="github"><span class="sn-ico" aria-hidden="true">⎇</span>GitHub &amp; repos</button>
+            <button type="button" class="sn-item" data-sec="check"><span class="sn-ico" aria-hidden="true">✓</span>Connection check</button>
+          </nav>
+          <div class="settings-body">
+            <section class="set-pane" data-pane="model">
+              <h2 class="set-title">Model &amp; effort</h2>
+              <p class="muted small-text set-sub">For this project's chat. Leave both on Auto and the router picks per message. Picking one keeps the chat on it until you set Auto again.</p>
+              <div class="set-form">
+                <div class="setting">
+                  <label for="cv-model">Model</label>
+                  <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
+                    <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
+                    <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
+                  </select>
+                  <div class="help">Auto: Haiku for simple asks, Sonnet for normal work, Opus or Fable for hard problems. Security and schema work always gets Opus or higher.</div>
+                </div>
+                <div class="setting">
+                  <label for="cv-effort">Effort</label>
+                  <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
+                    <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
+                  </select>
+                  <div class="help">How hard Claude thinks. Higher costs more.</div>
+                </div>
+              </div>
+              <p class="muted small-text">Highest model Auto may pick and the monthly budget are under <a href="#" data-goto="project">Project</a>. What it costs is under <a href="#" data-goto="billing">Billing &amp; usage</a>.</p>
+            </section>
+            <section class="set-pane" data-pane="project">
+              <h2 class="set-title">Project</h2>
+              <p class="muted small-text set-sub">Folder, budget and how Auto behaves for the project picked at the top.</p>
+              <section id="policy" class="policy hidden"></section>
+              <p id="policy-none" class="muted hidden">Choose a project with <strong>Project ▾</strong> at the top.</p>
+            </section>
+            <section class="set-pane" data-pane="github">
+              <h2 class="set-title">GitHub &amp; repos</h2>
+              <p class="muted small-text set-sub">GitHub and other model keys.</p>
+              <div id="connectors"></div>
+            </section>
+            <section class="set-pane" data-pane="billing">
+              <h2 class="set-title">Billing &amp; usage</h2>
+              <p class="muted small-text set-sub">Spend in US dollars. The Costs tab has the full breakdown by model and project.</p>
+              <div id="cv-costs" class="cv-costs"></div>
+              <div id="hosted-box" class="hidden">
+                <h3 class="set-h3">Hosted dashboard</h3>
+                <p id="hosted-note" class="hosted-note muted small-text"></p>
+              </div>
+            </section>
+            <section class="set-pane" data-pane="check">
+              <h2 class="set-title">Connection check</h2>
+              <p class="muted small-text set-sub">Checks sign-in, the project folder, and that Claude answers. Sends one tiny Haiku message (a fraction of a cent).</p>
+              <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
+            </section>
           </div>
-          <button id="test-conn" class="btn" title="Check sign-in, the project folder, and that Claude answers">Test connection</button>
         </div>
-        <section id="policy" class="policy card hidden"></section>
-        <div id="connectors"></div>
       </section>
 
       <section id="view-costs" class="hidden">
