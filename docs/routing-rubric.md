@@ -49,3 +49,11 @@ Evaluate top to bottom; first matching row sets the **floor**. A floor can be ra
 | T0 | rename, format, convert, list, what is, typo, lint, sort, regex for |
 
 Keywords set a floor only; they never pull a task below what the classifier decided.
+
+## 5. Labeled routing set
+
+`eval/routing/cases.ts` holds about 60 prompts labeled with the task type and the cheapest acceptable tier. `npm run eval:classify` scores the free rules against it (no model calls, no spend), and `npm test` fails if any security/schema case lands below Opus, if anything that needs Sonnet lands on Haiku, or if type accuracy drops under 95%.
+
+First run (2026-12-12), before the fixes in the same PR: 69% type accuracy, **9 security/schema prompts below Opus**, 5 long messages sent to Haiku because of an incidental "list", "sort", "convert" or "format". After: 98%, 0, 0. Fixes: more security and data wording (other users' data, signatures, injection, `*_API_KEY`, saved-state format, purging old data), "design" only counts as architecture when it's about a system, and a "simple" keyword only wins in a message of 14 words or fewer.
+
+The rules were tuned against this set, so its score flatters them. Add every real misroute as a new case before fixing it, so the set keeps getting harder.
