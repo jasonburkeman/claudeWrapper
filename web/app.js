@@ -461,16 +461,16 @@ function renderPolicy() {
   const adv = h("details", { class: "advanced" }, h("summary", { class: "small-text" }, "Advanced"),
     setting("Down-switch margin", marginIn, "Auto moves to a cheaper model only when the saving beats the cost of re-reading the chat by this much. Higher means fewer switches."),
     setting("Turns between switches", turnsIn, "Auto waits at least this many messages between model changes, so the cache isn't thrown away."),
+    setting("Haiku checks hard messages", smartIn, "When unsure how hard a message is, Haiku takes a quick look first (a fraction of a cent)."),
+    setting("Trim long chats", trimIn, "Summarize old turns in long chats so each new message costs less."),
     setting("Trim Claude at (tokens)", trimAtIn, "When a chat gets this long, older turns are summarized. 100,000 or more."),
-    setting("Save transcripts", logIn, "Keep a copy of each chat on disk for your own records."));
+    setting("Save transcripts", logIn, "Keep a copy of each chat on disk for your own records."),
+    learnBox);
   det.append(
     setting("Working folder", pathIn, "Where Claude reads and edits files for this project."),
     setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80% and new messages stop at 100%."),
     setting("Highest auto model", maxSel, "The most expensive model Auto may pick. Security and schema work still gets Opus or higher."),
-    setting("Haiku checks hard messages", smartIn, "When unsure how hard a message is, Haiku takes a quick look first (a fraction of a cent)."),
-    setting("Trim long chats", trimIn, "Summarize old turns in long chats so each new message costs less."),
     adv,
-    learnBox,
     h("button", { class: "btn small", onclick: () => guard(async () => {
       await api("PATCH", `/api/projects/${p.id}`, {
         path: pathIn.value, logTranscripts: logIn.checked,
@@ -501,16 +501,14 @@ function renderSessions() {
   for (const s of rows) {
     const hit = sessionCacheHit(s);
     tb.append(h("tr", { class: s.id === S.sessionId ? "active" : "", onclick: () => openSession(s.id) },
-      h("td", {}, s.title),
-      h("td", {}, tierChip(s.router.tier), s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null),
-      h("td", {}, s.router.effort),
-      h("td", { class: `status-${s.status}` }, s.status),
-      h("td", {}, hit === null ? "–" : pct(hit)),
+      h("td", {}, s.title, s.status !== "idle" ? h("span", { class: `muted small-text status-${s.status}` }, s.status === "running" ? "  · working…" : `  · ${s.status}`) : null),
+      h("td", { title: [s.lastReason && `Why: ${s.lastReason}`, hit === null ? "" : `Cache hit ${pct(hit)}`].filter(Boolean).join(" · ") },
+        tierChip(s.router.tier), " ", h("span", { class: "muted small-text" }, s.router.effort),
+        s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null),
       h("td", {}, usd(s.costUSD)),
-      h("td", { class: "reason" }, s.lastReason),
     ));
   }
-  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, p ? `No sessions in ${p.name} yet. Click the blue + New session to start one.` : "No project chosen yet. Click Project ▾ at the top to pick one.")));
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 3, class: "muted" }, p ? `No sessions in ${p.name} yet. Click the blue + New session to start one.` : "No project chosen yet. Click Project ▾ at the top to pick one.")));
   renderClaudeCode(p);
   renderOutsideProject(p);
 }
@@ -700,10 +698,8 @@ function renderCosts() {
   const t = c.totals;
   const tiles = h("div", { class: "cost-tiles" },
     tile("Today", usd(t.todayUSD)),
-    tile("This month", usd(t.monthUSD), "calendar month, UTC"),
-    tile("All time", usd(t.spentUSD), `${t.turns} turns`),
-    tile(`Saved vs ${c.topModel}`, usd(t.savedUSD) + pct(t), `all on ${c.topModel}: ${usd(t.topUSD)}`),
-    tile("Saved by prompt cache", usd(t.cacheSavedUSD), `${cacheShare(t)} of prompt tokens read from cache`));
+    tile("This month", usd(t.monthUSD), `${usd(t.spentUSD)} all time`),
+    tile("Saved by Auto", usd(t.savedUSD) + pct(t), `vs. always using ${c.topModel}`));
 
   // Spend per day: one series, so one color and no legend; hover a bar for the numbers.
   const max = Math.max(...c.byDay.map((d) => d.spentUSD), 0);
@@ -728,6 +724,7 @@ function renderCosts() {
         h("td", {}, name), h("td", {}, usd(b.spentUSD)), h("td", {}, String(b.turns)), h("td", { class: "muted" }, cacheShare(b)), h("td", { class: "muted" }, usd(b.topUSD)), h("td", {}, usd(b.savedUSD) + pct(b)))))));
   const projName = (id) => st.projects.find((p) => p.id === id)?.name ?? "(removed project)";
   const notes = [
+    `Prompt cache saved ${usd(t.cacheSavedUSD)} (${cacheShare(t)} of prompt tokens read from cache) over ${t.turns} turns.`,
     `"Saved" re-prices each turn's own tokens at ${c.topModel}'s list price (prices ${st.priceTable}). It assumes ${c.topModel} would have used the same tokens, so it's an estimate.`,
     c.claudeBilled ? "Claude is billed to an API key here, so Claude costs are real charges." : "Claude runs on your plan sign-in here, so Claude costs are list-price value, not charges. Other models (OpenRouter) are real charges.",
     "Prompt cache: Claude Code caches Claude's prompts itself. For other models the app keeps each chat on one OpenRouter provider and keeps the start of the history steady, so the provider's cache gets hits.",
@@ -738,11 +735,13 @@ function renderCosts() {
     ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))) : "";
   box.replaceChildren(h("div", { class: "costs-view" },
     alerts, tiles, chart,
-    h("div", { class: "cost-tables" },
-      table("By project", "Project", Object.entries(c.byProject).map(([id, b]) => [projName(id), b, () => { S.view = "sessions"; S.projectId = id; render(); }])),
-      table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
-      table("By kind of work", "Kind", Object.entries(c.byTaskType).map(([k, b]) => [k, b]))),
-    ...notes.map((n) => h("p", { class: "muted small-text" }, n))));
+    table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
+    h("details", { class: "card more" }, h("summary", {}, "More: by project, by kind of work"),
+      h("div", { class: "cost-tables" },
+        table("By project", "Project", Object.entries(c.byProject).map(([id, b]) => [projName(id), b, () => { S.view = "sessions"; S.projectId = id; render(); }])),
+        table("By kind of work", "Kind", Object.entries(c.byTaskType).map(([k, b]) => [k, b])))),
+    h("details", { class: "more" }, h("summary", { class: "muted small-text" }, "How these numbers are worked out"),
+      ...notes.map((n) => h("p", { class: "muted small-text" }, n)))));
 }
 
 // ---------- actions ----------

@@ -106,7 +106,7 @@
         <div id="first-run" class="card first-run hidden">
           <div class="row-head"><strong>Getting started</strong><button id="first-run-hide" class="btn small" type="button">Hide</button></div>
           <ol>
-            <li id="fr-1"><strong>Pick a project</strong> with the <em>Project ▾</em> button at the top (or Import / + New on the left).</li>
+            <li id="fr-1"><strong>Pick a project</strong> with the <em>Project ▾</em> button at the top.</li>
             <li id="fr-2">Click <strong>+ New session</strong> (top bar, or the blue button above the sessions table).</li>
             <li id="fr-3"><strong>Type a message</strong> in the box under the chat and press Send. The router picks the model for each turn.</li>
           </ol>
@@ -114,22 +114,15 @@
         <p id="no-project-hint" class="no-project hidden">Choose a project to start a session: click <strong>Project ▾</strong> at the top.</p>
         <div class="table-wrap">
           <table class="sessions">
-            <thead><tr><th title="One conversation about one task">Session</th><th title="Which Claude answered last: Haiku (cheapest), Sonnet, Opus, Fable (most capable)">Model</th><th title="How hard the model thinks: low, medium, high, xhigh. Higher costs more">Effort</th><th title="idle: waiting for you · running: Claude is working">Status</th><th title="How much Claude reused instead of re-reading. Higher is cheaper">Cache hit</th><th title="Spent so far, in US dollars">Cost</th><th title="Why the app picked this model for the last message">Why this model</th></tr></thead>
+            <thead><tr><th title="One conversation about one task">Session</th><th title="Which Claude answered last, and how hard it thought. Hover a row for why">Model</th><th title="Spent so far, in US dollars">Cost</th></tr></thead>
             <tbody id="session-rows"></tbody>
           </table>
         </div>
 
         <details class="explain card">
-          <summary>What do these columns mean? How does Auto work?</summary>
+          <summary>How does Auto pick the model?</summary>
           <p><strong>Auto</strong> picks a Claude model for each message: Haiku for simple asks (cheapest), Sonnet for normal work, Opus or Fable for hard problems. Security and database work always gets Opus or better. It only changes model between messages, and only when that saves money.</p>
-          <ul>
-            <li><strong>Model</strong>: which Claude answered last.</li>
-            <li><strong>Effort</strong>: how hard it thought (low → xhigh). Higher costs more.</li>
-            <li><strong>Status</strong>: idle means it's waiting for you; running means Claude is working.</li>
-            <li><strong>Cache hit</strong>: how much of the conversation Claude reused instead of re-reading. Higher is cheaper; it dips right after a model change.</li>
-            <li><strong>Cost</strong>: dollars spent in this session so far.</li>
-            <li><strong>Why this model</strong>: the app's one-line reason for its last choice.</li>
-          </ul>
+          <p>The <strong>Model</strong> column shows which Claude answered last and its effort (low → xhigh; higher costs more). Hover a row for the reason it was picked and how much of the chat was reused from cache.</p>
           <p class="muted small-text">Click <strong>? Help</strong> at the top right for the tour.</p>
         </details>
 
@@ -184,12 +177,12 @@
           </div>
         </section>
 
-        <details id="cc-sessions" class="card cc hidden" open>
+        <details id="cc-sessions" class="card cc hidden">
           <summary>Claude Code sessions in this folder <span id="cc-count" class="muted"></span></summary>
           <p class="muted small-text">Sessions you ran in Claude Code itself. "Continue here" picks one up with its earlier messages and keeps it the same conversation, so it stays in step with Claude Code.</p>
           <div class="table-wrap"><table class="cc-table"><tbody id="cc-rows"></tbody></table></div>
         </details>
-        <details id="outside-sessions" class="card cc hidden" open>
+        <details id="outside-sessions" class="card cc hidden">
           <summary>Elsewhere: Cowork, Claude Code on the web, branches <span id="outside-proj-count" class="muted"></span></summary>
           <p class="muted small-text">This project's work outside the dashboard. Read-only: open it where it lives.</p>
           <div id="outside-proj"></div>
