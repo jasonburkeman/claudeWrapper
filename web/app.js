@@ -430,6 +430,7 @@ function renderPolicy() {
   const marginIn = h("input", { type: "number", step: "0.1", min: "0", value: p.policy.margin });
   const turnsIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.minTurnsBetweenSwitches });
   const budgetIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.budgetUSD });
+  const turnCapIn = h("input", { type: "number", step: "0.5", min: "0", value: p.policy.turnCapUSD ?? 0 });
   const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
   const pathIn = h("input", { type: "text", value: p.path, style: "width:140px" });
   const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
@@ -468,13 +469,14 @@ function renderPolicy() {
     learnBox);
   det.append(
     setting("Working folder", pathIn, "Where Claude reads and edits files for this project."),
-    setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80% and new messages stop at 100%."),
+    setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80%, new messages stop at 100%, and a turn that would go past it is stopped."),
+    setting("Most per message (USD)", turnCapIn, "Stops any single Claude turn that spends more than this; 0 means no limit."),
     setting("Highest auto model", maxSel, "The most expensive model Auto may pick. Security and schema work still gets Opus or higher."),
     adv,
     h("button", { class: "btn small", onclick: () => guard(async () => {
       await api("PATCH", `/api/projects/${p.id}`, {
         path: pathIn.value, logTranscripts: logIn.checked,
-        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked, trimContext: trimIn.checked, trimAtTokens: Number(trimAtIn.value) },
+        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), turnCapUSD: Number(turnCapIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked, trimContext: trimIn.checked, trimAtTokens: Number(trimAtIn.value) },
       });
       toast("Settings saved");
       await refresh();

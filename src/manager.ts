@@ -1,6 +1,7 @@
 // Session manager (design §2): project registry, per-project policy and spend, sessions,
 // turn log, and the control plane (pin, force stop, switch, handoff sub-session, floor override).
 
+import { requestCost, turnCeiling, TurnSpendGuard, type RequestUsage } from "./turncap.js";
 import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -38,8 +39,10 @@ export interface Policy {
   minTurnsBetweenSwitches: number;
   /** Highest tier the router may pick on its own (a security/schema floor can still exceed it). */
   maxTier: Tier;
-  /** Monthly budget in USD; 0 = none. Shown against spend. */
+  /** Monthly budget in USD; 0 = none. New messages stop at 100%, and a running turn stops when it would pass it. */
   budgetUSD: number;
+  /** Most a single message (one Claude turn) may spend, USD; 0 = no cap. The turn is stopped when it passes this. */
+  turnCapUSD: number;
   /** Ask Haiku how hard a message is when the free rules aren't sure (fractions of a cent per check). */
   smartAuto: boolean;
   /** Context trimming (src/trim.ts): summarize older turns so each turn sends fewer tokens. */
@@ -201,7 +204,7 @@ interface Persisted {
   alertsFired?: string[];
 }
 
-export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, smartAuto: true, trimContext: true, trimAtTokens: DEFAULT_TRIM_AT };
+export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, turnCapUSD: 0, smartAuto: true, trimContext: true, trimAtTokens: DEFAULT_TRIM_AT };
 
 const PUSHBACK = /\b(that'?s wrong|still (failing|broken|wrong)|doesn'?t work|not working|same error|try again)\b/i;
 
@@ -717,6 +720,11 @@ export class SessionManager extends EventEmitter {
     progress(this.live.has(s.id) && ws.sessionId ? "thinking" : "starting");
     let streamed = 0; // characters already shown from partial messages for the current assistant message
     const watch = new TestWatch();
+    const hostedCap = this.opts.hosted;
+    const spend = new TurnSpendGuard(turnCeiling({
+      turnCapUSD: project.policy.turnCapUSD ?? 0, budgetUSD: project.policy.budgetUSD, projectMonthUSD: this.monthSpend(project.id),
+      ...(hostedCap ? { hostedCapUSD: hostedCap.monthlyBudgetUSD, hostedMonthUSD: this.monthSpend() } : {}),
+    }), c.costUSD);
     const onEvent = (e: unknown) => {
       const ev = e as { type: string; message?: SdkLike; preTokens?: number; postTokens?: number | null };
       if (ev.type === "compacted") {
@@ -740,6 +748,11 @@ export class SessionManager extends EventEmitter {
         } else if (se?.type === "content_block_start" && se.content_block?.type === "thinking") {
           progress("thinking");
         }
+      }
+      if (m.type === "assistant" && spend.add(requestCost(ws!.tier, m.message?.usage)) && spend.ceiling) {
+        s.messages.push({ role: "system", at: new Date().toISOString(), text: `Stopped this turn: it had spent about $${spend.spentUSD.toFixed(2)}, past ${spend.ceiling.why}. File edits or commands it already ran stay as they are. Raise the cap under Settings to let longer turns finish.` });
+        this.changed(s.id);
+        void ws!.interrupt().catch(() => undefined);
       }
       if (m.type === "assistant" && m.parent_tool_use_id === null) {
         for (const b of m.message?.content ?? []) {
@@ -883,11 +896,12 @@ export class SessionManager extends EventEmitter {
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     const p = this.project(s.projectId);
     const h = this.opts.hosted;
+    // The project budget applies on the PC too (Settings said "new messages stop at 100%", but only hosted did).
+    const pm = this.monthSpend(p.id);
+    if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget under Settings › Budget to continue.`);
     if (h) {
       const month = this.monthSpend();
       if (month >= h.monthlyBudgetUSD) throw new HttpError(402, `This month's spend ($${month.toFixed(2)}) has reached the dashboard's monthly cap of $${h.monthlyBudgetUSD.toFixed(2)}. Raise CW_MONTHLY_BUDGET_USD in wrangler.jsonc and deploy again to continue.`);
-      const pm = this.monthSpend(p.id);
-      if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget under Project settings (left side) to continue.`);
       if (p.path && !isDir(p.path) && p.repo && h.reclone) return; // cloned again when the message is sent
     }
     if (this.opts.validatePaths && p.path && !isDir(p.path)) {
@@ -1536,7 +1550,7 @@ interface SdkLike {
   type: string;
   subtype?: string;
   parent_tool_use_id?: string | null;
-  message?: { content?: { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }[] };
+  message?: { usage?: RequestUsage; content?: { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }[] };
   event?: { type: string; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } };
 }
 
@@ -1593,6 +1607,7 @@ function sanitizePolicy(p: Policy): Policy {
     minTurnsBetweenSwitches: Math.round(num(p.minTurnsBetweenSwitches, 0, 50, DEFAULT_POLICY.minTurnsBetweenSwitches)),
     maxTier: Math.round(num(p.maxTier, 0, 3, 3)) as Tier,
     budgetUSD: num(p.budgetUSD, 0, 1e6, 0),
+    turnCapUSD: num(p.turnCapUSD, 0, 1e6, 0),
     smartAuto: p.smartAuto !== false,
     trimContext: p.trimContext !== false,
     trimAtTokens: Math.round(num(p.trimAtTokens, MIN_COMPACT_WINDOW, 1_000_000, DEFAULT_TRIM_AT)),
