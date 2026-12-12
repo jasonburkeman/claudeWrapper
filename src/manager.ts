@@ -188,7 +188,18 @@ export interface UiState {
   projectRoots: string[];
   /** Unified chat: the session each project's messages go to (projectId -> sessionId). */
   chatSessions: Record<string, string>;
+  /** Settings › Model & effort › Default for new chats: applied to every new top-level session in any project. */
+  defaults: ModelDefaults;
 }
+
+/** Global default model and effort for new chats. All null = Auto for both. */
+export interface ModelDefaults {
+  tier: Tier | null;
+  effort: Effort | null;
+  /** A non-Claude model (OpenRouter) instead of Claude. */
+  external: { model: string; label: string; supportsTools: boolean } | null;
+}
+const NO_DEFAULTS: ModelDefaults = { tier: null, effort: null, external: null };
 
 interface Persisted {
   version: 1;
@@ -210,7 +221,7 @@ export class SessionManager extends EventEmitter {
   private sessions = new Map<string, SessionRecord>();
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
-  private ui: UiState = { lastProjectId: null, projectRoots: [], chatSessions: {} };
+  private ui: UiState = { lastProjectId: null, projectRoots: [], chatSessions: {}, defaults: { ...NO_DEFAULTS } };
   private syncedSnapshot: SyncSnapshot | null = null;
   /** Hosted: sessions whose Claude Code conversation was lost in a restart; the next turn starts from a recap. */
   private needsRecap = new Set<string>();
@@ -254,6 +265,7 @@ export class SessionManager extends EventEmitter {
       lastProjectId: data.ui.lastProjectId ?? null,
       projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [],
       chatSessions: data.ui.chatSessions && typeof data.ui.chatSessions === "object" ? { ...data.ui.chatSessions } : {},
+      defaults: data.ui.defaults && typeof data.ui.defaults === "object" ? { ...NO_DEFAULTS, ...data.ui.defaults } : { ...NO_DEFAULTS },
     };
     for (const s of data.sessions) {
       // Sessions saved before read tracking existed: count their history as already seen.
@@ -315,7 +327,22 @@ export class SessionManager extends EventEmitter {
   // ---------- UI state ----------
 
   uiState(): UiState {
-    return { ...this.ui, projectRoots: [...this.ui.projectRoots], chatSessions: { ...this.ui.chatSessions } };
+    return { ...this.ui, projectRoots: [...this.ui.projectRoots], chatSessions: { ...this.ui.chatSessions }, defaults: { ...this.ui.defaults } };
+  }
+
+  /** Default model and effort for new chats in every project. external: an OpenRouter model id, or null for Claude. */
+  async setDefaults(d: { tier: Tier | null; effort: Effort | null; external: string | null }): Promise<UiState> {
+    let external: ModelDefaults["external"] = null;
+    if (d.external) {
+      const x = this.opts.external;
+      if (!x?.configured()) throw new HttpError(400, "Other models need an OpenRouter key. See Help › Other models.");
+      const m = (await x.models()).find((y) => y.id === d.external);
+      if (!m) throw new HttpError(404, `model ${d.external} isn't offered`);
+      external = { model: m.id, label: m.name, supportsTools: Boolean(m.supportsTools) };
+    }
+    this.ui.defaults = { tier: external ? null : d.tier, effort: external ? null : d.effort, external };
+    this.save();
+    return this.uiState();
   }
 
   /** Replace the list of projects folders. In live mode each must exist. */
@@ -483,7 +510,10 @@ export class SessionManager extends EventEmitter {
   }
 
   createSession(projectId: string, opts: { title?: string; pin?: Tier | null; parentId?: string | null; resumeFrom?: string | null } = {}): SessionRecord {
-    this.project(projectId);
+    const project = this.project(projectId);
+    // No explicit pin on a new top-level session: the global default (Settings › Model & effort) applies.
+    const def = opts.pin === undefined && !opts.parentId && !opts.resumeFrom ? this.ui.defaults : NO_DEFAULTS;
+    if (opts.pin === undefined && def.tier !== null) opts = { ...opts, pin: def.tier };
     const s: SessionRecord = {
       id: randomUUID(),
       projectId,
@@ -509,6 +539,18 @@ export class SessionManager extends EventEmitter {
       s.lastReason = "continued from Claude Code";
       s.router.contextTokens = 20_000; // unknown until the first turn; a moderate guess keeps switch previews honest
     }
+    if (def.effort) s.effortPin = def.effort;
+    if (def.external) {
+      const agent = Boolean(this.opts.agent && def.external.supportsTools && project.path && isGitRepo(project.path));
+      s.external = { model: def.external.model, label: def.external.label, agent };
+      s.claudeMissedFrom = 0;
+      s.lastReason = `other model: ${def.external.label} (your default)`;
+    }
+    if (def.tier !== null || def.effort || def.external) {
+      const what = def.external ? def.external.label : [def.tier !== null ? MODELS[def.tier].label : "Auto", def.effort ? `${def.effort} effort` : null].filter(Boolean).join(", ");
+      s.messages.push({ role: "system", text: `Started on your default: ${what}. Change it above the chat, or in Settings › Model & effort.`, at: s.createdAt });
+      s.seenUpTo = s.messages.length;
+    }
     this.sessions.set(s.id, s);
     this.changed(s.id);
     return s;
@@ -526,7 +568,7 @@ export class SessionManager extends EventEmitter {
     if (existing) { await this.syncLinked(existing.id, { force: true }); return existing; }
     const read = this.opts.readTranscript;
     const t = read ? await read(ccSessionId, p.path) : { messages: [], mtimeMs: null };
-    const s = this.createSession(projectId, { title: title || "Continued session" });
+    const s = this.createSession(projectId, { title: title || "Continued session", pin: null }); // stays on Claude Code, no default
     s.importedFrom = ccSessionId;
     s.claudeSessionId = ccSessionId;
     s.linked = true;

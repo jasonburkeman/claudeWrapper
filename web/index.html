@@ -186,7 +186,8 @@
           <div class="settings-body">
             <section class="set-pane" data-pane="model">
               <h2 class="set-title">Model &amp; effort</h2>
-              <p class="muted small-text set-sub">For this project's chat. The same two dropdowns sit above the chat. Leave both on Auto and the router picks per message. Picking one keeps the chat on it until you set Auto again.</p>
+              <h3 class="set-h3 first">This project's chat</h3>
+              <p class="muted small-text set-sub">The same two dropdowns sit above the chat. Leave both on Auto and the router picks per message. Picking one keeps the chat on it until you set Auto again.</p>
               <div class="set-form">
                 <div class="setting">
                   <label for="set-model">Model</label>
@@ -197,6 +198,18 @@
                   <label for="set-effort">Effort</label>
                   <select id="set-effort" class="pick-effort"></select>
                   <div class="help">How hard Claude thinks. Higher costs more.</div>
+                </div>
+              </div>
+              <h3 class="set-h3">Default for new chats, all projects</h3>
+              <p class="muted small-text set-sub">Every new chat or session in any project starts on these. Existing chats keep what they have. A pick above the chat still wins.</p>
+              <div class="set-form">
+                <div class="setting">
+                  <label for="def-model">Default model</label>
+                  <select id="def-model" class="pick-model"></select>
+                </div>
+                <div class="setting">
+                  <label for="def-effort">Default effort</label>
+                  <select id="def-effort" class="pick-effort"></select>
                 </div>
               </div>
               <p class="muted small-text">Highest model Auto may pick and the monthly budget are under <a href="#" data-goto="project">Project</a>. What it costs is under <a href="#" data-goto="billing">Billing &amp; usage</a>.</p>

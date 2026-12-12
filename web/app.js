@@ -525,7 +525,10 @@ function renderSessions() {
   if (document.activeElement !== np) {
     const keep = np.value;
     np.replaceChildren(
-      h("optgroup", { label: "Claude" }, h("option", { value: "" }, "Auto (router decides)"), ...TIERS.map((t, i) => h("option", { value: String(i) }, `Pin to ${t}`))),
+      h("optgroup", { label: "Claude" },
+        h("option", { value: "" }, defaultLabel() ? `Your default (${defaultLabel()})` : "Auto (router decides)"),
+        defaultLabel() ? h("option", { value: "off" }, "Auto (router decides)") : null,
+        ...TIERS.map((t, i) => h("option", { value: String(i) }, `Pin to ${t}`))),
       extGroup(null));
     np.value = [...np.options].some((o) => o.value === keep) ? keep : "";
   }
@@ -937,7 +940,8 @@ $("new-session").onclick = () => guard(async () => {
   S.view = "sessions";
   const pin = $("new-session-pin").value;
   const ext = pin.startsWith("ext:");
-  const s = await api("POST", "/api/sessions", { projectId: S.projectId, pin: pin === "" || ext ? null : Number(pin) });
+  // No pin: the server applies the global default. "off": Auto whatever the default.
+  const s = await api("POST", "/api/sessions", pin === "" ? { projectId: S.projectId } : { projectId: S.projectId, pin: pin === "off" || ext ? null : Number(pin) });
   $("new-session-pin").value = ""; // back to Auto for the next one
   if (pin === "ext:pick") await openModelPicker(s);
   else if (ext) await setSessionModel(s, pin);
@@ -1106,6 +1110,7 @@ function renderModelSettings(p, cs) {
   const st = S.state;
   fillModelSelect($("set-model"), cs, p);
   fillEffortSelect($("set-effort"), cs, p);
+  fillDefaultSelects();
   const spent = p ? st.spend.byProject[p.id]?.total ?? 0 : 0;
   const budget = p?.policy.budgetUSD;
   const row = (label, value, note) => h("div", { class: "bill-row" }, h("span", {}, label), h("strong", {}, value), note ? h("span", { class: "muted small-text" }, note) : h("span"));
@@ -1174,6 +1179,41 @@ async function chooseChatEffort(sel) {
   toast(v === "auto" ? "Effort: Auto" : `Effort: ${v} for ${projName(S.projectId)} until you set Auto`);
   await refresh();
 }
+// Global default for new chats (all projects): stored on the server, applied when a session is created.
+const defaults = () => S.state?.ui?.defaults ?? { tier: null, effort: null, external: null };
+function defaultLabel() {
+  const d = defaults();
+  if (d.external) return d.external.label;
+  if (d.tier === null && !d.effort) return null;
+  return [d.tier === null ? "Auto" : TIERS[d.tier], d.effort ? `${d.effort} effort` : null].filter(Boolean).join(", ");
+}
+function fillDefaultSelects() {
+  const d = defaults();
+  const ms = $("def-model"), ef = $("def-effort");
+  if (document.activeElement !== ms) {
+    ms.replaceChildren(
+      h("optgroup", { label: "Claude" }, h("option", { value: "off" }, "Auto"), ...TIERS.map((t, i) => h("option", { value: String(i) }, t))),
+      extGroup(d.external ? { model: d.external.model, label: d.external.label } : null));
+    ms.value = d.external ? `ext:${d.external.model}` : d.tier === null ? "off" : String(d.tier);
+  }
+  ef.disabled = Boolean(d.external);
+  if (document.activeElement !== ef) {
+    ef.replaceChildren(h("option", { value: "auto" }, "Auto effort"), ...EFFORTS.map((e) => h("option", { value: e }, e)));
+    ef.value = d.effort ?? "auto";
+  }
+}
+async function saveDefaults(changed) {
+  const ms = $("def-model");
+  changed.blur();
+  if (ms.value === "ext:pick") {
+    fillDefaultSelects();
+    return openModelPicker(null, async (m) => { await api("POST", "/api/ui", { defaults: { model: `ext:${m.id}`, effort: "auto" } }); toast(`Default for new chats: ${m.name}`); await refresh(); });
+  }
+  await api("POST", "/api/ui", { defaults: { model: ms.value, effort: $("def-effort").value } });
+  await refresh();
+  toast(defaultLabel() ? `New chats in every project start on ${defaultLabel()}` : "New chats start on Auto");
+}
+for (const id of ["def-model", "def-effort"]) $(id).onchange = (e) => guard(() => saveDefaults(e.target));
 for (const id of ["cv-model", "set-model"]) $(id).onchange = (e) => guard(() => chooseChatModel(e.target));
 for (const id of ["cv-effort", "set-effort"]) $(id).onchange = (e) => guard(() => chooseChatEffort(e.target));
 
@@ -1298,7 +1338,7 @@ async function ensureChatSession() {
   return cs;
 }
 // Venice-style picker for non-Claude models: search, grouped by company, price per 1M tokens.
-async function openModelPicker(cs) {
+async function openModelPicker(cs, onPick) {
   const r = await api("GET", "/api/models/external");
   const d = $("dlg");
   $("dlg-title").textContent = "Other models";
@@ -1322,7 +1362,8 @@ async function openModelPicker(cs) {
     for (const m of ms) { if (!groups.has(m.provider)) groups.set(m.provider, []); groups.get(m.provider).push(m); }
     list.replaceChildren(...(ms.length ? [...groups].flatMap(([prov, rows]) => [
       h("div", { class: "model-group" }, prov),
-      ...rows.map((m) => h("button", { type: "button", class: `model-row${cs.external?.model === m.id ? " current" : ""}`, onclick: () => guard(async () => {
+      ...rows.map((m) => h("button", { type: "button", class: `model-row${cs?.external?.model === m.id ? " current" : ""}`, onclick: () => guard(async () => {
+        if (onPick) { d.close(); return onPick(m); }
         await api("POST", `/api/sessions/${cs.id}/external`, { model: m.id });
         d.close();
         toast(S.state.agent && m.supportsTools ? `${projName(cs.projectId)}: ${m.name} in agent mode. It asks before commands and spending.` : `${projName(cs.projectId)} chat: ${m.name} (chat only, no tools). Pick Auto to go back to Claude.`);

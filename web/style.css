@@ -532,7 +532,7 @@ details.more .cost-tables { margin-top: 12px; }
   .set-title { font-size: 18px; }
 }
 .set-pane .setting .help { font-size: 12.5px; color: var(--muted); line-height: 1.4; margin-top: 4px; }
-.set-pane select#set-model, .set-pane select#set-effort { width: 320px; max-width: 100%; }
+.set-pane select.pick-model, .set-pane select.pick-effort { width: 320px; max-width: 100%; }
 .set-pane .policy { max-width: none; margin: 0; }
 .set-pane .policy .setting > label { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 14px; }
 .set-pane .policy .setting > label:has(input[type=checkbox]) { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
@@ -553,3 +553,4 @@ select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 9
   .cv-cost { display: none; }
   select.compact { max-width: 24vw; padding: 3px 18px 3px 8px; font-size: 12px; background-position: right 4px center; }
 }
+.set-h3.first { margin-top: 4px; }
