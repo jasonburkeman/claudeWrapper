@@ -202,3 +202,33 @@ test("a bare @project switches without sending anything to Claude", async () => 
     assert.equal((await call("GET", "/api/state")).data.ui.lastProjectId, p.id);
   });
 });
+
+test("global default model and effort apply to new chats in every project, not to explicit picks", async () => {
+  await withServer(async (call) => {
+    const { data: st } = await call("GET", "/api/state");
+    assert.deepEqual(st.ui.defaults, { tier: null, effort: null, external: null });
+    const [a, b] = st.projects;
+    let r = await call("POST", "/api/ui", { defaults: { model: "2", effort: "high" } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.defaults, { tier: 2, effort: "high", external: null });
+    const s1 = (await call("POST", "/api/sessions", { projectId: a.id })).data;
+    assert.equal(s1.router.pinned, 2);
+    assert.equal(s1.effortPin, "high");
+    const fresh = (await call("POST", "/api/chat/session", { projectId: b.id, fresh: true })).data;
+    assert.equal(fresh.router.pinned, 2, "unified chat in another project gets it too");
+    const explicit = (await call("POST", "/api/sessions", { projectId: a.id, pin: null })).data;
+    assert.equal(explicit.router.pinned, null, "an explicit Auto beats the default");
+    assert.equal(explicit.effortPin, undefined);
+    // Other model as the default
+    r = await call("POST", "/api/ui", { defaults: { model: "ext:openai/gpt-demo", effort: "auto" } });
+    assert.equal(r.data.defaults.external.model, "openai/gpt-demo");
+    const s2 = (await call("POST", "/api/sessions", { projectId: a.id })).data;
+    assert.equal(s2.external.model, "openai/gpt-demo");
+    assert.equal((await call("POST", "/api/ui", { defaults: { model: "ext:nope/none" } })).status, 404);
+    assert.equal((await call("POST", "/api/ui", { defaults: { model: "off", effort: "bogus" } })).status, 400);
+    // Back to Auto
+    r = await call("POST", "/api/ui", { defaults: { model: "off", effort: "auto" } });
+    assert.deepEqual(r.data.defaults, { tier: null, effort: null, external: null });
+    assert.equal((await call("POST", "/api/sessions", { projectId: a.id })).data.router.pinned, null);
+  });
+});

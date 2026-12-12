@@ -367,10 +367,16 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       }
       return send(res, 200, listFolders(url.searchParams.get("path")));
     }
-    // POST /api/ui {lastProjectId}
+    // POST /api/ui {lastProjectId?, projectRoots?, defaults?}
     if (req.method === "POST" && path === "/api/ui") {
       if (Array.isArray(body.projectRoots)) manager.setProjectRoots(body.projectRoots.filter((x): x is string => typeof x === "string"));
       if ("lastProjectId" in body) manager.setLastProject(body.lastProjectId ? str(body.lastProjectId) : null);
+      // defaults {model: "off" | 0-3 | "ext:<id>", effort: "auto" | level}: default for new chats in every project
+      if (body.defaults && typeof body.defaults === "object") {
+        const d = body.defaults as Record<string, unknown>;
+        const m = typeof d.model === "string" ? d.model : d.model == null ? "off" : String(d.model);
+        await manager.setDefaults({ tier: m.startsWith("ext:") ? null : tierOrNull(m), effort: effortOrNull(d.effort ?? "auto"), external: m.startsWith("ext:") ? m.slice(4) : null });
+      }
       return send(res, 200, manager.uiState());
     }
     // POST /api/import {path, name?}
@@ -452,7 +458,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (resumeFrom && !/^[\w-]{1,100}$/.test(resumeFrom)) throw new HttpError(400, "invalid session id");
       // Continue a Claude Code session from this computer: same conversation, with its history.
       if (resumeFrom) return send(res, 201, await manager.continueClaudeCode(str(body.projectId), resumeFrom, str(body.title)));
-      return send(res, 201, manager.createSession(str(body.projectId), { title: str(body.title), pin: tierOrNull(body.pin), resumeFrom: resumeFrom || null }));
+      // pin missing: the global default applies; pin null ("off"): Auto, whatever the default.
+      return send(res, 201, manager.createSession(str(body.projectId), { title: str(body.title), pin: "pin" in body ? tierOrNull(body.pin) : undefined, resumeFrom: resumeFrom || null }));
     }
     if (parts[1] === "sessions" && parts[2]) {
       const id = parts[2];
