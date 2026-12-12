@@ -513,3 +513,4 @@ details.more .cost-tables { margin-top: 12px; }
   /* Phones: just name, spend, turns and saved */
   .cost-table th:nth-child(4), .cost-table td:nth-child(4), .cost-table th:nth-child(5), .cost-table td:nth-child(5) { display: none; }
 }
+.trace { margin: 4px 0; padding-left: 20px; } .trace li { margin: 2px 0; }

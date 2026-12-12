@@ -1,6 +1,7 @@
 // Session manager (design §2): project registry, per-project policy and spend, sessions,
 // turn log, and the control plane (pin, force stop, switch, handoff sub-session, floor override).
 
+import { Trace, type TraceStep } from "./trace.js";
 import { requestCost, turnCeiling, TurnSpendGuard, type RequestUsage } from "./turncap.js";
 import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
@@ -22,7 +23,7 @@ import { estimateTaskUSD, type MoneyGuard } from "./agent/money.js";
 import { MODEL_RATINGS } from "./agent/ratings.js";
 import { applyToProject, closeScratch, createScratch, scratchStat, type Scratch } from "./agent/scratch.js";
 import { ToolBox, insideRoot } from "./agent/tools.js";
-import type { Classification } from "./classify.js";
+import { classify, type Classification } from "./classify.js";
 import type { TaskType } from "./classify.js";
 import { externalSystemPrompt, historyCut, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
@@ -114,6 +115,8 @@ export interface TurnRecord {
   outcome?: "pass" | "fail";
   /** Other models: what the provider's prompt cache saved on this turn, USD, when it said. */
   cacheSavedUSD?: number;
+  /** Every stage that touched this turn's model pick, in order (src/trace.ts). */
+  trace?: TraceStep[];
 }
 
 export interface ChatMessage {
@@ -643,7 +646,13 @@ export class SessionManager extends EventEmitter {
     const recent = s.messages.filter((m) => m.role === "user").slice(-3).map((m) => m.text.replace(/\s+/g, " ").slice(0, 200));
     // Start checkpoint: the first message of a session always gets the Haiku check, not only when the rules are unsure.
     const smart = await smartClassify(text, recent, project.policy.smartAuto && r.pinned === null ? this.side : null, { force: s.turns.length === 0 });
+    // "Why this model" (src/trace.ts): every stage that touched the pick, in order.
+    const trace = new Trace();
+    const rules = classify(text);
+    trace.add("rules", rules.tier, rules.matched.length ? `${rules.taskType} (matched ${rules.matched.length} hint${rules.matched.length === 1 ? "" : "s"}, confidence ${rules.confidence.toFixed(2)})` : `${rules.taskType} (no hints; confidence ${rules.confidence.toFixed(2)})`);
+    if (smart.by === "haiku") trace.add("haiku", smart.tier, `${smart.taskType}: ${smart.why || "no reason given"}`);
     let c = r.pinned === null ? applyLearning(smart, project.learned) : smart;
+    if ("learned" in c && c.learned) trace.add("corrections", c.tier, String(c.learned).replace(/^learned: /, ""));
     if (c.sessionFloor !== null) r.floor = (r.floor === null ? c.sessionFloor : Math.max(r.floor, c.sessionFloor)) as Tier;
     r.escalationSignal = pushback || r.escalationSignal;
     // Outcome learning: the cheapest model that keeps passing this kind of work here. Auto only,
@@ -652,10 +661,12 @@ export class SessionManager extends EventEmitter {
     if (r.pinned === null && !pushback) {
       const sh = outcomeShift(project.outcomes, c.taskType, c.tier, r.floorOverride ? null : r.floor, bias(project.learned, c.taskType).delta > 0);
       // Results here back the pick, so the router acts on it rather than hedging to Sonnet.
-      if (sh.tier !== c.tier) { c = { ...c, tier: sh.tier, confidence: Math.max(c.confidence, 0.85) }; outcomeNote = sh.note ?? ""; }
+      if (sh.tier !== c.tier) { c = { ...c, tier: sh.tier, confidence: Math.max(c.confidence, 0.85) }; outcomeNote = sh.note ?? ""; trace.add("outcomes", sh.tier, outcomeNote || "a cheaper model keeps passing this kind of work here"); }
     }
+    if (r.pinned !== null) trace.add("pin", r.pinned, `you pinned ${MODELS[r.pinned].label}`);
 
     let d = route(r, c, this.routerConfig(s.projectId));
+    trace.add("router", d.tier, d.reason);
     const notes = [c.by === "haiku" ? `Haiku check: ${c.why || c.taskType}` : "", "learned" in c && c.learned ? c.learned : "", outcomeNote].filter(Boolean);
     if (notes.length) d = { ...d, reason: `${d.reason} (${notes.join("; ")})` };
     const floor = r.floorOverride ? null : r.floor;
@@ -664,9 +675,10 @@ export class SessionManager extends EventEmitter {
       d = cap === r.tier
         ? { ...d, tier: cap, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` }
         : { ...d, tier: cap, switched: true, direction: cap > r.tier ? "up" : "down", handoff: "full", rebuildCost: coldLoadCost(cap, r.contextTokens), reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` };
+      trace.add("cap", cap, `highest auto model is ${MODELS[cap].label}`);
     }
 
-    if (s.effortPin) d = { ...d, effort: s.effortPin, reason: `${d.reason}; effort ${s.effortPin} (set by you)` };
+    if (s.effortPin) { d = { ...d, effort: s.effortPin, reason: `${d.reason}; effort ${s.effortPin} (set by you)` }; trace.add("effort", d.tier, `effort ${s.effortPin}, set by you`); }
 
     // The first turn of a session isn't a switch: there's no cache to lose yet.
     if (s.turns.length === 0 && !this.live.has(s.id) && d.switched) {
@@ -808,7 +820,7 @@ export class SessionManager extends EventEmitter {
         at: new Date().toISOString(), tier: ws.tier, effort: d.effort, reason: ws.tier !== d.tier ? s.lastReason : d.reason, switched: d.switched || ws.tier !== d.tier,
         direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD + c.costUSD,
         cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
-        taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD,
+        taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD, trace: trace.steps,
         ...(watch.streak > 0 ? { testsFailed: true } : {}),
       };
       // A checkpoint had to move this turn up: the model it started on didn't manage it.

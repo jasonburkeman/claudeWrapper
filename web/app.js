@@ -633,15 +633,32 @@ function renderChat(s) {
 
 function renderTurns(s) {
   const tb = $("turn-rows");
-  tb.replaceChildren(...s.turns.map((t, i) => h("tr", { title: t.reason },
-    h("td", {}, i + 1, t.switched ? (t.direction === "up" ? " ↑" : " ↓") : ""),
-    h("td", {}, tierChip(t.tier)),
-    h("td", {}, t.effort),
-    h("td", {}, num(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite)),
-    h("td", {}, pct(t.cacheHit)),
-    h("td", {}, num(t.tokens.output)),
-    h("td", {}, usd(t.costUSD)),
-  )));
+  // Click a turn to see why it got its model: every stage that touched the pick (src/trace.ts).
+  const STAGE = { rules: "Rules", haiku: "Haiku check", corrections: "Your corrections", outcomes: "Past results", pin: "Your pin", router: "Router", cap: "Project cap", effort: "Effort" };
+  const label = (tier) => S.state.models.find((m) => m.tier === tier)?.label ?? `T${tier}`;
+  const why = (t) => {
+    let prev = null;
+    return h("ol", { class: "small-text trace" }, ...t.trace.map((x) => {
+      const moved = prev !== null && x.tier !== prev ? (x.tier > prev ? " ↑" : " ↓") : "";
+      prev = x.tier;
+      return h("li", {}, h("strong", {}, `${STAGE[x.stage] ?? x.stage} → ${label(x.tier)}${moved}`), `: ${x.note}`);
+    }));
+  };
+  S.openTurns ??= new Set();
+  tb.replaceChildren(...s.turns.flatMap((t, i) => {
+    const key = `${s.id}:${i}`;
+    const open = t.trace?.length && S.openTurns.has(key);
+    const row = h("tr", { title: t.trace?.length ? `${t.reason}\n(click for why)` : t.reason, ...(t.trace?.length ? { class: "clickable", onclick: () => { open ? S.openTurns.delete(key) : S.openTurns.add(key); renderTurns(s); } } : {}) },
+      h("td", {}, i + 1, t.switched ? (t.direction === "up" ? " ↑" : " ↓") : ""),
+      h("td", {}, tierChip(t.tier)),
+      h("td", {}, t.effort),
+      h("td", {}, num(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite)),
+      h("td", {}, pct(t.cacheHit)),
+      h("td", {}, num(t.tokens.output)),
+      h("td", {}, usd(t.costUSD)),
+    );
+    return open ? [row, h("tr", {}, h("td", { colspan: 7 }, why(t)))] : [row];
+  }));
   if (!s.turns.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, "No turns yet.")));
 }
 
