@@ -36,6 +36,7 @@ import { insideWorkspace, workBranch } from "./hosted.js";
 import type { SyncSnapshot } from "./sync.js";
 import { messagesAfter, transcriptToChat, type ReadTranscript } from "./transcript.js";
 import { searchSessions, type SearchHit } from "./search.js";
+import { exportFileName, toJson, toMarkdown } from "./export.js";
 import { AttachmentStore, claudeParts, LIMITS as ATTACH_LIMITS, withTextFiles, type AttachmentMeta } from "./attachments.js";
 import { capAction, capRemaining, capStatus, NO_CAPS, sanitizeCaps, serverDay, type CapStatus, type SpendCaps } from "./caps.js";
 
@@ -570,6 +571,15 @@ export class SessionManager extends EventEmitter {
     if (on) s.starred = true; else delete s.starred;
     this.changed(s.id);
     return s;
+  }
+
+  /** One chat as a Markdown or JSON file (src/export.ts). */
+  exportSession(id: string, format: "md" | "json"): { name: string; mime: string; body: string } {
+    const s = this.session(id);
+    const p = this.project(s.projectId);
+    const saved = Boolean(this.opts.hosted) || p.logTranscripts;
+    if (format === "json") return { name: exportFileName(s.title, s.createdAt, "json"), mime: "application/json; charset=utf-8", body: toJson({ ...s } as never, p) };
+    return { name: exportFileName(s.title, s.createdAt, "md"), mime: "text/markdown; charset=utf-8", body: toMarkdown(s as never, p, { transcriptsSaved: saved }) };
   }
 
   /** Chat search over titles and messages (src/search.ts). projectId: only that project. */
