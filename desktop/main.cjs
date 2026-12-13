@@ -34,7 +34,9 @@ let toldAboutTray = false;
 
 // ---------- small helpers ----------
 function readJson(file, fallback) {
-  try { return { ...fallback, ...JSON.parse(fs.readFileSync(file, "utf8")) }; } catch { return { ...fallback }; }
+  // Strip a UTF-8 BOM: Notepad and PowerShell 5's Set-Content -Encoding utf8 add one, and
+  // JSON.parse rejects it, which used to reset every setting to its default.
+  try { return { ...fallback, ...JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, "")) }; } catch { return { ...fallback }; }
 }
 function writeJson(file, value) {
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2)); } catch { /* best effort */ }
