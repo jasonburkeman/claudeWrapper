@@ -554,3 +554,9 @@ select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 9
   select.compact { max-width: 24vw; padding: 3px 18px 3px 8px; font-size: 12px; background-position: right 4px center; }
 }
 .set-h3.first { margin-top: 4px; }
+
+/* Message box follows the conversation: it sits right under the last message
+   and only reaches the bottom of the screen once the chat fills it. */
+.feed { flex: 0 1 auto; min-height: 0; }
+#chat { height: auto; max-height: calc(100vh - 200px); max-height: calc(100dvh - 200px); }
+@media (max-width: 800px) { .feed { min-height: 0; } }
