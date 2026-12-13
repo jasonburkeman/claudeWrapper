@@ -31,6 +31,24 @@ Then in the browser:
 
 Projects, sessions and costs are saved in `%USERPROFILE%\.claudewrapper\state.json` and come back after a restart, including each session's conversation with Claude. Live mode uses your API key and costs real money; the Costs tab shows what you've spent.
 
+## Desktop app (Windows)
+
+claudeWrapper as its own app: a window, a Start menu entry, a tray icon, and the server starting and stopping with the app. It is the same UI and the same data (`%USERPROFILE%\.claudewrapper`) as `npm start`.
+
+Build the installer (PowerShell, in the claudeWrapper folder):
+```powershell
+npm install
+npm run desktop:build
+```
+Then run `release\claudeWrapper Setup 0.1.0.exe`. It installs for your Windows user only (no admin), into `%LOCALAPPDATA%\Programs\claudeWrapper`. Windows SmartScreen may warn because the installer isn't code-signed: click **More info › Run anyway**. To try it without installing: `npm run desktop`.
+
+- **Closing the window** keeps it running in the tray, so chats in progress keep going. Right-click the tray icon › **Quit claudeWrapper** to stop it (the server saves and stops too).
+- **Tray menu:** Open, Sign in to Claude Code, Mode (Live / Demo), Restart server, Start with Windows (starts hidden in the tray), Open log folder, Quit.
+- It always starts in **Live** mode. If Claude Code isn't signed in, the banner has a **Sign in now** button.
+- It uses port 4317. If `npm start` is already running, the app uses that server instead of starting a second one.
+- Logs: `%APPDATA%\claudeWrapper\logs\server.log`. Uninstall from Windows Settings › Apps; your projects and chats in `.claudewrapper` are kept.
+- Not yet: automatic updates (needs a place to publish releases) and code signing.
+
 ## Hosted dashboard (Cloudflare)
 
 To use the dashboard from anywhere with your PC off, deploy it to Cloudflare behind Cloudflare Access. In that version, Claude works on cloned GitHub repos and pushes its changes to `cw/` branches. Steps: [deploy/cloudflare/README.md](deploy/cloudflare/README.md).

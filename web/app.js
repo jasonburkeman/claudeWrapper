@@ -1748,7 +1748,10 @@ async function checkAuth(fresh) {
     h("div", { class: "auth-head" },
       h("strong", {}, a.loggedIn ? `Live sessions use ${a.using}.` : "Claude Code isn't signed in, so live sessions can't reach Claude."),
       h("span", { class: "row-actions" },
-        h("button", { class: "btn small", onclick: () => guard(async () => { await navigator.clipboard.writeText(a.loginCommand); toast("Sign-in command copied"); }) }, "Copy sign-in command"),
+        // Desktop app (desktop/preload.cjs): open the sign-in window directly instead of a command to copy.
+        !a.loggedIn && window.cwDesktop
+          ? h("button", { class: "btn small", onclick: () => { window.cwDesktop.signIn(); toast("Sign-in window opened"); } }, "Sign in now")
+          : h("button", { class: "btn small", onclick: () => guard(async () => { await navigator.clipboard.writeText(a.loginCommand); toast("Sign-in command copied"); }) }, "Copy sign-in command"),
         h("button", { class: "btn small primary", onclick: () => checkAuth(true) }, "Check again"))),
     a.error ? h("div", { class: "small-text" }, a.error) : "",
     h("ol", { class: "small-text" }, ...a.fix.map((f) => h("li", {}, f.includes(a.loginCommand) ? [f.split(a.loginCommand)[0], cmd, f.split(a.loginCommand)[1]] : f))),
