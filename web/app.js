@@ -1128,6 +1128,7 @@ function renderChatView() {
   fillModelSelect($("cv-model"), cs, p);
   fillEffortSelect($("cv-effort"), cs, p);
   $("cv-cost").textContent = p ? usd(cs?.costUSD ?? 0) : "";
+  renderPlanChip();
   loadExt();
   renderFeed();
   markChatSeen();
@@ -1135,6 +1136,30 @@ function renderChatView() {
   $("cv-hint").textContent = !n ? "Add a project first (Settings › GitHub & repos › Clone & add, or + Add a folder in the project menu at the top)."
     : p ? `To ${p.name}${running ? " (busy: @ another project to use it meanwhile)" : ""} · type @ to switch project`
     : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
+}
+
+// Claude plan usage (Max/Pro sign-in): the window closest to its limit, from Claude Code's own reports.
+// Hidden until Claude has reported some (API keys never do). Read-only: Auto doesn't act on it yet.
+const PLAN_WINDOWS = { five_hour: "5-hour window", seven_day: "Weekly", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet", seven_day_overage_included: "Weekly, with extra usage", overage: "Extra usage", plan: "Plan" };
+function planLevel(w) {
+  if (w.status === "rejected") return "bad";
+  return w.status === "allowed_warning" || (w.pct ?? 0) >= 70 ? "warn" : "ok";
+}
+function planWindowText(w) {
+  const used = w.status === "rejected" ? "limit reached" : w.pct != null ? `${Math.round(w.pct)}% used` : w.status === "allowed_warning" ? "near its limit" : "OK";
+  const reset = w.resetsAt ? `, resets ${new Date(w.resetsAt).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : "";
+  return `${PLAN_WINDOWS[w.kind] ?? w.kind}: ${used}${reset}`;
+}
+function renderPlanChip() {
+  const el = $("cv-plan");
+  const plan = S.state?.plan;
+  if (!plan) { el.classList.add("hidden"); return; }
+  const t = plan.tightest;
+  const value = t.status === "rejected" ? "limit" : t.pct != null ? `${Math.round(t.pct)}%` : t.status === "allowed_warning" ? "near limit" : "OK";
+  el.replaceChildren(h("span", { class: "plan-word" }, "plan "), value); // the word drops on phones
+  el.className = `cv-plan small-text plan-${planLevel(t)}`;
+  el.title = `Claude plan usage, as Claude Code last reported it:\n${plan.windows.map(planWindowText).join("\n")}`;
+  el.onclick = () => toast(el.title.replace(/:\n/, ": ").replace(/\n/g, " · "), 8_000); // phones have no hover
 }
 
 // Settings › Model & effort: the pickers and the spend line for the project's chat.
@@ -1655,6 +1680,11 @@ function connect() {
     const d = JSON.parse(e.data);
     toast(d.text, 10_000);
     if (S.view === "costs") loadCosts().catch(() => undefined);
+  });
+  es.addEventListener("plan", (e) => {
+    if (!S.state) return;
+    S.state.plan = JSON.parse(e.data);
+    renderPlanChip();
   });
   es.addEventListener("progress", (e) => {
     const d = JSON.parse(e.data);

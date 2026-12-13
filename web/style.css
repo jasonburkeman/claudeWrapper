@@ -544,6 +544,13 @@ details.more .cost-tables { margin-top: 12px; }
 .cv-picks { display: inline-flex; align-items: center; gap: 6px; }
 select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 999px; height: 28px; width: auto; max-width: 170px; }
 .cv-cost { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cv-plan { font-variant-numeric: tabular-nums; white-space: nowrap; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); cursor: default; }
+.cv-plan.plan-warn { color: #8a5a00; border-color: #e0b04a; background: #fff6df; }
+.cv-plan.plan-bad { color: #a12a2a; border-color: #e08a8a; background: #fdecec; }
+@media (prefers-color-scheme: dark) {
+  .cv-plan.plan-warn { color: #f3c969; border-color: #7a5a17; background: #2e2410; }
+  .cv-plan.plan-bad { color: #f2a0a0; border-color: #7a2a2a; background: #2e1414; }
+}
 @media (max-width: 800px) {
   .cv-head { flex-wrap: nowrap; gap: 6px; }
   .cv-target { flex: 0 1 auto; min-width: 0; }
@@ -552,6 +559,11 @@ select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 9
   #cv-new { white-space: nowrap; flex: none; padding: 4px 8px; }
   .cv-actions { margin-left: auto; min-width: 0; }
   .cv-cost { display: none; }
+  /* Phone: room is tight, so the plan chip only shows once it matters (70% or more, or at the limit). */
+  .cv-plan.plan-ok { display: none; }
+  .cv-plan { padding: 1px 5px; }
+  .cv-plan .plan-word { display: none; }
+  .cv-picks:has(.cv-plan:not(.plan-ok):not(.hidden)) select.compact { max-width: 19vw; }
   select.compact { max-width: 24vw; padding: 3px 18px 3px 8px; font-size: 12px; background-position: right 4px center; }
 }
 .set-h3.first { margin-top: 4px; }

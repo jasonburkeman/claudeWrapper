@@ -15,6 +15,9 @@ let counter = 0;
 /** Shared knobs; demo seeding sets delayMs to 0 so startup is instant. */
 export const mockSettings = { delayMs: 120 };
 
+/** Demo plan usage, shared across demo sessions like a real plan's 5-hour window. */
+const demoPlan = { used: 0.35, resetsAt: Math.floor(Date.now() / 1000) + 3 * 3600 };
+
 export function mockQuery(opts: { delayMs?: number } = {}): QueryFn {
   const delayOf = () => opts.delayMs ?? mockSettings.delayMs;
   return ({ prompt, options }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -74,6 +77,12 @@ export function mockQuery(opts: { delayMs?: number } = {}): QueryFn {
             content: [{ type: "text", text: produced + (interrupted ? " [interrupted]" : "") }],
             usage: { input_tokens: input, cache_read_input_tokens: warm, cache_creation_input_tokens: cacheWrite, output_tokens: output },
           },
+        };
+        // Plan usage, like Claude Code sends on a Max sign-in: the 5-hour window fills with spend.
+        demoPlan.used = Math.min(0.99, demoPlan.used + cost / 2);
+        yield {
+          type: "rate_limit_event", session_id: sessionId, uuid: `r-${counter}`,
+          rate_limit_info: { status: demoPlan.used >= 0.9 ? "allowed_warning" : "allowed", rateLimitType: "five_hour", utilization: demoPlan.used, resetsAt: demoPlan.resetsAt },
         };
         yield {
           type: "result", subtype: interrupted ? "error_during_execution" : "success", is_error: interrupted,

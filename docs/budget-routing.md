@@ -1,6 +1,6 @@
 # Budget-aware Auto: free, cheap and paid
 
-Status: proposal, no code · Requested by Bart, 2026-12-13 ("intelligence that switches between free, cheap and paid based on work effort") · Builds on [design.md](design.md), [routing-rubric.md](routing-rubric.md), [agent-harness.md](agent-harness.md), [model-eval.md](model-eval.md)
+Status: Phase 1 built (plan-usage chip and per-turn log); later phases are proposals · Requested by Bart, 2026-12-13 ("intelligence that switches between free, cheap and paid based on work effort") · Builds on [design.md](design.md), [routing-rubric.md](routing-rubric.md), [agent-harness.md](agent-harness.md), [model-eval.md](model-eval.md)
 
 ## 1. Pushback first
 
@@ -91,9 +91,34 @@ No new tab.
 | 4 | `:free` OpenRouter for answer-only, opt-in per project, request-level "no training" provider filter, daily request counter | Medium; verify which free endpoints survive the no-training filter first | If the filter leaves no usable free model, drop this phase |
 | 5 | Agent-mode OpenRouter models for repo work | Already built; needs agent-mode ratings (PR D, OpenRouter credits) | Only after a model matches Haiku or Sonnet on the eval at a lower price, which Haiku's price makes unlikely |
 
+## 8a. Planning and other non-coding work on cheaper models
+
+Bart, 2026-12-13: fine with cheaper models for coding, and wants OpenRouter or other cheap models used for planning and non-coding work. How Auto would do it, and where I'd hold back.
+
+**What counts as answer-only.** The turn needs no tools and no repo files beyond what's in the chat: questions, explanations, summaries of pasted text, drafting (PR text, emails, docs), reviewing a pasted diff, brainstorming. The classifier gets a `needsTools` flag. It starts as rules (a message that names files, says fix/change/run/test, or follows a tool-using turn needs tools) and the Haiku check can confirm it. When unsure, it needs tools and stays on Claude.
+
+**Planning is the exception I'd push back on.** A plan is cheap to write and expensive to follow. A weak plan for a multi-file change sends Sonnet or Opus down the wrong path for many turns, and that costs more than the plan saved. A plan also needs to read the code to be any good, which answer-only models can't do. So:
+
+| Kind of planning | Where it goes |
+|---|---|
+| Planning that touches security, schema, prod data, or architecture | Claude, at the floor or the rubric's tier. Never cheap |
+| Planning a change in this repo (which files, what order) | Claude, because it has to read the code. Sonnet at high effort is usually enough |
+| Planning with no code in it (a rollout checklist, comparing options from a pasted doc, a to-do list) | Answer-only lane: a rated cheap model |
+
+Cheap plans also get a guard: if the coding turns that follow a cheap plan escalate (tests red twice, "that's wrong"), the outcome is recorded against the plan's model too, so Auto stops planning there for that kind of work.
+
+**Order of preference for answer-only turns:** Haiku on the Max plan first (no extra cost, best-known quality), then a rated cheap OpenRouter model when the plan is tight or out, then `:free` only if the project allows it. On an API key, a rated OpenRouter model can go first if it's cheaper than Haiku for the same rating.
+
+**Privacy rule for free providers (hard rule):**
+- Off by default, per project. The setting says plainly that free endpoints may log prompts and may train on them.
+- Even when on, only the turn's own text goes out. No repo files, no tool output, and no earlier turns that contain either.
+- Requests carry OpenRouter's provider filter for no data collection. If no free endpoint passes that filter, the free option doesn't appear, rather than quietly relaxing it `[verify before Phase 4: which free endpoints survive the filter]`.
+- Turns in a session with a security or schema floor never go outside Claude.
+- A secrets redaction pass (API keys, tokens, `*_SECRET` values) runs on anything sent out, as a backstop. It doesn't exist yet and has to be written for this phase.
+
 ## 9. Recommendation
 
-Build **Phase 1 only** now. It's the cheapest step, changes no routing, adds no privacy exposure, and answers the question this whole design depends on: does Bart actually run short of Max usage? Decide on Phase 2 from that data. Hold Phases 3–5 until the Haiku/Sonnet eval (running separately) and a chat-mode OpenRouter eval exist; there's no measured quality for any open model yet.
+**Phase 1 is built** (see §11). Build nothing else yet. Phase 1 was the cheapest step, changes no routing, adds no privacy exposure, and answers the question this whole design depends on: does Bart actually run short of Max usage? Decide on Phase 2 from that data. Hold Phases 3–5 until the Haiku/Sonnet eval (running separately) and a chat-mode OpenRouter eval exist; there's no measured quality for any open model yet.
 
 ## 10. Risks
 
@@ -103,5 +128,16 @@ Build **Phase 1 only** now. It's the cheapest step, changes no routing, adds no 
 - **Privacy.** Free endpoints may log or train. Default off; never send repo files; per-project opt-in.
 - **Free-tier reliability.** No uptime guarantee and tight daily caps; a free pick must always have a non-silent fallback.
 - **Scope creep.** This stays AI-only (models, effort, sessions, costs), per the project scope rule. No usage dashboard tab.
+
+## 11. Phase 1 as built (2026-12-13)
+
+- `src/planusage.ts` reads `rate_limit_event` messages: window kind, status, percent used, reset time. Utilization is read as a fraction when ≤ 1 and a percent otherwise, and `resetsAt` as seconds or milliseconds by size, because the SDK doesn't document either `[inferred]`. Junk fields are ignored, not guessed.
+- The manager keeps the latest of each window in memory (not saved; it refills on the next turn), and every turn record gets `plan: { kind, status, pct }` for the tightest window. That's the data for the "how often is Bart short" question.
+- `GET /api/state` returns `plan`, and a `plan` server event updates the chip live.
+- Chip by the model picker: `plan 42%`, amber at 70% or a warning, red at the limit; tooltip (tap on a phone) lists every window with its reset time in local time. Hidden when Claude hasn't reported any usage (API key, hosted). On phones it only shows once it's amber or red, so the chat header doesn't overflow.
+- Routing is unchanged; a test checks the same message routes the same with plan usage known.
+- Demo mode simulates a 5-hour window that fills with spend, so the chip can be seen without a real plan.
+
+Not verified: a real Max sign-in on the PC. The event format comes from the SDK's type file; the first live turn will show whether the scale guesses are right.
 
 Sources: [OpenRouter limits](https://openrouter.ai/docs/api/reference/limits), [OpenRouter provider logging](https://openrouter.ai/docs/guides/privacy/provider-logging), [OpenRouter :free variants](https://www.openrouter.ai/docs/guides/routing/model-variants/free), [OpenRouter free APIs compared](https://openrouter.ai/blog/tutorials/free-llm-apis-compared/).
