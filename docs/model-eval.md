@@ -60,6 +60,19 @@ The dry run already shows the classifier, not the model choice, is the weak spot
 
 The eval routing table can't fix 2, because it's keyed by task type and the type itself is wrong. Suggested follow-up: stop "list"/"sort" from winning when the message is long. PR 27's Haiku check for unsure messages may catch some of these; worth re-running the dry run after it merges.
 
+## Results: full run, 2026-12-12
+
+Run on Bart's PC (Max sign-in, so plan usage, not a charge): all 15 tasks, Haiku and Sonnet, 3 reps each, in a separate git worktree. 90 runs, **85 passed**, $9.85 at list price. Raw data stayed on the PC: `eval/results/2026-12-12T22-12-59-322Z.json` in the `claudeWrapper-eval` worktree.
+
+| Model | Passed | Cost per run |
+|---|---|---|
+| Haiku 5.5 | 40 / 45 | $0.008–0.043 |
+| Sonnet 5.5 | **45 / 45** | $0.14–0.32 |
+
+Haiku's misses: security-path-traversal 0/3 (each 6/7; it rejected a file that doesn't exist yet inside the root), security-redact-transcript 2/3 (missed a deeply nested secret field once), review-pr 2/3 (missed the off-by-one once). It passed all 9 runs of the two new hard-debug tasks and the 4-file feature.
+
+`eval:routes --dry-run` (114 runs across 3 files) suggested simple, hard-debug and refactor → Haiku, with schema kept at Opus by the floor. **Applied: simple only** (Bart, 2026-12-12). That matches the rubric's existing tier for simple work, so routing doesn't change today. Hard-debug and refactor stay on Opus: 10 and 7 runs of small, well-specified tasks aren't enough to move real hard bugs off Opus. Ordinary and security got no Haiku route, which fits where Haiku missed.
+
 ## Results: $5 pilot, 2026-12-06
 
 Run on Bart's PC, signed in with Max (no API key), so cost is the SDK's list-price estimate counted against plan usage, not a charge. One run per task. Haiku and Sonnet on all 11; Opus and Fable only on the task both failed. No OpenRouter key on the PC, so no non-Claude models. Raw data: `eval/results/2026-12-06T23-*.json`.
