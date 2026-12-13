@@ -26,6 +26,7 @@ import { ToolBox, insideRoot } from "./agent/tools.js";
 import { classify, type Classification } from "./classify.js";
 import { applyWindow, parseRateLimitEvent, planStatus, turnPlan, type PlanUsage, type PlanWindow, type TurnPlan } from "./planusage.js";
 import type { TaskType } from "./classify.js";
+import { shortWhy, type SwitchMark } from "./switchwhy.js";
 import { externalSystemPrompt, historyCut, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
 import { coldLoadCost, DEFAULT_CONFIG, handoffCost, route, type Decision, type HandoffMode, type RouterConfig, type SessionState } from "./router.js";
@@ -120,6 +121,8 @@ export interface TurnRecord {
   trace?: TraceStep[];
   /** Claude plan usage when the turn ended: the tightest window (plan sign-in only). */
   plan?: TurnPlan;
+  /** A few words on why this turn's model changed (src/switchwhy.ts); set only when it did. */
+  why?: string;
 }
 
 export interface ChatMessage {
@@ -136,6 +139,8 @@ export interface ChatMessage {
   model?: string;
   /** A question for the user with buttons (agent mode): spend, a command, applying changes. */
   ask?: AskCard;
+  /** System notes for a model switch: from/to and a short why, so the UI can draw a compact marker. */
+  switch?: SwitchMark;
 }
 
 export interface AskCard {
@@ -407,7 +412,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Unified chat history: every project's chat session, merged in time order (newest last). */
-  feed(limit = 300): { projectId: string; sessionId: string; role: ChatMessage["role"]; text: string; at: string; tier?: Tier; effort?: Effort; costUSD?: number; steps?: string[]; model?: string }[] {
+  feed(limit = 300): { projectId: string; sessionId: string; role: ChatMessage["role"]; text: string; at: string; tier?: Tier; effort?: Effort; costUSD?: number; steps?: string[]; model?: string; switch?: SwitchMark }[] {
     const out: ReturnType<SessionManager["feed"]> = [];
     for (const [projectId, sessionId] of Object.entries(this.ui.chatSessions)) {
       const s = this.sessions.get(sessionId);
@@ -757,6 +762,8 @@ export class SessionManager extends EventEmitter {
     }
     s.claudeMissedFrom = null;
 
+    const from = { tier: r.tier, effort: r.effort };
+    const why = d.switched ? shortWhy({ reason: d.reason, taskType: c.taskType, pushback }) : undefined;
     r.tier = d.tier;
     r.effort = d.effort;
     r.turnsSinceSwitch = d.switched ? 0 : r.turnsSinceSwitch + 1;
@@ -765,12 +772,16 @@ export class SessionManager extends EventEmitter {
     s.status = "running";
     s.messages.push({ role: "user", text, at: new Date().toISOString() });
     s.seenUpTo = s.messages.length; // writing to it means everything up to here was seen
-    if (d.switched) s.messages.push({ role: "system", text: `Switched ${d.direction} to ${MODELS[d.tier].label} (${d.handoff ?? "full"} handoff): ${d.reason}`, at: new Date().toISOString() });
+    if (d.switched) {
+      s.messages.push({ role: "system", text: `Switched ${d.direction} to ${MODELS[d.tier].label} (${d.handoff ?? "full"} handoff): ${d.reason}`, at: new Date().toISOString(),
+        switch: { from: from.tier, to: d.tier, fromEffort: from.effort, toEffort: d.effort, by: r.pinned !== null ? "you" : "auto", why: why! } });
+    }
     if (s.turns.length === 0 && !s.parentId) {
       const paid = this.opts.claudePaid?.() ?? false;
       s.messages.push({ role: "system", text: `Start check: ${MODELS[d.tier].label} · ${d.effort}. ${d.reason.replace(/^start on [^:]+: /, "")}. ${paid ? "Billed to the API key." : "No extra cost (plan)."} Checks during the turn can move it up if tests keep failing.`, at: new Date().toISOString() });
     }
-    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier: d.tier };
+    // Effort is known now, so the reply shows model and effort while it streams.
+    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier: d.tier, effort: d.effort };
     s.messages.push(reply);
     this.changed(s.id);
 
@@ -871,6 +882,7 @@ export class SessionManager extends EventEmitter {
         taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD, trace: trace.steps,
         ...(watch.streak > 0 ? { testsFailed: true } : {}),
         ...(this.planForTurn() ? { plan: this.planForTurn()! } : {}),
+        ...(ws.tier !== d.tier ? { why: shortWhy({ reason: s.lastReason, taskType: c.taskType }) } : why ? { why } : {}),
       };
       // A checkpoint had to move this turn up: the model it started on didn't manage it.
       if (ws.tier > d.tier) this.recordOutcome(project, { tier: d.tier, taskType: c.taskType }, false);
@@ -878,6 +890,7 @@ export class SessionManager extends EventEmitter {
       s.costUSD += rec.costUSD;
       this.checkAlerts(s);
       reply.effort = d.effort;
+      reply.tier = ws.tier; // a checkpoint may have moved the rest of the turn up
       reply.costUSD = end.costUSD;
       if (ws.sessionId) s.claudeSessionId = ws.sessionId;
       if (s.linked && s.claudeSessionId !== s.importedFrom) {
@@ -1004,6 +1017,7 @@ export class SessionManager extends EventEmitter {
     const floor = r.floorOverride ? null : r.floor;
     if (floor !== null && tier < floor) throw new HttpError(409, `below the ${MODELS[floor].label} floor for this session; override the floor first`);
     const ws = this.live.get(s.id);
+    const fromTier = r.tier;
     if (ws) {
       if (mode === "summary" && !ws.sessionId) mode = "full";
       await this.replace(s, ws, tier, mode, "manual switch");
@@ -1015,7 +1029,8 @@ export class SessionManager extends EventEmitter {
     if (r.pinned !== null) r.pinned = tier; // a manual switch on a pinned session moves the pin
     s.status = "idle";
     s.lastReason = `manual switch to ${MODELS[tier].label} (${mode})`;
-    s.messages.push({ role: "system", text: `Switched to ${MODELS[tier].label} by user (${mode} handoff).`, at: new Date().toISOString() });
+    s.messages.push({ role: "system", text: `Switched to ${MODELS[tier].label} by user (${mode} handoff).`, at: new Date().toISOString(),
+      ...(fromTier !== tier ? { switch: { from: fromTier, to: tier, by: "you" as const, why: "you switched it" } } : {}) });
     this.changed(s.id);
     return s;
   }
@@ -1574,11 +1589,17 @@ export class SessionManager extends EventEmitter {
     const tier = d.tier > project.policy.maxTier && (floor === null || floor <= project.policy.maxTier) ? project.policy.maxTier : d.tier;
     if (tier <= ws.tier) return;
     if (this.opts.claudePaid?.()) { sys(`Checkpoint: ${why}. ${MODELS[tier].label} might do better, but this session is billed to an API key, so it stays on ${MODELS[ws.tier].label}. Switch it yourself if you want.`); return; }
+    const from = ws.tier;
     await ws.setTier(tier, `checkpoint: ${why}`);
     r.tier = tier;
     r.turnsSinceSwitch = 0;
     s.lastReason = `checkpoint: ${why}`;
-    sys(`Checkpoint: ${why}. Moved the rest of this turn up to ${MODELS[tier].label}.`);
+    // The reply being written now continues on the new model: show that on it straight away.
+    const live = [...s.messages].reverse().find((m) => m.role === "assistant");
+    if (live) live.tier = tier;
+    s.messages.push({ role: "system", text: `Checkpoint: ${why}. Moved the rest of this turn up to ${MODELS[tier].label}.`, at: new Date().toISOString(),
+      switch: { from, to: tier, fromEffort: r.effort, toEffort: r.effort, by: "check", why: shortWhy({ reason: s.lastReason }) } });
+    this.changed(s.id);
   }
 
   /** Keep the latest plan usage window from a Claude Code message; tell the UI when it changed. */
