@@ -152,7 +152,9 @@ async function guard(fn) {
 
 // ---------- data ----------
 async function refresh() {
+  const before = S.state;
   S.state = await api("GET", "/api/state");
+  desktopNotices(before, S.state);
   if (!S.projectId || !S.state.projects.some((p) => p.id === S.projectId)) {
     const remembered = [S.state.ui?.lastProjectId, storedProject()].find((id) => id && S.state.projects.some((p) => p.id === id));
     S.projectId = remembered ?? S.state.projects[0]?.id ?? null;
@@ -1224,6 +1226,41 @@ function setView(v) {
 }
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
 
+// ---------- desktop notifications (desktop/shell.cjs) ----------
+// Only in the desktop app, and only while its window isn't in front: a reply finished, a turn
+// stopped, or a question card is waiting. Each one once. Spend-cap alerts come from the "alert" event.
+const noticed = new Set();
+function desktopNotices(before, now) {
+  if (!window.cwDesktop?.notify || !before) return; // the first load only sets the baseline
+  const away = document.hidden || !document.hasFocus();
+  const was = new Map(before.sessions.map((x) => [x.id, x]));
+  for (const s of now.sessions) {
+    const prev = was.get(s.id);
+    const items = [];
+    if (s.asking && !prev?.asking) items.push([`ask:${s.id}:${s.turns.length}`, `Claude is waiting for you in ${projName(s.projectId)}`, `${s.title}: a question needs an answer.`]);
+    const a = s.attention;
+    if (a && (!prev?.attention || prev.attention.at !== a.at)) {
+      items.push([`att:${s.id}:${a.at}`, a.kind === "stopped" ? `Stopped in ${projName(s.projectId)}` : `Claude finished in ${projName(s.projectId)}`, `${s.title}: ${a.preview || ""}`]);
+    }
+    for (const [key, title, body] of items) {
+      if (noticed.has(key)) continue;
+      noticed.add(key);
+      if (away) window.cwDesktop.notify({ title, body, sessionId: s.id, projectId: s.projectId });
+    }
+  }
+}
+if (window.cwDesktop?.onFocusComposer) {
+  window.cwDesktop.onFocusComposer(() => { if (S.view !== "chat") setView("chat"); requestAnimationFrame(() => $("cv-msg").focus()); });
+  window.cwDesktop.onOpenSession(({ sessionId, projectId }) => guard(async () => {
+    if (projectId && projectId !== S.projectId) chooseProject(projectId);
+    await api("POST", `/api/sessions/${sessionId}/chat`);
+    S.chatSessions[projectId ?? S.projectId] = sessionId;
+    setView("chat");
+    await refresh();
+    scrollFeed(true);
+  }));
+}
+
 // ---------- unified chat ----------
 // One chat for every project. "@name" in a message sends it to that project; with no @ it goes to
 // the project chosen last (S.projectId). Each project keeps its own Claude session underneath.
@@ -1913,6 +1950,7 @@ function connect() {
   es.addEventListener("alert", (e) => {
     const d = JSON.parse(e.data);
     toast(d.text, 10_000);
+    if (window.cwDesktop?.notify && (document.hidden || !document.hasFocus())) window.cwDesktop.notify({ title: d.level === "over" ? "Spending cap reached" : "Spending heads-up", body: d.text.replace(/^(Heads-up|Spending cap reached): /, ""), sessionId: d.sessionId, projectId: d.projectId });
     if (S.view === "costs") loadCosts().catch(() => undefined);
   });
   es.addEventListener("plan", (e) => {
