@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GitHubConnector, clonePath, cloneCommand, maskToken, parseRepo, type FetchFn, type GitRunner } from "../src/github.ts";
+import { GitHubConnector, clonePath, cloneCommand, gentleGitCommand, gitExitCode, gitStderr, maskToken, parseRepo, type FetchFn, type GitRunner } from "../src/github.ts";
 import { mockSettings } from "../src/mock.ts";
 import { startServer } from "../src/server.ts";
 
@@ -126,4 +126,26 @@ test("hosted clones are shallow (latest commit only); local clones keep full his
   await new GitHubConnector(null, undefined, git).clone("owner/big", dir, "full");
   assert.equal(seen[1]![0], "clone");
   assert.ok(!seen[1]!.includes("--depth"));
+});
+
+test("gentle git: nice -n 19 on Linux, plain git on Windows (which has no nice)", () => {
+  const [linuxCmd, linuxArgs] = gentleGitCommand(["status"], "linux");
+  assert.equal(linuxCmd, "nice");
+  assert.deepEqual(linuxArgs.slice(0, 3), ["-n", "19", "git"]);
+  assert.equal(linuxArgs.at(-1), "status");
+  assert.ok(linuxArgs.includes("pack.threads=1"), "one-thread config kept");
+  const [winCmd, winArgs] = gentleGitCommand(["status"], "win32");
+  assert.equal(winCmd, "git");
+  assert.equal(winArgs.at(-1), "status");
+  assert.ok(winArgs.includes("pack.threads=1"), "one-thread config kept on Windows too");
+});
+
+test("git that never started reports why, not 'unknown error'", () => {
+  const notStarted = Object.assign(new Error("spawn nice ENOENT"), { code: "ENOENT" });
+  assert.equal(gitExitCode(notStarted), 1);
+  assert.equal(gitStderr(notStarted, ""), "spawn nice ENOENT");
+  const failed = Object.assign(new Error("Command failed"), { code: 128 });
+  assert.equal(gitExitCode(failed), 128);
+  assert.equal(gitStderr(failed, "fatal: not a git repository\n"), "fatal: not a git repository\n", "git's own stderr wins");
+  assert.equal(gitExitCode(null), 0);
 });

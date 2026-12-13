@@ -17,7 +17,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
-import { GENTLE_GIT_CONFIG } from "./github.js";
+import { gentleGitCommand, gitExitCode, gitStderr } from "./github.js";
 
 export interface HostedConfig {
   /** Folder that holds every cloned repo. Projects can't live anywhere else. */
@@ -110,8 +110,9 @@ export type GitRun = (args: string[], cwd: string, env?: NodeJS.ProcessEnv) => P
 
 export const runGitIn: GitRun = (args, cwd, env) => new Promise((done) => {
   // Lowest CPU priority, one thread: see gentleGit in github.ts.
-  execFile("nice", ["-n", "19", "git", ...GENTLE_GIT_CONFIG, ...args], { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 5 * 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-    done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) });
+  const [cmd, cmdArgs] = gentleGitCommand(args);
+  execFile(cmd, cmdArgs, { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 5 * 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    done({ code: gitExitCode(err), stdout: String(stdout), stderr: gitStderr(err, stderr) });
   });
 });
 

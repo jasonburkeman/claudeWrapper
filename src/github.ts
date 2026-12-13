@@ -328,14 +328,40 @@ export const gentleGit: GitRunner = (args, env) => runGitNice(args, env);
 
 function runGitNice(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stderr: string }> {
   return new Promise((done) => {
-    execFile("nice", ["-n", "19", "git", ...GENTLE_GIT_CONFIG, ...args], { env, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
-      done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stderr: String(stderr) });
+    const [cmd, cmdArgs] = gentleGitCommand(args);
+    execFile(cmd, cmdArgs, { env, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      done({ code: gitExitCode(err), stderr: gitStderr(err, stderr) });
     });
   });
 }
 
 /** One thread for packing, unpacking and checkout. */
 export const GENTLE_GIT_CONFIG = ["-c", "pack.threads=1", "-c", "index.threads=1", "-c", "checkout.workers=1", "-c", "core.preloadIndex=false"];
+
+/**
+ * The command that runs git gently: under `nice -n 19` where `nice` exists, plain git on Windows (which
+ * has no `nice`; starting it there failed every git call with ENOENT).
+ */
+export function gentleGitCommand(args: string[], platform: NodeJS.Platform = process.platform): [string, string[]] {
+  const gitArgs = [...GENTLE_GIT_CONFIG, ...args];
+  return platform === "win32" ? ["git", gitArgs] : ["nice", ["-n", "19", "git", ...gitArgs]];
+}
+
+/** Exit code from execFile's error: git's own code, or 1 when the process could not start at all. */
+export function gitExitCode(err: (Error & { code?: unknown }) | null): number {
+  if (!err) return 0;
+  return typeof err.code === "number" ? err.code : 1;
+}
+
+/**
+ * git's stderr, or why git could not start (for example "spawn nice ENOENT") when it never ran, so the
+ * chat shows the cause instead of "unknown error".
+ */
+export function gitStderr(err: (Error & { code?: unknown }) | null, stderr: string | Buffer): string {
+  const s = String(stderr);
+  if (err && !s.trim()) return err.message;
+  return s;
+}
 
 /** Demo mode: sample repos and a pretend clone, no network. */
 export class DemoGitHub extends GitHubConnector {
