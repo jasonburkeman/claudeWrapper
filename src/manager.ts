@@ -173,6 +173,8 @@ export interface SessionRecord {
   floorOverrideAt: string | null;
   /** Pinned to the top of the Sessions list (not the model pin, which is router.pinned). */
   starred?: boolean;
+  /** One column of a side-by-side model comparison (hidden from the Sessions list; its cost still counts). */
+  compare?: { group: string; label: string; model: string; seconds?: number; error?: string | null };
   /** Agent SDK session id of the live conversation, so it can be resumed after a restart. */
   claudeSessionId: string | null;
   /** Claude Code session this was continued from. Forked (a copy) unless `linked`. */
@@ -1057,6 +1059,128 @@ export class SessionManager extends EventEmitter {
     }
   }
 
+  // ---------- side-by-side compare (roadmap 6) ----------
+
+  /**
+   * Send one prompt to 2-3 models at once, from a chat. Each model gets the prompt plus the chat's
+   * recent messages as text, and runs read-only (Claude in plan mode: it can read the project but
+   * not change it; other models have no tools). Every column is a hidden child session of the
+   * chat, so its cost counts toward spend, caps and the Costs tab like any other turn.
+   * models: "0"-"3" for Claude tiers, "ext:<openrouter id>" for other models.
+   */
+  compare(sessionId: string, text: string, models: string[], effort: Effort = "medium", withContext = true): { group: string; sessions: string[] } {
+    const parent = this.session(sessionId);
+    const project = this.project(parent.projectId);
+    if (!text.trim()) throw new HttpError(400, "Type what to ask the models.");
+    const picks = [...new Set(models)];
+    if (picks.length < 2 || picks.length > 3) throw new HttpError(400, "Pick 2 or 3 models to compare.");
+    const cap = this.capCheck(parent);
+    if (cap.action !== "allow") throw new HttpError(402, cap.action === "pause" ? cap.message : `${cap.note.replace(/; cheaper mode.*/, "")}, so comparisons are paused (they would run models above Haiku).`);
+    const x = this.opts.external;
+    const specs = picks.map((m) => {
+      if (m.startsWith("ext:")) {
+        if (!x?.configured()) throw new HttpError(400, "Other models need an OpenRouter key. See Help › Other models.");
+        return { kind: "ext" as const, model: m.slice(4), label: m.slice(4).split("/").pop() ?? m.slice(4) };
+      }
+      const t = Number(m);
+      if (!Number.isInteger(t) || !(t in MODELS)) throw new HttpError(400, `unknown model ${m}`);
+      return { kind: "claude" as const, tier: t as Tier, model: MODELS[t as Tier].id, label: MODELS[t as Tier].label };
+    });
+    const context = withContext ? compareContext(parent.messages) : "";
+    const prompt = context ? `${context}\n\nNow answer this:\n${text}` : text;
+    const group = randomUUID();
+    const kids = specs.map((sp) => {
+      const k = this.createSession(project.id, { parentId: parent.id, title: `Compare · ${sp.label}: ${text.trim().slice(0, 40)}`, pin: sp.kind === "claude" ? sp.tier : null });
+      k.compare = { group, label: sp.label, model: sp.model };
+      k.status = "running";
+      k.messages.push({ role: "user", text, at: new Date().toISOString() });
+      return { k, sp };
+    });
+    this.changed();
+    for (const { k, sp } of kids) {
+      const started = Date.now();
+      const run = sp.kind === "claude" ? this.compareClaude(k, project, sp.tier, effort, prompt) : this.compareExternal(k, sp.model, sp.label, prompt);
+      void run.then((err) => {
+        k.compare = { ...k.compare!, seconds: Math.round((Date.now() - started) / 100) / 10, error: err };
+        k.status = err ? "stopped" : "idle";
+        k.progress = null;
+        this.checkAlerts(k);
+        this.changed(k.id);
+      });
+    }
+    return { group, sessions: kids.map((x) => x.k.id) };
+  }
+
+  /** The columns of a comparison, for the UI. */
+  compareGroup(group: string): { group: string; done: boolean; columns: { sessionId: string; label: string; model: string; status: SessionStatus; text: string; costUSD: number; seconds: number | null; error: string | null; tier: Tier | null; external: boolean }[] } {
+    const cols = [...this.sessions.values()].filter((s) => s.compare?.group === group).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (!cols.length) throw new HttpError(404, "comparison not found");
+    return {
+      group,
+      done: cols.every((c) => c.status !== "running"),
+      columns: cols.map((c) => ({
+        sessionId: c.id, label: c.compare!.label, model: c.compare!.model, status: c.status,
+        text: [...c.messages].reverse().find((m) => m.role === "assistant")?.text ?? "",
+        costUSD: c.costUSD, seconds: c.compare!.seconds ?? null, error: c.compare!.error ?? null,
+        tier: c.router.pinned, external: c.router.pinned === null,
+      })),
+    };
+  }
+
+  private async compareClaude(k: SessionRecord, project: Project, tier: Tier, effort: Effort, prompt: string): Promise<string | null> {
+    const folder = project.path && isDir(project.path) ? project.path : tmpdir();
+    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), tier, effort };
+    k.messages.push(reply);
+    const ws = new WrappedSession({ cwd: folder, tier, effort, permissionMode: "plan", extra: { persistSession: false, maxTurns: 12 }, ...(this.queryFn ? { queryFn: this.queryFn } : {}) });
+    let streamed = 0;
+    ws.on("event", (e: { type: string; message?: SdkLike }) => {
+      const m = e.message;
+      if (e.type !== "message" || !m) return;
+      if (m.type === "stream_event" && m.parent_tool_use_id === null && m.event?.type === "content_block_delta" && m.event.delta?.type === "text_delta" && m.event.delta.text) {
+        reply.text += m.event.delta.text; streamed += m.event.delta.text.length; this.emit("delta", { sessionId: k.id, text: m.event.delta.text });
+      }
+      if (m.type === "assistant" && m.parent_tool_use_id === null) {
+        for (const b of m.message?.content ?? []) if (b.type === "text" && b.text && streamed === 0) { reply.text += b.text; this.emit("delta", { sessionId: k.id, text: b.text }); }
+        streamed = 0;
+      }
+    });
+    try {
+      const end = await ws.send(prompt);
+      const t = end.turn;
+      const all = t.input + t.cacheRead + t.cacheWrite;
+      const rec: TurnRecord = { at: new Date().toISOString(), tier, effort, reason: "side-by-side compare", switched: false, direction: "none", handoff: null, tokens: t, costUSD: end.costUSD, cacheHit: all > 0 ? t.cacheRead / all : 0, ok: end.ok, auto: false };
+      k.turns.push(rec);
+      k.costUSD += rec.costUSD;
+      reply.costUSD = rec.costUSD;
+      if (!end.ok) return (ws.lastError ?? end.text ?? "failed").slice(0, 300);
+      return null;
+    } catch (e) {
+      return (e instanceof Error ? e.message : String(e)).slice(0, 300);
+    } finally {
+      void ws.close().catch(() => undefined);
+    }
+  }
+
+  private async compareExternal(k: SessionRecord, model: string, label: string, prompt: string): Promise<string | null> {
+    const x = this.opts.external!;
+    const reply: ChatMessage = { role: "assistant", text: "", at: new Date().toISOString(), model: label };
+    k.messages.push(reply);
+    try {
+      const res = await x.chat(model, [{ role: "user", content: prompt }], { system: externalSystemPrompt(label), sessionId: k.id, onDelta: (t) => { reply.text += t; this.emit("delta", { sessionId: k.id, text: t }); } });
+      const rec: TurnRecord = {
+        at: new Date().toISOString(), tier: k.router.tier, effort: k.router.effort, reason: `side-by-side compare: ${label}`, switched: false, direction: "none", handoff: null,
+        tokens: { input: Math.max(0, res.inputTokens - (res.cacheReadTokens ?? 0) - (res.cacheWriteTokens ?? 0)), cacheRead: res.cacheReadTokens ?? 0, cacheWrite: res.cacheWriteTokens ?? 0, output: res.outputTokens },
+        costUSD: res.costUSD, cacheHit: 0, ok: true, auto: false, externalModel: model,
+      };
+      k.turns.push(rec);
+      k.costUSD += rec.costUSD;
+      reply.costUSD = rec.costUSD;
+      return null;
+    } catch (e) {
+      return (e instanceof Error ? e.message : String(e)).slice(0, 300);
+    }
+  }
+
   /** Checks that can fail before a turn starts, so the API can answer with an error right away. */
   precheck(sessionId: string, attachmentIds: string[] = []): void {
     const s = this.session(sessionId);
@@ -1555,7 +1679,7 @@ export class SessionManager extends EventEmitter {
 
   /** Does this session need the user? A finished reply they haven't seen, or a stop/error notice. */
   attention(s: SessionRecord): Attention {
-    if (s.status === "running") return null;
+    if (s.status === "running" || s.compare) return null; // a comparison is watched in its own panel
     const seen = Math.min(s.seenUpTo ?? 0, s.messages.length);
     for (let i = s.messages.length - 1; i >= seen; i--) {
       const m = s.messages[i]!;
@@ -1853,6 +1977,14 @@ function preview(text: string, max = 220): string {
 
 function lastActivity(s: SessionRecord): string {
   return s.messages[s.messages.length - 1]?.at ?? s.createdAt;
+}
+
+/** The chat so far, as text for a comparison prompt: the last 8 messages, each cut to 1,500 characters. */
+export function compareContext(messages: ChatMessage[]): string {
+  const recent = messages.filter((m) => (m.role === "user" || m.role === "assistant") && m.text.trim()).slice(-8);
+  if (!recent.length) return "";
+  const lines = recent.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.length > 1500 ? `${m.text.slice(0, 1500)}…` : m.text}`);
+  return `Earlier in this conversation:\n${lines.join("\n\n")}`;
 }
 
 /** Claude's next message, prefixed with what was said to other models since its last turn. */

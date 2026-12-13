@@ -443,6 +443,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       const days = Number(url.searchParams.get("days"));
       return send(res, 200, manager.costs(Number.isFinite(tz) && Math.abs(tz) <= 14 * 60 ? tz : 0, Number.isFinite(days) && days > 0 ? days : 30));
     }
+    // GET /api/compare/:group : the columns of a comparison, text so far and cost
+    if (req.method === "GET" && parts[1] === "compare" && parts[2] && parts.length === 3) {
+      return send(res, 200, manager.compareGroup(parts[2]));
+    }
     // GET /api/search?q=&projectId= : sessions whose title or messages contain every word (src/search.ts)
     if (req.method === "GET" && path === "/api/search") {
       const q = (url.searchParams.get("q") ?? "").slice(0, 200);
@@ -511,6 +515,11 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "stop") { await manager.stop(id); return send(res, 200, manager.session(id)); }
       if (req.method === "POST" && action === "switch") return send(res, 200, await manager.forceSwitch(id, tier(body.tier), body.mode === "summary" ? "summary" : "full"));
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
+      // POST /api/sessions/:id/compare {text, models: ["0".."3" | "ext:<id>"], effort?, context?} : side-by-side answers (GET /api/compare/:group)
+      if (req.method === "POST" && action === "compare") {
+        const models = Array.isArray(body.models) ? body.models.map(String) : [];
+        return send(res, 202, manager.compare(id, str(body.text), models, effortOrNull(body.effort ?? "medium") ?? "medium", body.context !== false));
+      }
       // POST /api/sessions/:id/star {on}: pin the session to the top of the Sessions list
       if (req.method === "POST" && action === "star") { const s = manager.setStarred(id, body.on !== false); return send(res, 200, { id: s.id, starred: Boolean(s.starred) }); }
       // POST /api/sessions/:id/external {model: "openai/…" | null} : chat with a non-Claude model, or back to Claude

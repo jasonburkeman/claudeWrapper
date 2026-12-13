@@ -63,6 +63,7 @@
               <span id="cv-plan" class="cv-plan small-text hidden" role="status"></span>
               <span id="cv-caps" class="cv-plan cv-caps small-text hidden" role="status"></span>
             </span>
+            <button id="cv-compare" class="btn small" title="Ask 2 or 3 models the same thing and see the answers side by side">Compare</button>
             <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
           </div>
         </div>
@@ -282,6 +283,11 @@
       </section>
     </main>
   </div>
+
+  <dialog id="cmp" class="cmp" aria-labelledby="cmp-title">
+    <div class="cmp-head"><h3 id="cmp-title">Compare models</h3><button type="button" class="btn small" id="cmp-close" aria-label="Close">Close</button></div>
+    <div id="cmp-body"></div>
+  </dialog>
 
   <dialog id="dlg">
     <form method="dialog" id="dlg-form">

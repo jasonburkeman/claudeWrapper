@@ -642,3 +642,17 @@ select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 9
 .att-x { background: none; border: none; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 0 0 2px; color: var(--muted); }
 .att-thumb img { display: block; max-width: 220px; max-height: 160px; border-radius: 8px; border: 1px solid var(--border); }
 .cv-composer.drop { outline: 2px dashed var(--accent); outline-offset: 2px; }
+
+/* ---------- side-by-side compare ---------- */
+dialog.cmp { width: min(1200px, 96vw); max-height: 92vh; padding: 14px 18px; }
+.cmp-head { display: flex; align-items: center; justify-content: space-between; }
+.cmp-head h3 { margin: 0; }
+.cmp-label { display: block; margin: 10px 0; font-weight: 600; }
+.cmp-label textarea { width: 100%; margin-top: 4px; font: inherit; }
+.cmp-opts { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.cmp-opts label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.cmp-opts label.cmp-ctx { flex-direction: row; align-items: center; }
+.cmp-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 10px; }
+.cmp-col { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cmp-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; font-size: 14px; line-height: 1.45; }
+.cmp-col .btn { align-self: flex-start; }
