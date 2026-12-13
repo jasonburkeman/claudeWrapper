@@ -34,7 +34,10 @@ export function mockQuery(opts: { delayMs?: number } = {}): QueryFn {
     async function* gen() {
       for await (const m of prompt) {
         interrupted = false;
-        const text = typeof m.message.content === "string" ? m.message.content : JSON.stringify(m.message.content);
+        // Attachments: images and PDFs count as ~1,500 tokens each in the demo, and show as [image] / [pdf].
+        const content = m.message.content as string | { type: string; text?: string }[];
+        const text = typeof content === "string" ? content
+          : content.map((b) => b.type === "text" ? b.text ?? "" : `[${b.type === "document" ? "pdf" : b.type}]`).join(" ") + " " + "x".repeat(6_000 * content.filter((b) => b.type !== "text").length);
         const tier = (tierOfModel(model) ?? 1) as Tier;
         history += tokens(text);
         // Auto-compact like Claude Code: past ~90% of the window, older turns become a short summary.

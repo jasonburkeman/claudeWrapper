@@ -2,6 +2,7 @@
 // (DNS rebinding) and requires a per-run token on every API call (cross-site requests),
 // because the sessions it drives can edit files and run commands.
 
+import { LIMITS as ATTACH_LIMITS } from "./attachments.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -254,6 +255,25 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
 
     const parts = path.split("/").filter(Boolean); // ["api", ...]
+    // POST /api/attachments (raw file body; x-filename: URI-encoded name) : keep a file for the next message (src/attachments.ts)
+    if (req.method === "POST" && path === "/api/attachments") {
+      const data = await readRaw(req, ATTACH_LIMITS.upload);
+      let name = "file";
+      try { name = decodeURIComponent(String(req.headers["x-filename"] ?? "file")); } catch { /* keep "file" */ }
+      try { return send(res, 201, manager.files.add(name, data)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : String(e)); }
+    }
+    // GET /api/attachments/:id[?token=] : the file (images show inline; anything else downloads)
+    if (req.method === "GET" && parts[1] === "attachments" && parts[2] && parts.length === 3) {
+      const f = manager.files.read(parts[2]);
+      if (!f) throw new HttpError(404, "attachment not found");
+      const inline = f.meta.kind === "image";
+      res.writeHead(200, {
+        "content-type": inline ? f.meta.mime : f.meta.kind === "pdf" ? "application/pdf" : "text/plain; charset=utf-8",
+        "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.meta.name)}`,
+        "x-content-type-options": "nosniff", "cache-control": "private, max-age=86400", "content-security-policy": "default-src 'none'; sandbox",
+      });
+      return void res.end(f.data);
+    }
     const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : {};
 
     // GET /api/auth[?fresh=1] : which credentials live sessions will use, and how to fix them
@@ -448,16 +468,17 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
     // POST /api/chat/send {text, projectId?} : "@project" in the text picks the project; else projectId (the last one used)
     if (req.method === "POST" && path === "/api/chat/send") {
+      const files = idList(body.attachments);
       const r = resolveMention(str(body.text), manager.listProjects(), str(body.projectId) || null);
       if (!r.ok) return send(res, 400, { error: r.error, candidates: r.candidates });
       if (!r.projectId) throw new HttpError(400, "Which project? Start the message with @ and the project name, e.g. @orchaestra");
       // Just "@project" on its own: switch to it, send nothing to Claude.
-      if (!r.text && r.mentioned) { manager.setLastProject(r.projectId); return send(res, 200, { switched: true, projectId: r.projectId, sessionId: manager.chatSession(r.projectId).id, text: "" }); }
-      if (!r.text) throw new HttpError(400, "message is empty");
+      if (!r.text && r.mentioned && !files.length) { manager.setLastProject(r.projectId); return send(res, 200, { switched: true, projectId: r.projectId, sessionId: manager.chatSession(r.projectId).id, text: "" }); }
+      if (!r.text && !files.length) throw new HttpError(400, "message is empty");
       const s = manager.chatSession(r.projectId);
-      manager.precheck(s.id);
+      manager.precheck(s.id, files);
       manager.setLastProject(r.projectId);
-      void manager.send(s.id, r.text).catch((e: unknown) => console.error(`[send ${s.id}]`, e instanceof Error ? e.message : e));
+      void manager.send(s.id, r.text, files).catch((e: unknown) => console.error(`[send ${s.id}]`, e instanceof Error ? e.message : e));
       return send(res, 202, { accepted: true, projectId: r.projectId, sessionId: s.id, text: r.text });
     }
     // POST /api/chat/session {projectId, fresh?} : the session the chat uses for a project (fresh: start a new one)
@@ -481,9 +502,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "GET" && action === "preview") return send(res, 200, manager.preview(id, tier(url.searchParams.get("tier"))));
       if (req.method === "POST" && action === "send") {
         const text = str(body.text);
-        if (!text.trim()) throw new HttpError(400, "message is empty");
-        manager.precheck(id); // folder missing, already running: answer now instead of failing quietly later
-        void manager.send(id, text).catch((e: unknown) => console.error(`[send ${id}]`, e instanceof Error ? e.message : e));
+        const files = idList(body.attachments);
+        if (!text.trim() && !files.length) throw new HttpError(400, "message is empty");
+        manager.precheck(id, files); // folder missing, already running: answer now instead of failing quietly later
+        void manager.send(id, text, files).catch((e: unknown) => console.error(`[send ${id}]`, e instanceof Error ? e.message : e));
         return send(res, 202, { accepted: true });
       }
       if (req.method === "POST" && action === "stop") { await manager.stop(id); return send(res, 200, manager.session(id)); }
@@ -524,6 +546,21 @@ function send(res: ServerResponse, status: number, data: unknown): void {
   if (res.headersSent) return;
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   res.end(JSON.stringify(data, (_k, v) => (v === Infinity ? null : v)));
+}
+
+function idList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 20) : [];
+}
+
+async function readRaw(req: IncomingMessage, max: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let n = 0;
+  for await (const chunk of req) {
+    n += (chunk as Buffer).length;
+    if (n > max) throw new HttpError(413, `Files can be at most ${Math.round(max / 1024 / 1024)} MB.`);
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
