@@ -56,7 +56,11 @@
             <span id="cv-session" class="muted small-text"></span>
           </div>
           <div class="cv-actions">
-            <button id="cv-route" class="cv-route" type="button" title="Model, effort and cost for this chat. Click to change them in Settings › Model"></button>
+            <span class="cv-picks">
+              <select id="cv-model" class="pick-model compact" aria-label="Model" title="Model for this project's chat. Auto lets the router pick per message"></select>
+              <select id="cv-effort" class="pick-effort compact" aria-label="Effort" title="How hard Claude thinks. Auto lets the router decide per message"></select>
+              <span id="cv-cost" class="cv-cost muted small-text" title="Spent in this chat. Settings › Billing & usage has more"></span>
+            </span>
             <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
           </div>
         </div>
@@ -78,13 +82,7 @@
           <h2 id="sessions-title">Sessions</h2>
           <div class="row-actions">
             <label class="pin-label muted small-text" for="new-session-pin">Model (optional)</label>
-            <select id="new-session-pin" title="Optional. Leave on Auto and the router picks the model and effort for each turn. Pick one to pin the new session to it.">
-              <option value="" selected>Auto (router decides)</option>
-              <option value="0">Pin to Haiku</option>
-              <option value="1">Pin to Sonnet</option>
-              <option value="2">Pin to Opus</option>
-              <option value="3">Pin to Fable</option>
-            </select>
+            <select id="new-session-pin" title="Optional. Leave on Auto and the router picks the model and effort for each turn. Pick a Claude model to pin the new session to it, or another model to chat with it."></select>
             <button id="new-session" class="btn primary">+ New session</button>
           </div>
         </div>
@@ -188,22 +186,30 @@
           <div class="settings-body">
             <section class="set-pane" data-pane="model">
               <h2 class="set-title">Model &amp; effort</h2>
-              <p class="muted small-text set-sub">For this project's chat. Leave both on Auto and the router picks per message. Picking one keeps the chat on it until you set Auto again.</p>
+              <h3 class="set-h3 first">This project's chat</h3>
+              <p class="muted small-text set-sub">The same two dropdowns sit above the chat. Leave both on Auto and the router picks per message. Picking one keeps the chat on it until you set Auto again.</p>
               <div class="set-form">
                 <div class="setting">
-                  <label for="cv-model">Model</label>
-                  <select id="cv-model" title="Auto lets the router pick per message. Picking a model keeps this project's chat on it until you set Auto again">
-                    <optgroup label="Claude (tools, files)"><option value="off">Auto</option><option value="0">Haiku</option><option value="1">Sonnet</option><option value="2">Opus</option><option value="3">Fable</option></optgroup>
-                    <optgroup label="Other models (chat only)" id="cv-model-ext"><option value="ext:pick">Choose another model…</option></optgroup>
-                  </select>
+                  <label for="set-model">Model</label>
+                  <select id="set-model" class="pick-model"></select>
                   <div class="help">Auto: Haiku for simple asks, Sonnet for normal work, Opus or Fable for hard problems. Security and schema work always gets Opus or higher.</div>
                 </div>
                 <div class="setting">
-                  <label for="cv-effort">Effort</label>
-                  <select id="cv-effort" title="How hard Claude thinks. Auto lets the router decide per message">
-                    <option value="auto">Auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
-                  </select>
+                  <label for="set-effort">Effort</label>
+                  <select id="set-effort" class="pick-effort"></select>
                   <div class="help">How hard Claude thinks. Higher costs more.</div>
+                </div>
+              </div>
+              <h3 class="set-h3">Default for new chats, all projects</h3>
+              <p class="muted small-text set-sub">Every new chat or session in any project starts on these. Existing chats keep what they have. A pick above the chat still wins.</p>
+              <div class="set-form">
+                <div class="setting">
+                  <label for="def-model">Default model</label>
+                  <select id="def-model" class="pick-model"></select>
+                </div>
+                <div class="setting">
+                  <label for="def-effort">Default effort</label>
+                  <select id="def-effort" class="pick-effort"></select>
                 </div>
               </div>
               <p class="muted small-text">Highest model Auto may pick and the monthly budget are under <a href="#" data-goto="project">Project</a>. What it costs is under <a href="#" data-goto="billing">Billing &amp; usage</a>.</p>
