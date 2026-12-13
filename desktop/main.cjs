@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { createUpdates } = require("./updater.cjs");
 
 const PORT = Number(process.env.CW_PORT || 4317);
 const ROOT = app.getAppPath();
@@ -37,7 +38,7 @@ function readJson(file, fallback) {
 function writeJson(file, value) {
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2)); } catch { /* best effort */ }
 }
-const settings = readJson(SETTINGS, { mode: "live", bounds: null, maximized: false, toldAboutTray: false });
+const settings = readJson(SETTINGS, { mode: "live", bounds: null, maximized: false, toldAboutTray: false, autoUpdate: true });
 toldAboutTray = settings.toldAboutTray;
 const saveSettings = () => writeJson(SETTINGS, settings);
 
@@ -70,6 +71,22 @@ function claudeExe() {
     return fs.existsSync(exe) ? exe : null;
   } catch { return null; }
 }
+
+// ---------- updates (desktop/updater.cjs) ----------
+function loadUpdater() {
+  if (!app.isPackaged) return null; // `npm run desktop` has no app-update.yml; nothing to update
+  try { return require("electron-updater").autoUpdater; } catch (e) { note(`electron-updater not available: ${e.message}`); return null; }
+}
+const updates = createUpdates({
+  updater: loadUpdater(),
+  isPackaged: app.isPackaged,
+  version: app.getVersion(),
+  settings: { get autoUpdate() { return settings.autoUpdate; }, set autoUpdate(v) { settings.autoUpdate = v; }, save: saveSettings },
+  note,
+  notify: (title, content) => { if (tray) tray.displayBalloon({ iconType: "info", title, content }); },
+  changed: () => refreshTray(),
+  beforeInstall: () => { quitting = true; return stopServer(); },
+});
 
 // ---------- the server ----------
 async function startServer() {
@@ -287,6 +304,9 @@ function refreshTray() {
     },
     { label: "Open log folder", click: () => shell.openPath(LOG_DIR) },
     { type: "separator" },
+    ...updates.menu(),
+    { label: `Version ${app.getVersion()}`, enabled: false },
+    { type: "separator" },
     { label: "Quit claudeWrapper", click: () => app.quit() },
   ]));
 }
@@ -302,7 +322,7 @@ function appMenu() {
     { label: "File", submenu: [{ label: "Close window", accelerator: "Ctrl+W", click: () => win && win.close() }, { label: "Quit claudeWrapper", accelerator: "Ctrl+Q", click: () => app.quit() }] },
     { role: "editMenu" },
     { label: "View", submenu: [{ role: "reload" }, { role: "forceReload" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }, { role: "toggleDevTools" }] },
-    { label: "Help", submenu: [{ label: "Open log folder", click: () => shell.openPath(LOG_DIR) }, { label: `Version ${app.getVersion()}`, enabled: false }] },
+    { label: "Help", submenu: [{ label: "Open log folder", click: () => shell.openPath(LOG_DIR) }, { label: "Check for updates", enabled: app.isPackaged, click: () => void updates.check(true) }, { label: `Version ${app.getVersion()}`, enabled: false }] },
   ]));
 }
 
@@ -328,6 +348,7 @@ if (!app.requestSingleInstanceLock()) {
       if (startHidden) showWindow();
     }
     refreshTray();
+    updates.schedule();
   });
 
   app.on("before-quit", (e) => {

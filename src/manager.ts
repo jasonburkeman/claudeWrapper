@@ -35,6 +35,7 @@ import { pathKey } from "./discover.js";
 import { insideWorkspace, workBranch } from "./hosted.js";
 import type { SyncSnapshot } from "./sync.js";
 import { messagesAfter, transcriptToChat, type ReadTranscript } from "./transcript.js";
+import { capAction, capRemaining, capStatus, NO_CAPS, sanitizeCaps, serverDay, type CapStatus, type SpendCaps } from "./caps.js";
 
 export interface Policy {
   /** Down-switch margin (design §5.1). */
@@ -204,6 +205,8 @@ export interface UiState {
   chatSessions: Record<string, string>;
   /** Settings › Model & effort › Default for new chats: applied to every new top-level session in any project. */
   defaults: ModelDefaults;
+  /** Settings › Model & effort › Spend caps: daily and per-chat limits on every model (src/caps.ts). */
+  caps: SpendCaps;
 }
 
 /** Global default model and effort for new chats. All null = Auto for both. */
@@ -235,7 +238,9 @@ export class SessionManager extends EventEmitter {
   private sessions = new Map<string, SessionRecord>();
   private live = new Map<string, WrappedSession>();
   private saveTimer: NodeJS.Timeout | null = null;
-  private ui: UiState = { lastProjectId: null, projectRoots: [], chatSessions: {}, defaults: { ...NO_DEFAULTS } };
+  private ui: UiState = { lastProjectId: null, projectRoots: [], chatSessions: {}, defaults: { ...NO_DEFAULTS }, caps: { ...NO_CAPS } };
+  /** Sessions whose running turn is on Haiku because a spend cap was hit in cheaper mode: checkpoints may not move them up. */
+  private cheaperTurn = new Set<string>();
   private syncedSnapshot: SyncSnapshot | null = null;
   /** Hosted: sessions whose Claude Code conversation was lost in a restart; the next turn starts from a recap. */
   private needsRecap = new Set<string>();
@@ -282,6 +287,7 @@ export class SessionManager extends EventEmitter {
       projectRoots: Array.isArray(data.ui.projectRoots) ? data.ui.projectRoots.filter((x) => typeof x === "string") : [],
       chatSessions: data.ui.chatSessions && typeof data.ui.chatSessions === "object" ? { ...data.ui.chatSessions } : {},
       defaults: data.ui.defaults && typeof data.ui.defaults === "object" ? { ...NO_DEFAULTS, ...data.ui.defaults } : { ...NO_DEFAULTS },
+      caps: sanitizeCaps(data.ui.caps),
     };
     for (const s of data.sessions) {
       // Sessions saved before read tracking existed: count their history as already seen.
@@ -343,7 +349,33 @@ export class SessionManager extends EventEmitter {
   // ---------- UI state ----------
 
   uiState(): UiState {
-    return { ...this.ui, projectRoots: [...this.ui.projectRoots], chatSessions: { ...this.ui.chatSessions }, defaults: { ...this.ui.defaults } };
+    return { ...this.ui, projectRoots: [...this.ui.projectRoots], chatSessions: { ...this.ui.chatSessions }, defaults: { ...this.ui.defaults }, caps: { ...this.ui.caps } };
+  }
+
+  /** Daily and per-chat spend caps (src/caps.ts). Fields left out keep their current value. */
+  setCaps(patch: unknown): UiState {
+    this.ui.caps = sanitizeCaps(patch, this.ui.caps);
+    this.save();
+    return this.uiState();
+  }
+
+  /** USD spent today (the server's local day), all chats and models. */
+  daySpend(now = Date.now()): number {
+    const today = serverDay(now);
+    let total = 0;
+    for (const s of this.sessions.values()) for (const t of s.turns) if (serverDay(t.at) === today) total += t.costUSD;
+    return total;
+  }
+
+  /** The spend-cap meters, for one chat (daily and per-chat) or overall (daily only). */
+  capStatus(sessionId?: string): CapStatus {
+    const s = sessionId ? this.session(sessionId) : null;
+    return capStatus(this.ui.caps, this.daySpend(), s ? s.turns.reduce((a, t) => a + t.costUSD, 0) : null);
+  }
+
+  private capCheck(s: SessionRecord) {
+    const r = s.router;
+    return capAction(this.capStatus(s.id), { external: Boolean(s.external), pinned: r.pinned, floor: r.floorOverride ? null : r.floor });
   }
 
   /** Default model and effort for new chats in every project. external: an OpenRouter model id, or null for Claude. */
@@ -730,6 +762,23 @@ export class SessionManager extends EventEmitter {
       trace.add("cap", cap, `highest auto model is ${MODELS[cap].label}`);
     }
 
+    // Spend caps (src/caps.ts), checked again now that this message's floor is known.
+    const spendCap = this.capCheck(s);
+    if (spendCap.action === "pause") {
+      const at = new Date().toISOString();
+      s.messages.push({ role: "user", text, at }, { role: "system", text: `Not sent. ${spendCap.message}`, at });
+      this.changed(s.id);
+      throw new HttpError(402, spendCap.message);
+    }
+    if (spendCap.action === "cheaper" && d.tier > 0) {
+      const reason = `${d.reason}; ${spendCap.note}`;
+      d = r.tier === 0
+        ? { ...d, tier: 0, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason }
+        : { ...d, tier: 0, switched: true, direction: "down", handoff: "full", rebuildCost: coldLoadCost(0, r.contextTokens), reason };
+      trace.add("spendcap", 0, spendCap.note);
+    }
+    if (spendCap.action === "cheaper") this.cheaperTurn.add(s.id); else this.cheaperTurn.delete(s.id);
+
     if (s.effortPin) { d = { ...d, effort: s.effortPin, reason: `${d.reason}; effort ${s.effortPin} (set by you)` }; trace.add("effort", d.tier, `effort ${s.effortPin}, set by you`); }
 
     // The first turn of a session isn't a switch: there's no cache to lose yet.
@@ -794,6 +843,7 @@ export class SessionManager extends EventEmitter {
     const spend = new TurnSpendGuard(turnCeiling({
       turnCapUSD: project.policy.turnCapUSD ?? 0, budgetUSD: project.policy.budgetUSD, projectMonthUSD: this.monthSpend(project.id),
       ...(hostedCap ? { hostedCapUSD: hostedCap.monthlyBudgetUSD, hostedMonthUSD: this.monthSpend() } : {}),
+      extra: capRemaining(this.capStatus(s.id)),
     }), c.costUSD);
     const onEvent = (e: unknown) => {
       const ev = e as { type: string; message?: SdkLike; preTokens?: number; postTokens?: number | null };
@@ -970,6 +1020,8 @@ export class SessionManager extends EventEmitter {
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     const p = this.project(s.projectId);
     const h = this.opts.hosted;
+    const cap = this.capCheck(s);
+    if (cap.action === "pause") throw new HttpError(402, cap.message);
     // The project budget applies on the PC too (Settings said "new messages stop at 100%", but only hosted did).
     const pm = this.monthSpend(p.id);
     if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget under Settings › Budget to continue.`);
@@ -1528,6 +1580,15 @@ export class SessionManager extends EventEmitter {
     for (const p of projects) {
       if (p.policy.budgetUSD > 0) uses.push({ scope: "project", id: p.id, period: month, spentUSD: this.monthSpend(p.id), capUSD: p.policy.budgetUSD, label: `${p.name} this month` });
     }
+    const caps = this.ui.caps;
+    const after = caps.onHit === "cheaper" ? "Auto stays on Haiku until it resets or you raise the cap." : "New messages pause until it resets or you raise the cap.";
+    if (caps.dailyUSD > 0) uses.push({ scope: "daily", id: "all", period: serverDay(), spentUSD: this.daySpend(), capUSD: caps.dailyUSD, label: "today's spend", after });
+    if (caps.sessionUSD > 0) {
+      for (const c of s ? [s] : [...this.sessions.values()]) {
+        const spent = c.turns.reduce((x, t) => x + t.costUSD, 0);
+        if (spent > 0) uses.push({ scope: "session", id: c.id, period: "chat", spentUSD: spent, capUSD: caps.sessionUSD, label: s ? "this chat" : `"${c.title}"`, after });
+      }
+    }
     const h = this.opts.hosted;
     if (h && h.monthlyBudgetUSD > 0) uses.push({ scope: "hosted", id: "all", period: month, spentUSD: this.monthSpend(), capUSD: h.monthlyBudgetUSD, label: "the dashboard this month" });
     return uses;
@@ -1588,6 +1649,7 @@ export class SessionManager extends EventEmitter {
     const floor = r.floorOverride ? null : r.floor;
     const tier = d.tier > project.policy.maxTier && (floor === null || floor <= project.policy.maxTier) ? project.policy.maxTier : d.tier;
     if (tier <= ws.tier) return;
+    if (this.cheaperTurn.has(s.id)) { sys(`Checkpoint: ${why}. ${MODELS[tier].label} might do better, but a spend cap is reached (cheaper mode), so it stays on ${MODELS[ws.tier].label}.`); return; }
     if (this.opts.claudePaid?.()) { sys(`Checkpoint: ${why}. ${MODELS[tier].label} might do better, but this session is billed to an API key, so it stays on ${MODELS[ws.tier].label}. Switch it yourself if you want.`); return; }
     const from = ws.tier;
     await ws.setTier(tier, `checkpoint: ${why}`);

@@ -755,7 +755,7 @@ function renderChat(s) {
 function renderTurns(s) {
   const tb = $("turn-rows");
   // Click a turn to see why it got its model: every stage that touched the pick (src/trace.ts).
-  const STAGE = { rules: "Rules", haiku: "Haiku check", corrections: "Your corrections", outcomes: "Past results", pin: "Your pin", router: "Router", cap: "Project cap", effort: "Effort" };
+  const STAGE = { rules: "Rules", haiku: "Haiku check", corrections: "Your corrections", outcomes: "Past results", pin: "Your pin", router: "Router", cap: "Project cap", spendcap: "Spend cap", effort: "Effort" };
   const label = (tier) => S.state.models.find((m) => m.tier === tier)?.label ?? `T${tier}`;
   const why = (t) => {
     let prev = null;
@@ -1212,6 +1212,7 @@ function renderChatView() {
   $("cv-model").dataset.tier = cs && !cs.external && cs.turns.length ? String(cs.router.tier) : "";
   $("cv-cost").textContent = p ? usd(cs?.costUSD ?? 0) : "";
   renderPlanChip();
+  renderCapsChip(cs);
   loadExt();
   renderFeed();
   markChatSeen();
@@ -1245,12 +1246,50 @@ function renderPlanChip() {
   el.onclick = () => toast(el.title.replace(/:\n/, ": ").replace(/\n/g, " · "), 8_000); // phones have no hover
 }
 
+// Spend caps (src/caps.ts): one chip with the fuller of today's and this chat's meters. Hidden when no cap is set.
+const usd2 = (n) => "$" + (n ?? 0).toFixed(2);
+function capMeters(cs) {
+  const c = S.state?.caps;
+  if (!c) return [];
+  const out = [];
+  if (c.daily) out.push({ name: "Today", spent: c.daily.spentUSD, cap: c.daily.capUSD });
+  const per = c.caps.sessionUSD;
+  if (per > 0 && cs) out.push({ name: "This chat", spent: cs.costUSD ?? 0, cap: per });
+  return out.map((m) => ({ ...m, f: m.spent / m.cap }));
+}
+function renderCapsChip(cs) {
+  const el = $("cv-caps");
+  const ms = capMeters(cs);
+  if (!ms.length) { el.classList.add("hidden"); return; }
+  const top = ms.reduce((a, b) => (b.f > a.f ? b : a));
+  const level = top.f >= 1 ? "bad" : top.f >= 0.8 ? "warn" : "ok";
+  el.replaceChildren(h("span", { class: "plan-word" }, `${top.name.toLowerCase()} `), `${usd2(top.spent)} / ${usd2(top.cap)}`);
+  el.className = `cv-plan cv-caps small-text plan-${level}`;
+  const what = S.state.caps.caps.onHit === "cheaper" ? "Auto moves to Haiku" : "new messages pause";
+  el.title = `Spend caps (at 100% ${what}):\n${ms.map((m) => `${m.name}: ${usd2(m.spent)} of ${usd2(m.cap)} (${Math.round(m.f * 100)}%)`).join("\n")}\nChange them under Settings › Model & effort.`;
+  el.onclick = () => toast(el.title.replace(/:\n/, ": ").replace(/\n/g, " · "), 8_000);
+}
+function fillCapInputs() {
+  const c = S.state?.ui?.caps;
+  if (!c) return;
+  for (const [id, v] of [["cap-daily", c.dailyUSD], ["cap-session", c.sessionUSD], ["cap-onhit", c.onHit]]) if (document.activeElement !== $(id)) $(id).value = String(v);
+}
+async function saveCaps() {
+  const num = (id) => Math.max(0, Number($(id).value) || 0);
+  await api("POST", "/api/ui", { caps: { dailyUSD: num("cap-daily"), sessionUSD: num("cap-session"), onHit: $("cap-onhit").value } });
+  await refresh();
+  const c = S.state.ui.caps;
+  toast(c.dailyUSD || c.sessionUSD ? `Spend caps: ${c.dailyUSD ? `${usd2(c.dailyUSD)} a day` : "no daily cap"}, ${c.sessionUSD ? `${usd2(c.sessionUSD)} a chat` : "no per-chat cap"}; at the cap ${c.onHit === "cheaper" ? "Auto uses Haiku" : "messages pause"}` : "Spend caps off");
+}
+for (const id of ["cap-daily", "cap-session", "cap-onhit"]) $(id).onchange = () => guard(saveCaps);
+
 // Settings › Model & effort: the pickers and the spend line for the project's chat.
 function renderModelSettings(p, cs) {
   const st = S.state;
   fillModelSelect($("set-model"), cs, p);
   fillEffortSelect($("set-effort"), cs, p);
   fillDefaultSelects();
+  fillCapInputs();
   const spent = p ? st.spend.byProject[p.id]?.total ?? 0 : 0;
   const budget = p?.policy.budgetUSD;
   const row = (label, value, note) => h("div", { class: "bill-row" }, h("span", {}, label), h("strong", {}, value), note ? h("span", { class: "muted small-text" }, note) : h("span"));
@@ -1561,6 +1600,7 @@ $("cv-composer").onsubmit = (e) => {
       renderFeed();
       err.replaceChildren(h("strong", {}, "Not sent: "), x.message);
       err.classList.remove("hidden");
+      scheduleRefresh(); // a spend cap may be why: bring the meter up to date
     });
 };
 

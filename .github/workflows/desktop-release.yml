@@ -1,0 +1,50 @@
+# Builds the Windows installer on GitHub's Windows machines.
+#   Pull requests that touch the desktop app: build only (checks it still packages), nothing published.
+#   A tag like v0.2.0: build and upload to a DRAFT GitHub release. Installed apps ignore drafts, so
+#   nothing reaches the PC until you press "Publish release" on GitHub. That's the review step.
+name: Desktop release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: ["desktop/**", "package.json", "package-lock.json", ".github/workflows/desktop-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          want="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then echo "Tag $GITHUB_REF_NAME doesn't match package.json ($want). Bump the version first."; exit 1; fi
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build installer (no publish)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: npm run desktop:build
+      - name: Build installer and upload to a draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: npm run desktop:release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep the installer for 7 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: claudeWrapper-installer
+          path: |
+            release/*.exe
+            release/latest.yml
+          retention-days: 7
