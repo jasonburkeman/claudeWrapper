@@ -2,7 +2,7 @@
 // as a child process, shows the same web UI in its own window, and lives in the tray.
 // Nothing here talks to the internet itself; the server keeps all its own checks (127.0.0.1 only,
 // Host header, per-run page token).
-const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain, globalShortcut, Notification } = require("electron");
 const { fork, spawn } = require("node:child_process");
 const { createRequire } = require("node:module");
 const fs = require("node:fs");
@@ -10,6 +10,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { createUpdates } = require("./updater.cjs");
+const { createShell } = require("./shell.cjs");
 
 const PORT = Number(process.env.CW_PORT || 4317);
 const ROOT = app.getAppPath();
@@ -87,6 +88,23 @@ const updates = createUpdates({
   changed: () => refreshTray(),
   beforeInstall: () => { quitting = true; return stopServer(); },
 });
+
+// ---------- hotkey and notifications (desktop/shell.cjs) ----------
+const desk = createShell({
+  globalShortcut, Notification,
+  settings: {
+    get hotkey() { return settings.hotkey; }, set hotkey(v) { settings.hotkey = v; },
+    get notify() { return settings.notify; }, set notify(v) { settings.notify = v; },
+    save: saveSettings,
+  },
+  getWindow: () => win,
+  showWindow: () => showWindow(),
+  send: (channel, payload) => { if (win && serverUrl && win.webContents.getURL().startsWith(serverUrl)) win.webContents.send(channel, payload); },
+  note,
+  changed: () => refreshTray(),
+});
+const fromOurPage = (e) => serverUrl && e.senderFrame && e.senderFrame.url.startsWith(serverUrl);
+ipcMain.on("cw:notify", (e, p) => { if (fromOurPage(e)) desk.notify(p); });
 
 // ---------- the server ----------
 async function startServer() {
@@ -304,6 +322,8 @@ function refreshTray() {
     },
     { label: "Open log folder", click: () => shell.openPath(LOG_DIR) },
     { type: "separator" },
+    ...desk.menu(),
+    { type: "separator" },
     ...updates.menu(),
     { label: `Version ${app.getVersion()}`, enabled: false },
     { type: "separator" },
@@ -349,6 +369,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     refreshTray();
     updates.schedule();
+    desk.applyHotkey();
   });
 
   app.on("before-quit", (e) => {
@@ -360,4 +381,5 @@ if (!app.requestSingleInstanceLock()) {
     stopServer().finally(() => app.quit());
   });
   app.on("window-all-closed", () => { /* stay in the tray */ });
+  app.on("will-quit", () => desk.dispose());
 }

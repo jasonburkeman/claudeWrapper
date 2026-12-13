@@ -338,7 +338,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
         ui: manager.uiState(),
         projects: manager.listProjects(),
-        sessions: manager.listSessions().map((s) => { const { messages: _m, ...rest } = s; return { ...rest, attention: manager.attention(s) }; }),
+        sessions: manager.listSessions().map((s) => { const { messages: _m, ...rest } = s; return { ...rest, attention: manager.attention(s), asking: s.messages.some((m) => m.ask && !m.ask.answer) }; }),
         spend: manager.spend(),
         agent: agent ? { caps: agent.guard.caps, spentToday: agent.guard.spentToday() } : null,
         plan: manager.planStatus(),
