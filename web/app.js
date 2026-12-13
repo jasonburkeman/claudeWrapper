@@ -41,6 +41,83 @@ const $ = (id) => document.getElementById(id);
 const usd = (n) => "$" + (n ?? 0).toFixed(n >= 1 ? 2 : 4);
 const pct = (n) => Math.round((n ?? 0) * 100) + "%";
 const tierChip = (t) => h("span", { class: `tier t${t}` }, TIERS[t]);
+
+// ---------- Which model is on, and when it switches ----------
+// A switch note in the chat is a thin divider: "↑ Sonnet → Opus · high · Auto: security work". Hover for the full reason.
+function switchMark(m, withProject) {
+  const w = m.switch;
+  const dir = w.to > w.from ? "up" : w.to < w.from ? "down" : "same";
+  const who = w.by === "auto" ? `Auto: ${w.why}` : w.by === "check" ? `During the turn: ${w.why}` : w.why;
+  return h("div", { class: `switch-mark ${dir}`, title: m.text, role: "note" },
+    h("span", { class: "sm-body" },
+      withProject ? projTag(m.projectId) : null,
+      h("span", { class: "sm-arrow", "aria-hidden": "true" }, dir === "up" ? "↑" : dir === "down" ? "↓" : "•"),
+      h("span", { class: `tier t${w.from} sm-from` }, TIERS[w.from]), h("span", { "aria-hidden": "true" }, "→"), tierChip(w.to),
+      w.toEffort ? h("span", {}, w.toEffort) : null,
+      h("span", { class: "sm-why" }, who)));
+}
+// The model path: one bar per message, colored by model, taller for more effort. A model change shows as a color change.
+const EFF_H = { low: 35, medium: 50, high: 68, xhigh: 85, max: 100 };
+function modelStrip(turns, o = {}) {
+  const max = o.max ?? 60;
+  const shown = turns.slice(-max);
+  const first = turns.length - shown.length;
+  const segs = shown.map((t, i) => {
+    const ext = Boolean(t.externalModel);
+    return h("span", {
+      class: `seg ${ext ? "ext" : `t${t.tier}`}${t.switched ? " sw" : ""}`,
+      style: `height:${EFF_H[t.effort] ?? 50}%`,
+      title: `Message ${first + i + 1}: ${ext ? t.externalModel : TIERS[t.tier]} · ${t.effort}${t.switched ? (t.direction === "up" ? " ↑" : t.direction === "down" ? " ↓" : "") : ""}${t.why ? ` · ${t.why}` : ""}`,
+    });
+  });
+  const label = `Model per message: ${shown.map((t) => t.externalModel ? "other" : TIERS[t.tier]).join(", ")}`;
+  return h("span", { class: `mpath${o.mini ? " mini" : ""}`, role: "img", "aria-label": label }, ...segs);
+}
+/** The switches in a session, newest last: turn number, from, to, effort and a short why. */
+function switchesOf(s) {
+  const out = [];
+  s.turns.forEach((t, i) => {
+    const prev = s.turns[i - 1];
+    if (!prev || t.externalModel || prev.externalModel || prev.tier === t.tier) return;
+    out.push({ n: i + 1, from: prev.tier, to: t.tier, effort: t.effort, why: t.why || shortReason(t.reason) });
+  });
+  return out;
+}
+// Older turns (before short whys were recorded): tidy the router's reason a little.
+const shortReason = (r) => String(r || "").replace(/^(up|down): /, "").replace(/ \(.*$/, "").slice(0, 80);
+function renderModelPath(s) {
+  const box = $("sv-path");
+  if (!s.turns.length || s.external) { box.replaceChildren(); box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const sw = switchesOf(s);
+  const list = sw.length ? h("ol", { class: "sw-list small-text" }, ...sw.slice().reverse().slice(0, 8).map((x) => h("li", {},
+    h("span", { class: "muted" }, `Message ${x.n}`), " ", x.to > x.from ? "↑" : "↓", " ", tierChip(x.from), " → ", tierChip(x.to), " ", h("span", { class: "muted" }, x.effort), " · ", x.why))) : null;
+  const summary = h("span", { class: "small-text" }, h("strong", {}, "Now "), tierChip(s.router.tier), " ", s.router.effort,
+    h("span", { class: "muted" }, sw.length ? ` · ${sw.length} switch${sw.length === 1 ? "" : "es"} in ${s.turns.length} messages` : ` · same model for all ${s.turns.length} message${s.turns.length === 1 ? "" : "s"}`));
+  box.replaceChildren(list
+    ? h("details", { class: "path-details" }, h("summary", {}, modelStrip(s.turns), summary), list, sw.length > 8 ? h("div", { class: "muted small-text" }, `and ${sw.length - 8} earlier`) : null)
+    : h("div", { class: "path-row" }, modelStrip(s.turns), summary));
+}
+// Live indicator: when the chat's model or effort changes, its dropdown glows and shows ↑/↓ for a few seconds.
+// The dropdown reads "Opus · auto" (model first) so a phone's narrow dropdown still shows the model.
+function noteModelChange(cs) {
+  S.seenModel ??= {};
+  if (!cs || cs.external) return;
+  const now = { tier: cs.router.tier, effort: cs.router.effort };
+  const was = S.seenModel[cs.id];
+  S.seenModel[cs.id] = now;
+  if (!was || !cs.turns.length) return;
+  const until = Date.now() + 4000;
+  if (was.tier !== now.tier) S.flashModel = { id: cs.id, dir: now.tier > was.tier ? "up" : "down", until };
+  if (was.effort !== now.effort) S.flashEffort = { id: cs.id, dir: EFFORTS.indexOf(now.effort) > EFFORTS.indexOf(was.effort) ? "up" : "down", until };
+}
+const flashOf = (f, cs) => (f && cs && f.id === cs.id && f.until > Date.now() ? f.dir : null);
+function applyFlash(sel, f, cs) {
+  const dir = flashOf(f, cs);
+  sel.classList.toggle("flash-up", dir === "up");
+  sel.classList.toggle("flash-down", dir === "down");
+  if (dir) { clearTimeout(sel._flashT); sel._flashT = setTimeout(() => { if (S.view === "chat") renderChatView(); }, f.until - Date.now() + 50); }
+}
 const num = (n) => (n ?? 0).toLocaleString();
 
 async function api(method, path, body) {
@@ -547,7 +624,8 @@ function renderSessions() {
       h("td", {}, s.title, s.status !== "idle" ? h("span", { class: `muted small-text status-${s.status}` }, s.status === "running" ? "  · working…" : `  · ${s.status}`) : null),
       h("td", { title: [s.lastReason && `Why: ${s.lastReason}`, hit === null ? "" : `Cache hit ${pct(hit)}`].filter(Boolean).join(" · ") },
         s.external ? h("span", { class: "tier ext" }, s.external.label) : tierChip(s.router.tier), " ", s.external ? null : h("span", { class: "muted small-text" }, s.router.effort),
-        s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null),
+        s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null,
+        s.turns?.some((t, i) => i > 0 && t.tier !== s.turns[i - 1].tier) ? modelStrip(s.turns, { mini: true, max: 24 }) : null),
       h("td", {}, usd(s.costUSD)),
     ));
   }
@@ -611,6 +689,7 @@ function renderSession() {
     s.parentId ? h("span", { class: "pill" }, "sub-session") : null,
   ].filter(Boolean));
   $("sv-reason").textContent = `Last decision: ${s.lastReason}`;
+  renderModelPath(s);
   $("btn-stop").disabled = s.status !== "running";
   $("btn-floor").textContent = r.floorOverride ? "Restore floor" : "Override floor";
   $("btn-floor").disabled = r.floor === null;
@@ -661,8 +740,8 @@ function renderChat(s) {
     h("ol", {}, ...m.steps.map((t) => h("li", {}, t)))) : null);
   // While a reply has steps but no text yet, still show the steps (only an empty bubble is hidden).
   const shown2 = s.messages.filter((m) => shown.includes(m) || (m === lastAssistant && m.steps?.length));
-  chat.replaceChildren(...shown2.map((m) => m.ask ? h("div", { class: "msg system ask" }, askCard(m, s.id)) : h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
-    m.role === "assistant" ? h("div", { class: "meta" }, m.tier !== undefined ? TIERS[m.tier] : "") : null,
+  chat.replaceChildren(...shown2.map((m) => m.ask ? h("div", { class: "msg system ask" }, askCard(m, s.id)) : m.switch ? switchMark(m, false) : h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` },
+    m.role === "assistant" ? h("div", { class: "meta" }, m.model ? h("span", { class: "tier ext" }, m.model) : m.tier !== undefined ? tierChip(m.tier) : null, m.effort ? h("span", {}, m.effort) : null) : null,
     m.role === "assistant" ? stepsOf(m) : null,
     m.text || (m.role === "assistant" ? (s.status === "running" && m === lastAssistant ? "" : (m.steps?.length ? "" : "(no reply)")) : ""),
   )));
@@ -1125,8 +1204,12 @@ function renderChatView() {
   $("cv-session").title = cs ? `Last routing decision: ${cs.lastReason}` : "";
   $("cv-new").disabled = !p;
   const running = cs?.status === "running";
+  noteModelChange(cs);
   fillModelSelect($("cv-model"), cs, p);
   fillEffortSelect($("cv-effort"), cs, p);
+  applyFlash($("cv-model"), S.flashModel, cs);
+  applyFlash($("cv-effort"), S.flashEffort, cs);
+  $("cv-model").dataset.tier = cs && !cs.external && cs.turns.length ? String(cs.router.tier) : "";
   $("cv-cost").textContent = p ? usd(cs?.costUSD ?? 0) : "";
   renderPlanChip();
   loadExt();
@@ -1201,7 +1284,8 @@ function extGroup(current) {
 function fillModelSelect(sel, cs, p) {
   sel.disabled = !p;
   if (document.activeElement === sel) return;
-  const auto = !cs?.external && cs?.router.pinned == null && cs?.turns.length ? `Auto · ${TIERS[cs.router.tier]}` : "Auto";
+  const arrow = sel.id === "cv-model" ? ({ up: "↑ ", down: "↓ " }[flashOf(S.flashModel, cs)] ?? "") : "";
+  const auto = !cs?.external && cs?.router.pinned == null && cs?.turns.length ? `${arrow}${TIERS[cs.router.tier]} · auto` : "Auto";
   sel.replaceChildren(
     h("optgroup", { label: "Claude" }, h("option", { value: "off" }, auto), ...TIERS.map((t, i) => h("option", { value: String(i) }, t))),
     ...extGroup(cs?.external));
@@ -1210,7 +1294,8 @@ function fillModelSelect(sel, cs, p) {
 function fillEffortSelect(sel, cs, p) {
   sel.disabled = !p || Boolean(cs?.external);
   if (document.activeElement === sel) return;
-  const auto = !cs?.effortPin && cs?.turns.length && !cs.external ? `Auto · ${cs.router.effort}` : "Auto effort";
+  const arrow = sel.id === "cv-effort" ? ({ up: "↑ ", down: "↓ " }[flashOf(S.flashEffort, cs)] ?? "") : "";
+  const auto = !cs?.effortPin && cs?.turns.length && !cs.external ? `${arrow}${cs.router.effort} · auto` : "Auto effort";
   sel.replaceChildren(h("option", { value: "auto" }, auto), ...EFFORTS.map((e) => h("option", { value: e }, e)));
   sel.value = cs?.effortPin ?? "auto";
 }
@@ -1303,6 +1388,7 @@ function renderFeed() {
     if (m.role === "user" && m.projectId !== lastProject) kids.push(h("div", { class: "proj-divider" }, h("span", {}, lastProject ? "now in " : "", projTag(m.projectId))));
     if (m.role === "user") lastProject = m.projectId;
     if (m.role === "system" && m.ask) { kids.push(h("div", { class: "msg system ask" }, projTag(m.projectId), " ", askCard(m, m.sessionId))); continue; }
+    if (m.role === "system" && m.switch) { kids.push(switchMark(m, true)); continue; }
     if (m.role === "system") { kids.push(h("div", { class: "msg system" }, projTag(m.projectId), " ", m.text)); continue; }
     const streaming = live.has(m);
     if (m.role === "assistant" && !m.text && !m.steps?.length && streaming) continue;

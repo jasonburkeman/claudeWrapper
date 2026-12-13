@@ -139,6 +139,11 @@ test("Claude session: start check line on the first turn; two red test runs move
   assert.deepEqual(models, ["claude-opus-5-5"]);
   assert.ok(sys.some((t) => /Checkpoint: tests failed 2 times in a row\. Moved the rest of this turn up to Opus 5\.5/.test(t)));
   assert.equal(rec.tier, 2);
+  // The reply shows the model that finished it, and the note says why in a few words.
+  const msgs = m.session(s.id).messages;
+  assert.equal(msgs.filter((x) => x.role === "assistant").at(-1)!.tier, 2);
+  assert.deepEqual(msgs.find((x) => x.switch)?.switch, { from: 1, to: 2, fromEffort: "medium", toEffort: "medium", by: "check", why: "tests kept failing" });
+  assert.equal(rec.why, "tests kept failing");
   await m.closeAll();
 });
 

@@ -406,7 +406,7 @@ body.in-chat main { height: auto; min-height: 0; display: flex; flex-direction: 
 .cv-target { flex: 1; min-width: 0; flex-wrap: nowrap; }
 #cv-session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-actions { display: flex; align-items: center; gap: 6px; }
-.proj-btn { border: none; background: none; padding: 2px 4px; }
+.proj-btn { border: none; background: none; padding: 2px 4px; flex-shrink: 0; white-space: nowrap; }
 .proj-btn .ptag { font-size: 13px; line-height: 22px; padding: 0 10px; }
 .feed { background: transparent; border: none; padding: 12px 2px; gap: 14px; }
 .msg { max-width: 100%; padding: 0; border-radius: 0; line-height: 1.55; }
@@ -573,3 +573,49 @@ select.compact { font-size: 12.5px; padding: 3px 24px 3px 10px; border-radius: 9
 .feed { flex: 0 1 auto; min-height: 0; }
 #chat { height: auto; max-height: calc(100vh - 200px); max-height: calc(100dvh - 200px); }
 @media (max-width: 800px) { .feed { min-height: 0; } }
+
+/* ---------- Which model is on, and when it switches ---------- */
+/* Chat dropdown: a colored edge for the model on now; a short glow and ↑/↓ when it changes. */
+.pick-model[data-tier="0"] { box-shadow: inset 3px 0 0 var(--t0); }
+.pick-model[data-tier="1"] { box-shadow: inset 3px 0 0 var(--t1); }
+.pick-model[data-tier="2"] { box-shadow: inset 3px 0 0 var(--t2); }
+.pick-model[data-tier="3"] { box-shadow: inset 3px 0 0 var(--t3); }
+@keyframes cw-flash {
+  0% { outline-color: var(--fc); outline-offset: 0; background: color-mix(in srgb, var(--fc) 22%, var(--panel)); }
+  60% { outline-color: var(--fc); outline-offset: 3px; }
+  100% { outline-color: transparent; outline-offset: 3px; background: var(--panel); }
+}
+.flash-up, .flash-down { outline: 2px solid transparent; animation: cw-flash 1.2s ease-out 2; }
+.flash-up { --fc: var(--t3); }
+.flash-down { --fc: var(--t0); }
+@media (prefers-reduced-motion: reduce) { .flash-up, .flash-down { animation: none; outline: 2px solid var(--fc); } }
+
+/* Switch note in the chat: a thin divider with the change in the middle. */
+.switch-mark { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 12px; color: var(--muted); margin: 2px 0; }
+.switch-mark::before, .switch-mark::after { content: ""; flex: 1; border-top: 1px dashed var(--border); min-width: 12px; }
+.switch-mark .sm-body { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: center; max-width: 85%; }
+.switch-mark .tier { font-size: 11px; padding: 0 6px; }
+.switch-mark .sm-from { opacity: .6; }
+.switch-mark .sm-arrow { font-weight: 700; }
+.switch-mark.up .sm-arrow { color: var(--t3); }
+.switch-mark.down .sm-arrow { color: var(--t0); }
+.chat .switch-mark { align-self: stretch; }
+
+/* Model path: one bar per message, colored by model, taller = more effort. */
+.mpath { display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; vertical-align: middle; max-width: 100%; overflow: hidden; }
+.mpath .seg { width: 6px; min-height: 4px; border-radius: 2px 2px 0 0; background: var(--muted); flex: 0 0 auto; }
+.mpath .seg.t0 { background: var(--t0); } .mpath .seg.t1 { background: var(--t1); }
+.mpath .seg.t2 { background: var(--t2); } .mpath .seg.t3 { background: var(--t3); }
+.mpath .seg.ext { background: var(--muted); }
+.mpath.mini { height: 12px; gap: 1px; margin-left: 6px; }
+.mpath.mini .seg { width: 3px; }
+.model-path { margin-top: 6px; }
+.model-path .path-row, .model-path summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.model-path summary { cursor: pointer; list-style: none; }
+.model-path summary::-webkit-details-marker { display: none; }
+.model-path summary::after { content: "▸"; color: var(--muted); font-size: 11px; }
+.model-path details[open] summary::after { content: "▾"; }
+.model-path .tier { font-size: 11px; padding: 0 6px; }
+.sw-list { margin: 6px 0 0; padding-left: 18px; }
+.sw-list li { margin: 2px 0; }
+#chat .msg .meta { display: flex; gap: 6px; align-items: center; }
