@@ -620,7 +620,7 @@ function renderSessions() {
   const tb = $("session-rows");
   tb.replaceChildren();
   // Pinned sessions first; otherwise the server's order (newest first).
-  const rows = S.state.sessions.filter((s) => s.projectId === S.projectId).sort((a, b) => Number(Boolean(b.starred)) - Number(Boolean(a.starred)));
+  const rows = S.state.sessions.filter((s) => s.projectId === S.projectId && !s.compare).sort((a, b) => Number(Boolean(b.starred)) - Number(Boolean(a.starred)));
   for (const s of rows) {
     const hit = sessionCacheHit(s);
     tb.append(h("tr", { class: `${s.id === S.sessionId ? "active" : ""}${s.starred ? " starred" : ""}`, onclick: () => openSession(s.id) },
@@ -1225,6 +1225,80 @@ function setView(v) {
   render();
 }
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+
+// ---------- side-by-side compare (manager.compare) ----------
+// Same prompt to 2 or 3 models at once, read-only, answers in columns. Each run's cost counts like any other.
+function cmpModelSelect(value) {
+  const sel = h("select", { class: "cmp-model" },
+    h("option", { value: "" }, "(none)"),
+    h("optgroup", { label: "Claude" }, ...TIERS.map((t, i) => h("option", { value: String(i) }, t))),
+    h("option", { value: "ext:pick" }, "Other model…"));
+  sel.value = value;
+  sel.onchange = () => {
+    if (sel.value !== "ext:pick") return;
+    sel.value = "";
+    openModelPicker(null, async (m) => {
+      sel.append(h("option", { value: `ext:${m.id}` }, m.name));
+      sel.value = `ext:${m.id}`;
+    }).catch((e) => toast(e.message));
+  };
+  return sel;
+}
+function openCompare() {
+  if (!S.projectId) return toast("Choose a project first.");
+  const d = $("cmp");
+  const prompt = h("textarea", { rows: 3, placeholder: "What should the models answer?" });
+  prompt.value = $("cv-msg").value.trim();
+  const sels = [cmpModelSelect("1"), cmpModelSelect("2"), cmpModelSelect("")];
+  const effort = h("select", {}, ...EFFORTS.map((e) => h("option", { value: e, selected: e === "medium" }, e)));
+  const ctx = h("input", { type: "checkbox", checked: true });
+  const out = h("div", { class: "cmp-cols" });
+  const run = h("button", { type: "button", class: "btn primary" }, "Run");
+  run.onclick = () => guard(async () => {
+    const models = sels.map((x) => x.value).filter(Boolean);
+    if (models.length < 2) throw new Error("Pick at least 2 models.");
+    if (new Set(models).size !== models.length) throw new Error("Pick different models.");
+    const cs = await ensureChatSession();
+    run.disabled = true;
+    try {
+      const r = await api("POST", `/api/sessions/${cs.id}/compare`, { text: prompt.value, models, effort: effort.value, context: ctx.checked });
+      await pollCompare(r.group, out, cs);
+    } finally { run.disabled = false; }
+  });
+  $("cmp-body").replaceChildren(
+    h("label", { class: "cmp-label" }, "Prompt", prompt),
+    h("div", { class: "cmp-opts" },
+      ...sels.map((x, i) => h("label", {}, `Model ${"ABC"[i]}`, x)),
+      h("label", {}, "Effort (Claude)", effort),
+      h("label", { class: "cmp-ctx" }, ctx, " include this chat's recent messages"),
+      run),
+    h("p", { class: "muted small-text" }, "Runs read-only: Claude can read the project but not change it; other models have no tools. Each answer's cost counts toward your spend and caps."),
+    out);
+  d.showModal();
+  prompt.focus();
+}
+async function pollCompare(group, out, cs) {
+  const md = (t) => h("div", { class: "cmp-text" }, t);
+  for (let i = 0; i < 1200; i++) {
+    const g = await api("GET", `/api/compare/${group}`);
+    out.replaceChildren(...g.columns.map((c) => h("div", { class: "cmp-col" },
+      h("div", { class: "cmp-col-head" }, h("strong", {}, c.label),
+        h("span", { class: "muted small-text" }, c.status === "running" ? " · working…" : ` · ${c.seconds ?? "?"}s · ${usd(c.costUSD)}`)),
+      c.error ? h("div", { class: "send-error" }, c.error) : null,
+      md(c.text || (c.status === "running" ? "" : "(no answer)")),
+      c.status === "running" ? null : h("button", { type: "button", class: "btn small", onclick: () => guard(async () => {
+        if (c.external) await api("POST", `/api/sessions/${cs.id}/external`, { model: c.model });
+        else await api("POST", `/api/sessions/${cs.id}/pin`, { tier: c.tier });
+        $("cmp").close();
+        toast(`This chat now uses ${c.label}. Set the model back to Auto to let the router choose again.`);
+        await refresh();
+      }) }, `Use ${c.label} for this chat`))));
+    if (g.done) { await refresh(); return; }
+    await new Promise((r) => setTimeout(r, 800));
+  }
+}
+$("cv-compare").onclick = openCompare;
+$("cmp-close").onclick = () => $("cmp").close();
 
 // ---------- desktop notifications (desktop/shell.cjs) ----------
 // Only in the desktop app, and only while its window isn't in front: a reply finished, a turn
