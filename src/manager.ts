@@ -35,6 +35,7 @@ import { pathKey } from "./discover.js";
 import { insideWorkspace, workBranch } from "./hosted.js";
 import type { SyncSnapshot } from "./sync.js";
 import { messagesAfter, transcriptToChat, type ReadTranscript } from "./transcript.js";
+import { searchSessions, type SearchHit } from "./search.js";
 import { capAction, capRemaining, capStatus, NO_CAPS, sanitizeCaps, serverDay, type CapStatus, type SpendCaps } from "./caps.js";
 
 export interface Policy {
@@ -167,6 +168,8 @@ export interface SessionRecord {
   messages: ChatMessage[];
   lastReason: string;
   floorOverrideAt: string | null;
+  /** Pinned to the top of the Sessions list (not the model pin, which is router.pinned). */
+  starred?: boolean;
   /** Agent SDK session id of the live conversation, so it can be resumed after a restart. */
   claudeSessionId: string | null;
   /** Claude Code session this was continued from. Forked (a copy) unless `linked`. */
@@ -549,6 +552,22 @@ export class SessionManager extends EventEmitter {
     return [...this.sessions.values()]
       .filter((s) => !projectId || s.projectId === projectId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /** Pin a session to the top of the Sessions list, or unpin it. */
+  setStarred(id: string, on: boolean): SessionRecord {
+    const s = this.session(id);
+    if (on) s.starred = true; else delete s.starred;
+    this.changed(s.id);
+    return s;
+  }
+
+  /** Chat search over titles and messages (src/search.ts). projectId: only that project. */
+  search(q: string, projectId?: string | null, limit = 50): (SearchHit & { transcriptsSaved: boolean })[] {
+    const keeps = (pid: string) => Boolean(this.opts.hosted) || Boolean(this.projects.get(pid)?.logTranscripts);
+    return searchSessions(this.sessions.values(), q, { projectId: projectId ?? null, limit })
+      .filter((h) => this.projects.has(h.projectId))
+      .map((h) => ({ ...h, transcriptsSaved: keeps(h.projectId) }));
   }
 
   session(id: string): SessionRecord {

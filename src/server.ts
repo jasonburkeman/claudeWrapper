@@ -423,6 +423,11 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       const days = Number(url.searchParams.get("days"));
       return send(res, 200, manager.costs(Number.isFinite(tz) && Math.abs(tz) <= 14 * 60 ? tz : 0, Number.isFinite(days) && days > 0 ? days : 30));
     }
+    // GET /api/search?q=&projectId= : sessions whose title or messages contain every word (src/search.ts)
+    if (req.method === "GET" && path === "/api/search") {
+      const q = (url.searchParams.get("q") ?? "").slice(0, 200);
+      return send(res, 200, { q, results: manager.search(q, url.searchParams.get("projectId") || null) });
+    }
     // GET /api/alerts : caps at 80% or more (agent per-chat and per-day caps, project budgets, hosted cap)
     if (req.method === "GET" && path === "/api/alerts") {
       return send(res, 200, { alerts: manager.alerts() });
@@ -484,6 +489,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       if (req.method === "POST" && action === "stop") { await manager.stop(id); return send(res, 200, manager.session(id)); }
       if (req.method === "POST" && action === "switch") return send(res, 200, await manager.forceSwitch(id, tier(body.tier), body.mode === "summary" ? "summary" : "full"));
       if (req.method === "POST" && action === "pin") return send(res, 200, manager.pin(id, tierOrNull(body.tier)));
+      // POST /api/sessions/:id/star {on}: pin the session to the top of the Sessions list
+      if (req.method === "POST" && action === "star") { const s = manager.setStarred(id, body.on !== false); return send(res, 200, { id: s.id, starred: Boolean(s.starred) }); }
       // POST /api/sessions/:id/external {model: "openai/…" | null} : chat with a non-Claude model, or back to Claude
       if (req.method === "POST" && action === "external") return send(res, 200, await manager.setExternal(id, typeof body.model === "string" && body.model ? body.model : null));
       // POST /api/sessions/:id/answer {askId, option} : a button on a question card (agent mode)
