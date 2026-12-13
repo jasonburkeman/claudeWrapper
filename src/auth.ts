@@ -45,7 +45,8 @@ export function claudeBinary(): string {
 
 /** What to type to sign in: `npm run login` in the claudeWrapper folder runs the same copy of Claude Code the app uses. */
 export function loginCommand(_bin?: string): string {
-  return "npm run login";
+  // The desktop app has no npm; it sets this to point at its own Sign in menu item.
+  return process.env.CW_LOGIN_HINT || "npm run login";
 }
 
 const run: Runner = (bin, args) => new Promise((done) => {
@@ -85,7 +86,13 @@ export async function authStatus(opts: { runner?: Runner; bin?: string; env?: No
     info.kind = "none"; info.using = "nothing: Claude Code isn't signed in";
   }
 
-  if (!info.loggedIn) {
+  if (!info.loggedIn && env.CW_DESKTOP) {
+    info.fix = [
+      "Click Sign in now (or right-click the claudeWrapper tray icon and choose Sign in to Claude Code).",
+      "Sign in with your Claude account in the browser window that opens.",
+      "When the sign-in window closes, this page checks again by itself (or click Check again).",
+    ];
+  } else if (!info.loggedIn) {
     info.fix = [
       `Open PowerShell in the claudeWrapper folder (for example: cd C:\\dev\\claudeWrapper).`,
       `Run: ${cmd}`,

@@ -166,9 +166,17 @@ async function cmdServe(args: string[]): Promise<void> {
   if (!demo && auth) stdout.write(auth.loggedIn ? `Signed in: live sessions use ${auth.using}.\n` : `WARNING: Claude Code isn't signed in. Run  ${auth.loginCommand}  then click "Check again" in the app.\n`);
   stdout.write(`Open ${srv.url}  (Ctrl+C to stop)\n`);
   if (!args.includes("--no-open")) openBrowser(srv.url);
-  const shutdown = () => { void srv.close().then(() => exit(0)); };
+  let closing = false;
+  const shutdown = () => { if (closing) return; closing = true; void srv.close().then(() => exit(0)); };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  // Started by the desktop app (desktop/main.cjs): tell it the address, and shut down cleanly when it
+  // asks or goes away. Windows has no SIGTERM between processes, so this is the graceful path there.
+  if (process.send) {
+    process.send({ type: "ready", url: srv.url, demo });
+    process.on("message", (m) => { if (m === "shutdown") shutdown(); });
+    process.on("disconnect", shutdown);
+  }
 }
 
 /**
@@ -247,6 +255,9 @@ function openBrowser(url: string): void {
 }
 
 async function main(): Promise<void> {
+  // The desktop app runs this file with Electron acting as Node. That switch must not reach the
+  // programs Claude runs in a project, or an Electron app there would start as plain Node.
+  delete process.env.ELECTRON_RUN_AS_NODE;
   const [cmd, ...rest] = argv.slice(2);
   if (cmd === "route") return cmdRoute(rest);
   if (cmd === "chat") return cmdChat(rest);

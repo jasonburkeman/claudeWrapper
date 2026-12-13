@@ -3,3 +3,4 @@ dist/
 .cw/
 *.log
 .env
+release/
