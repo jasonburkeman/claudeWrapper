@@ -61,6 +61,7 @@
               <select id="cv-effort" class="pick-effort compact" aria-label="Effort" title="How hard Claude thinks. Auto lets the router decide per message"></select>
               <span id="cv-cost" class="cv-cost muted small-text" title="Spent in this chat. Settings › Billing & usage has more"></span>
               <span id="cv-plan" class="cv-plan small-text hidden" role="status"></span>
+              <span id="cv-caps" class="cv-plan cv-caps small-text hidden" role="status"></span>
             </span>
             <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
           </div>
@@ -212,6 +213,28 @@
                 <div class="setting">
                   <label for="def-effort">Default effort</label>
                   <select id="def-effort" class="pick-effort"></select>
+                </div>
+              </div>
+              <h3 class="set-h3">Spend caps, all projects</h3>
+              <p class="muted small-text set-sub">Limits on every chat and model. 0 means no cap. You get a heads-up at 80%. On a Max or Pro sign-in Claude's figures are list-price value, not charges, so these act as a usage limit; on an API key or other models they are real money.</p>
+              <div class="set-form">
+                <div class="setting">
+                  <label for="cap-daily">Daily cap (USD)</label>
+                  <input id="cap-daily" type="number" min="0" step="0.5" inputmode="decimal">
+                  <div class="help">All chats together, per day (resets at midnight on this computer).</div>
+                </div>
+                <div class="setting">
+                  <label for="cap-session">Per-chat cap (USD)</label>
+                  <input id="cap-session" type="number" min="0" step="0.5" inputmode="decimal">
+                  <div class="help">One chat, from its first message. New chat starts from zero.</div>
+                </div>
+                <div class="setting">
+                  <label for="cap-onhit">When a cap is reached</label>
+                  <select id="cap-onhit">
+                    <option value="pause">Pause: send nothing more (hard stop)</option>
+                    <option value="cheaper">Cheaper: Auto keeps going on Haiku</option>
+                  </select>
+                  <div class="help">Pause also stops a running reply when it would pass the cap. Cheaper lets the reply that crosses the cap finish; after that Auto uses Haiku, and chats pinned to a model, on another model, or doing security work pause instead.</div>
                 </div>
               </div>
               <p class="muted small-text">Highest model Auto may pick and the monthly budget are under <a href="#" data-goto="project">Project</a>. What it costs is under <a href="#" data-goto="billing">Billing &amp; usage</a>.</p>

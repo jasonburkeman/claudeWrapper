@@ -19,6 +19,8 @@ export interface CeilingInput {
   /** Hosted dashboard monthly cap and spend; undefined off hosted. */
   hostedCapUSD?: number;
   hostedMonthUSD?: number;
+  /** Other ceilings already worked out, e.g. what is left of the daily and per-chat caps (src/caps.ts). */
+  extra?: Ceiling[];
 }
 
 export interface Ceiling { usd: number; why: string }
@@ -30,6 +32,7 @@ export function turnCeiling(i: CeilingInput): Ceiling | null {
   if (i.turnCapUSD > 0) options.push({ usd: i.turnCapUSD, why: `the project's cap of ${usd(i.turnCapUSD)} per message` });
   if (i.budgetUSD > 0) options.push({ usd: Math.max(0, i.budgetUSD - i.projectMonthUSD), why: `what was left of the project's ${usd(i.budgetUSD)} monthly budget` });
   if (i.hostedCapUSD && i.hostedCapUSD > 0) options.push({ usd: Math.max(0, i.hostedCapUSD - (i.hostedMonthUSD ?? 0)), why: `what was left of the dashboard's ${usd(i.hostedCapUSD)} monthly cap` });
+  for (const x of i.extra ?? []) options.push(x);
   if (!options.length) return null;
   return options.reduce((a, b) => (b.usd < a.usd ? b : a));
 }

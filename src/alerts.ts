@@ -4,11 +4,13 @@
 //   day     agent mode's per-day cap on paid models (MoneyGuard)
 //   project the project's monthly budget (Settings › Budget), all models
 //   hosted  the hosted dashboard's monthly cap, all projects
+//   daily   the spend cap per day, every chat and model (src/caps.ts)
+//   session the spend cap per chat, every model (src/caps.ts)
 // Each alert fires once per cap, level and period (day, month or chat), so it never nags.
 
 export const ALERT_AT = 0.8;
 
-export type AlertScope = "chat" | "day" | "project" | "hosted";
+export type AlertScope = "chat" | "day" | "project" | "hosted" | "daily" | "session";
 
 export interface CapUse {
   scope: AlertScope;
@@ -20,6 +22,8 @@ export interface CapUse {
   capUSD: number;
   /** For the message: "this chat", "today's paid-model spend", "payments-api this month". */
   label: string;
+  /** What happens at 100%, added to the "cap reached" text. */
+  after?: string;
 }
 
 export interface Alert extends CapUse {
@@ -33,9 +37,9 @@ const usd = (n: number) => `$${n.toFixed(n >= 1 ? 2 : 4)}`;
 
 export function alertText(u: CapUse, level: Alert["level"]): string {
   const pct = Math.round((u.spentUSD / u.capUSD) * 100);
-  const what = { chat: "per-chat cap for paid models", day: "daily cap for paid models", project: "monthly budget", hosted: "dashboard's monthly cap" }[u.scope];
+  const what = { chat: "per-chat cap for paid models", day: "daily cap for paid models", project: "monthly budget", hosted: "dashboard's monthly cap", daily: "daily spend cap", session: "per-chat spend cap" }[u.scope];
   return level === "over"
-    ? `Spending cap reached: ${u.label} has used ${usd(u.spentUSD)} of the ${usd(u.capUSD)} ${what} (${pct}%).${u.scope === "chat" || u.scope === "day" ? " Paid models stop here until it resets or you raise the cap." : ""}`
+    ? `Spending cap reached: ${u.label} has used ${usd(u.spentUSD)} of the ${usd(u.capUSD)} ${what} (${pct}%).${u.scope === "chat" || u.scope === "day" ? " Paid models stop here until it resets or you raise the cap." : ""}${u.after ? ` ${u.after}` : ""}`
     : `Heads-up: ${u.label} has used ${usd(u.spentUSD)} of the ${usd(u.capUSD)} ${what} (${pct}%).`;
 }
 

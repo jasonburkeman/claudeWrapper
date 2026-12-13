@@ -322,6 +322,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         spend: manager.spend(),
         agent: agent ? { caps: agent.guard.caps, spentToday: agent.guard.spentToday() } : null,
         plan: manager.planStatus(),
+        // Spend caps: today's meter (the per-chat one is ui.caps.sessionUSD against each session's costUSD).
+        caps: manager.capStatus(),
       });
     }
     // GET /api/discover[?dir=] : Claude Code projects/sessions on this machine (read-only)
@@ -371,7 +373,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       }
       return send(res, 200, listFolders(url.searchParams.get("path")));
     }
-    // POST /api/ui {lastProjectId?, projectRoots?, defaults?}
+    // POST /api/ui {lastProjectId?, projectRoots?, defaults?, caps?}
     if (req.method === "POST" && path === "/api/ui") {
       if (Array.isArray(body.projectRoots)) manager.setProjectRoots(body.projectRoots.filter((x): x is string => typeof x === "string"));
       if ("lastProjectId" in body) manager.setLastProject(body.lastProjectId ? str(body.lastProjectId) : null);
@@ -381,6 +383,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         const m = typeof d.model === "string" ? d.model : d.model == null ? "off" : String(d.model);
         await manager.setDefaults({ tier: m.startsWith("ext:") ? null : tierOrNull(m), effort: effortOrNull(d.effort ?? "auto"), external: m.startsWith("ext:") ? m.slice(4) : null });
       }
+      // caps {dailyUSD?, sessionUSD?, onHit?: "pause" | "cheaper"}: spend caps for every chat (src/caps.ts); 0 = off
+      if (body.caps && typeof body.caps === "object") manager.setCaps(body.caps);
       return send(res, 200, manager.uiState());
     }
     // POST /api/import {path, name?}

@@ -7,7 +7,7 @@
 
 import { MODELS, type Tier } from "./models.js";
 
-export type TraceStage = "rules" | "haiku" | "corrections" | "outcomes" | "pin" | "router" | "cap" | "effort";
+export type TraceStage = "rules" | "haiku" | "corrections" | "outcomes" | "pin" | "router" | "cap" | "spendcap" | "effort";
 
 export interface TraceStep {
   stage: TraceStage;
@@ -18,7 +18,7 @@ export interface TraceStep {
 
 const LABEL: Record<TraceStage, string> = {
   rules: "Rules", haiku: "Haiku check", corrections: "Your corrections", outcomes: "Past results",
-  pin: "Your pin", router: "Router", cap: "Project cap", effort: "Effort",
+  pin: "Your pin", router: "Router", cap: "Project cap", spendcap: "Spend cap", effort: "Effort",
 };
 
 export class Trace {
