@@ -96,6 +96,11 @@
             <li id="fr-3"><strong>Type a message</strong> in the box under the chat and press Send. The router picks the model for each turn.</li>
           </ol>
         </div>
+        <div class="chat-search">
+          <input id="chat-search" type="search" placeholder="Search chats in every project (Ctrl+Shift+F)" aria-label="Search chats" autocomplete="off">
+          <label class="muted small-text"><input id="chat-search-here" type="checkbox"> this project only</label>
+        </div>
+        <div id="search-results" class="search-results hidden" role="region" aria-live="polite"></div>
         <p id="no-project-hint" class="no-project hidden">Choose a project to start a session: click <strong>Project ▾</strong> at the top.</p>
         <div class="table-wrap">
           <table class="sessions">

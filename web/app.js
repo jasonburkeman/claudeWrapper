@@ -617,11 +617,12 @@ function renderSessions() {
   renderFirstRun(p);
   const tb = $("session-rows");
   tb.replaceChildren();
-  const rows = S.state.sessions.filter((s) => s.projectId === S.projectId);
+  // Pinned sessions first; otherwise the server's order (newest first).
+  const rows = S.state.sessions.filter((s) => s.projectId === S.projectId).sort((a, b) => Number(Boolean(b.starred)) - Number(Boolean(a.starred)));
   for (const s of rows) {
     const hit = sessionCacheHit(s);
-    tb.append(h("tr", { class: s.id === S.sessionId ? "active" : "", onclick: () => openSession(s.id) },
-      h("td", {}, s.title, s.status !== "idle" ? h("span", { class: `muted small-text status-${s.status}` }, s.status === "running" ? "  · working…" : `  · ${s.status}`) : null),
+    tb.append(h("tr", { class: `${s.id === S.sessionId ? "active" : ""}${s.starred ? " starred" : ""}`, onclick: () => openSession(s.id) },
+      h("td", {}, starButton(s), s.title, s.status !== "idle" ? h("span", { class: `muted small-text status-${s.status}` }, s.status === "running" ? "  · working…" : `  · ${s.status}`) : null),
       h("td", { title: [s.lastReason && `Why: ${s.lastReason}`, hit === null ? "" : `Cache hit ${pct(hit)}`].filter(Boolean).join(" · ") },
         s.external ? h("span", { class: "tier ext" }, s.external.label) : tierChip(s.router.tier), " ", s.external ? null : h("span", { class: "muted small-text" }, s.router.effort),
         s.router.pinned !== null ? h("span", { class: "pill", style: "margin-left:4px" }, "pinned") : null,
@@ -633,6 +634,52 @@ function renderSessions() {
   renderClaudeCode(p);
   renderOutsideProject(p);
 }
+
+// Pin a session to the top of the list (a star, so it isn't confused with pinning a model).
+function starButton(s) {
+  return h("button", {
+    type: "button", class: `star${s.starred ? " on" : ""}`, "aria-pressed": String(Boolean(s.starred)),
+    title: s.starred ? "Pinned to the top. Click to unpin" : "Pin to the top of the list",
+    "aria-label": s.starred ? `Unpin ${s.title}` : `Pin ${s.title}`,
+    onclick: (e) => { e.stopPropagation(); guard(async () => { await api("POST", `/api/sessions/${s.id}/star`, { on: !s.starred }); await refresh(); if (S.search?.q) runSearch(); }); },
+  }, s.starred ? "★" : "☆");
+}
+
+// ---------- chat search (src/search.ts) ----------
+let searchTimer = null;
+function runSearch() {
+  const q = $("chat-search").value.trim();
+  const here = $("chat-search-here").checked;
+  S.search = { q, here, results: S.search?.q === q && S.search?.here === here ? S.search.results : null };
+  if (!q) { renderSearch(); return; }
+  const mine = S.search;
+  api("GET", `/api/search?q=${encodeURIComponent(q)}${here && S.projectId ? `&projectId=${encodeURIComponent(S.projectId)}` : ""}`)
+    .then((r) => { if (S.search === mine) { mine.results = r.results; renderSearch(); } })
+    .catch((e) => toast(e.message));
+  renderSearch();
+}
+function renderSearch() {
+  const box = $("search-results");
+  const st = S.search;
+  if (!st?.q) { box.classList.add("hidden"); box.replaceChildren(); return; }
+  box.classList.remove("hidden");
+  if (!st.results) { box.replaceChildren(h("div", { class: "muted small-text" }, "Searching…")); return; }
+  const head = h("div", { class: "muted small-text" }, st.results.length ? `${st.results.length}${st.results.length >= 50 ? "+" : ""} chat${st.results.length === 1 ? "" : "s"} match “${st.q}”` : `No chats match “${st.q}”.`);
+  const unsaved = st.results.length === 0 ? h("div", { class: "muted small-text" }, "Messages in projects that don't save transcripts are only searchable until the app restarts (Project › Save transcripts).") : "";
+  box.replaceChildren(head, unsaved, h("ul", { class: "search-list" }, ...st.results.map((r) => h("li", {},
+    h("button", { type: "button", class: "search-hit", onclick: () => guard(async () => {
+      if (r.projectId !== S.projectId) chooseProject(r.projectId);
+      S.view = "sessions";
+      await openSession(r.sessionId);
+      pageTop();
+    }) },
+      h("div", { class: "search-title" }, r.starred ? "★ " : "", projTag(r.projectId), " ", r.title, h("span", { class: "muted small-text" }, ` · ${ago(Date.parse(r.lastAt))}${r.matches > 1 ? ` · ${r.matches} messages` : ""}`)),
+      r.snippet ? h("div", { class: "search-snip small-text" }, h("strong", {}, { user: "You: ", assistant: "Claude: ", system: "Note: " }[r.snippet.role]), r.snippet.text)
+        : h("div", { class: "search-snip muted small-text" }, r.transcriptsSaved ? "Title match" : "Title match (this project doesn't save transcripts, so older messages may not be searchable)"))))));
+}
+$("chat-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 200); });
+$("chat-search").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.target.value = ""; runSearch(); } });
+$("chat-search-here").onchange = runSearch;
 
 function renderClaudeCode(p) {
   const box = $("cc-sessions");
@@ -1651,6 +1698,7 @@ $("cv-msg").addEventListener("keydown", (e) => {
 // Ctrl+K (Cmd+K): jump to a project from anywhere.
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); openPicker(); }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); setView("sessions"); requestAnimationFrame(() => { $("chat-search").focus(); $("chat-search").select(); }); }
 });
 
 
