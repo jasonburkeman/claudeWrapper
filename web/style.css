@@ -368,8 +368,7 @@ body.in-chat #picker-btn { display: none; }
 .policy .advanced summary { cursor: pointer; color: var(--muted); }
 .policy h4.inline { text-transform: none; letter-spacing: 0; }
 
-/* ================= v2 look: calmer, chat-first, phone-friendly =================
-   Everything below only restyles; ids and behaviour are unchanged. */
+/* ================= v2 look: calmer, chat-first, phone-friendly ==========   Everything below only restyles; ids and behaviour are unchanged. */
 .topbar { gap: 10px; padding: 8px 14px; border-bottom-color: var(--border); position: sticky; top: 0; z-index: 25; }
 .brand { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; letter-spacing: -.01em; }
 .brand-mark { color: var(--accent); font-size: 13px; }
@@ -494,6 +493,8 @@ details.more .cost-tables { margin-top: 12px; }
   /* Phones: just name, spend, turns and saved */
   .cost-table th:nth-child(4), .cost-table td:nth-child(4), .cost-table th:nth-child(5), .cost-table td:nth-child(5) { display: none; }
 }
+.trace { margin: 4px 0; padding-left: 20px; } .trace li { margin: 2px 0; }
+=======
 
 /* ---------- Settings: section list left, form right (GitHub-style) ---------- */
 .settings-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; align-items: start; }

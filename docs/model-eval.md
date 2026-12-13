@@ -4,7 +4,7 @@ Status: harness built; **$5 pilot run 2026-12-06** on Bart's PC (Max sign-in, Cl
 
 ## What it measures
 
-11 tasks taken from the work done in this repo (PRs 17–26 and the project's threads). Each is a small fixture repo that recreates the situation, plus hidden tests the model never sees. No real data: fixtures use made-up names (`demo`, `owner@example.test`).
+15 tasks taken from the work done in this repo (11 from the pilot, 4 harder ones added 2026-12-12) (PRs 17–26 and the project's threads). Each is a small fixture repo that recreates the situation, plus hidden tests the model never sees. No real data: fixtures use made-up names (`demo`, `owner@example.test`).
 
 | Task | Kind | Based on | Route type | Auto picks today |
 |---|---|---|---|---|
@@ -19,6 +19,10 @@ Status: harness built; **$5 pilot run 2026-12-06** on Bart's PC (Max sign-in, Cl
 | security-sync-token | security fix, plus an unmentioned unset-secret bug | PR 25, service token | security | Opus (security), was **Sonnet** before the fix below |
 | security-path-traversal | security fix | file viewer | security | Opus (security), was **Sonnet** before the fix below |
 | schema-history-migration | schema migration v1 → v2 | chat history in R2 | schema | Opus (schema) |
+| hardbug-cumulative-cost | multi-file debug; the obvious fix (subtract the last total) still fails | session.ts cumulative cost | hard-debug | **Sonnet (ordinary)** |
+| hardbug-dst-days | time-zone debug; two bugs that hide each other | Costs › Spend per day | hard-debug | **Sonnet (ordinary)** |
+| feature-tier-cap | feature across 4 files (config, CLI, router, wiring), old tests must hold | PR 27 highest auto model | refactor | **Sonnet (ordinary)** |
+| security-redact-transcript | security fix with an unmentioned second write path | design §10 transcripts | security | Opus (security) |
 
 "Auto picks today" is `classify()` run on the task's prompt, before any spend.
 
@@ -94,6 +98,20 @@ What it means:
 ### Routing table: left empty, on purpose
 
 `eval:routes` now needs at least 3 runs on a tier before it sets a route (`--min-runs`). With the pilot data that leaves only *ordinary → Haiku* (5 runs), and even that would change nothing today: unmatched messages are low-confidence, and the router lifts those to Sonnet (rubric rule 7). Rather than commit an entry built on small tasks and one run each, `src/eval-routing.ts` stays empty. Next step to make it count: add 3–4 harder tasks (multi-file features in a real-size repo, a debug where the first fix fails) and run with `--reps 3` (about $8 at list price for Haiku + Sonnet).
+
+## Next run: the 4 harder tasks (added 2026-12-12)
+
+The pilot's tasks were too small to separate the models. Four harder ones were added, each built so a quick fix isn't enough: two bugs that mask each other, a fix that has to survive a process restart, a change across four files, and a second write path the prompt doesn't mention. `npm run eval -- --self-test` shows each fails as given and passes with the reference fix. They have **not been run against any model yet**. The free rules send three of them to Sonnet as ordinary work (the bug reports describe symptoms, not "race" or "flaky"); on the first message of a session the Haiku check also looks, so the real pick may be higher. The run will show whether Sonnet copes.
+
+To run them (PowerShell, in the claudeWrapper folder, signed in to Claude Code; on Max this counts against plan usage, not charges):
+
+```powershell
+npm run eval -- --dry-run --models haiku,sonnet --reps 3          # estimate, spends nothing (≈ $10.50 list price for all 15 tasks)
+npm run eval -- --models haiku,sonnet --reps 3 --max-usd 12
+npm run eval:routes -- --dry-run                                   # see what Auto would learn
+```
+
+The pilot came in under its estimate (Sonnet $2.00 vs $2.31 estimated). Add `opus` to compare on just the new tasks: `--models haiku,sonnet,opus --reps 3 --tasks cumulative,tier-cap,dst,redact` (≈ $9.40).
 
 ## How results feed Auto
 

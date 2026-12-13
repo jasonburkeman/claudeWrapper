@@ -44,23 +44,30 @@ const ROWS: Row[] = [
       "(service|access|auth|bearer|api|session|refresh|github|gh) tokens?", "authori[sz]\\w*", "authenticat\\w*", "unauthori[sz]ed",
       "access control", "cloudflare access", "privilege\\w*", "path traversal", "traversal", "sandbox(ed|ing)?",
       "(read|reach|access|write|open)\\w* (any )?(files? )?outside", "outside (the|a|its|this|their) (project'?s? )?(folder|directory|root|repo)",
-      "signed urls?", "cors", "ssrf", "rce"),
+      "signed urls?", "cors", "ssrf", "rce",
+      // Found by the labeled routing set (eval/routing/cases.ts).
+      "other users'?", "idor", "(verify|check|validate)\\w* (the )?(\\w+ )?signatures?", "signature header", "inject\\w*", "script tags?",
+      "escape (the )?(scratch|sandbox|checkout|project folder)", "\\w+_(api_)?(key|token|secret)", "never (be |gets? |ends? up )?logged"),
   },
   {
     type: "schema", tier: 2, effort: "high", sticky: true,
-    patterns: w("schema", "migrations?", "migrate", "alter table", "drop (table|column|database)", "truncate", "replication", "backfill", "prod", "production", "customer data", "retention", "backups?", "delete from"),
+    patterns: w("schema", "migrations?", "migrate", "alter table", "drop (the )?(\\w+ ){0,2}(table|column|database)", "truncate", "replication", "backfill", "prod", "production", "customer data", "retention", "backups?", "delete from",
+      // Found by the labeled routing set: changes to how saved data is stored or kept.
+      "saved state", "state\\.json", "old (files|data|state) (still )?load\\w*", "(clean up|delete|purge|remove) (all )?old \\w+", "older than \\d+ days", "purge"),
   },
   {
     type: "architecture", tier: 2, effort: "high", sticky: false,
-    patterns: w("architecture", "design", "trade-?offs?", "which approach", "should we", "compare", "rfc", "spec"),
+    patterns: w("architecture", "design(ing)? (how|a|an|the (system|architecture|api|protocol|flow|data model))", "system design", "redesign the (architecture|flow|system)", "trade-?offs?", "which approach", "should we", "compare", "rfc", "spec"),
   },
   {
     type: "hard-debug", tier: 2, effort: "xhigh", sticky: false,
-    patterns: w("still (failing|broken)", "same error", "doesn'?t work again", "race condition", "deadlock", "memory leak", "flaky", "heisenbug"),
+    patterns: w("still (failing|broken)", "same error", "doesn'?t work again", "race condition", "deadlock", "memory leak", "flaky", "heisenbug",
+      "can'?t reproduce", "intermittent\\w*", "randomly (fails|breaks|hangs)"),
   },
   {
     type: "refactor", tier: 2, effort: "high", sticky: false,
-    patterns: w("refactor", "restructure", "across (all|the) (files|modules)", "multi-?file"),
+    patterns: w("refactor", "restructure", "across (all|the) (files|modules)", "multi-?file",
+      "split \\S+ into", "into smaller (modules|files)"),
   },
   {
     type: "long-run", tier: 3, effort: "high", sticky: false,
@@ -72,7 +79,14 @@ const ROWS: Row[] = [
   },
 ];
 
-const CHITCHAT = /^\s*(thanks?( you)?|thx|ok(ay)?|cool|great|nice|got it|👍)[.!\s]*$/i;
+const CHITCHAT = /^\s*(thanks?( you)?|thx|ok(ay)?|cool|great|nice|got it|👍)([.!\s]|👍|🙏)*$/iu;
+
+/**
+ * A "simple" keyword only wins in a short message. In a long one it's usually incidental
+ * ("List each project ... sort by spend ... write tests"), and the model eval found those going
+ * to Haiku. Longer messages with only simple hits fall through to ordinary (Sonnet).
+ */
+export const SIMPLE_MAX_WORDS = 14;
 
 /**
  * Tier for a task type: the rubric's, unless the model eval (eval/, `npm run eval:routes`) found a
@@ -88,7 +102,9 @@ export function classify(message: string, evalTable: Partial<Record<string, Eval
   if (CHITCHAT.test(message)) {
     return { taskType: "chitchat", tier: 0, effort: "low", sessionFloor: null, confidence: 0.95, matched: [] };
   }
+  const words = message.trim().split(/\s+/).length;
   for (const row of ROWS) {
+    if (row.type === "simple" && words > SIMPLE_MAX_WORDS) continue;
     const matched = row.patterns.filter((p) => p.test(message)).map((p) => p.source);
     if (matched.length > 0) {
       // More hits → more confident; risky rows are trusted on one hit.

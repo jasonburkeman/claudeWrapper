@@ -1,12 +1,12 @@
 # Routing rubric: task type → model + effort
 
-Status: draft for review · Pricing/model facts cached 2026-11-03 from Anthropic's API reference `[verified, stale-able]` — re-check before shipping.
+Status: draft for review · Prices checked against Anthropic's pricing page 2026-12-12 `[verified, stale-able]`; the Costs tab warns once the table is 45 days old.
 
 ## 1. The tiers
 
 | Tier | Model ID | $/1M in | $/1M out | Cache read $/1M | Use for |
 |---|---|---|---|---|---|
-| T0 | `claude-haiku-5-5` | 0.10 (≤100K ctx) / 0.50 | 0.50 / 2.50 | — `[unverified]` | Lookups, reformatting, bulk mechanical edits, classification, summaries |
+| T0 | `claude-haiku-5-5` | 0.10 (≤100K ctx) / 0.50 | 0.50 / 2.50 | 0.01 / 0.05 | Lookups, reformatting, bulk mechanical edits, classification, summaries |
 | T1 | `claude-sonnet-5-5` | 2.00 | 10.00 | 0.10 | Ordinary coding, edits, analysis, drafting |
 | T2 | `claude-opus-5-5` | 4.00 | 20.00 | 0.20 | Architecture, hard debugging, multi-file refactors, risky ops |
 | T3 | `claude-fable-5-2` | 8.00 | 40.00 | 0.20 | Long-horizon autonomous work, problems T2 failed on |
@@ -49,3 +49,11 @@ Evaluate top to bottom; first matching row sets the **floor**. A floor can be ra
 | T0 | rename, format, convert, list, what is, typo, lint, sort, regex for |
 
 Keywords set a floor only; they never pull a task below what the classifier decided.
+
+## 5. Labeled routing set
+
+`eval/routing/cases.ts` holds about 60 prompts labeled with the task type and the cheapest acceptable tier. `npm run eval:classify` scores the free rules against it (no model calls, no spend), and `npm test` fails if any security/schema case lands below Opus, if anything that needs Sonnet lands on Haiku, or if type accuracy drops under 95%.
+
+First run (2026-12-12), before the fixes in the same PR: 69% type accuracy, **9 security/schema prompts below Opus**, 5 long messages sent to Haiku because of an incidental "list", "sort", "convert" or "format". After: 98%, 0, 0. Fixes: more security and data wording (other users' data, signatures, injection, `*_API_KEY`, saved-state format, purging old data), "design" only counts as architecture when it's about a system, and a "simple" keyword only wins in a message of 14 words or fewer.
+
+The rules were tuned against this set, so its score flatters them. Add every real misroute as a new case before fixing it, so the set keeps getting harder.

@@ -1,7 +1,7 @@
 // Router + switch policy (design §5.1). Pure functions: no I/O, fully testable.
 
 import type { Classification } from "./classify.js";
-import { MODELS, inputPrice, outputPrice, type Effort, type Tier } from "./models.js";
+import { MODELS, cacheReadPrice, inputPrice, outputPrice, type Effort, type Tier } from "./models.js";
 
 export interface SessionState {
   tier: Tier;
@@ -68,8 +68,7 @@ export interface Decision {
 
 /** USD for one turn on `tier` with a warm cache over `ctx` tokens. */
 export function warmTurnCost(tier: Tier, ctx: number, outTokens: number): number {
-  const m = MODELS[tier];
-  return (ctx * m.cacheRead + outTokens * outputPrice(tier, ctx)) / 1e6;
+  return (ctx * cacheReadPrice(tier, ctx) + outTokens * outputPrice(tier, ctx)) / 1e6;
 }
 
 /** USD to load `ctx` tokens cold on `tier` (input + cache-write premium). */

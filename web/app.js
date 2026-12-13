@@ -461,6 +461,7 @@ function renderPolicy() {
   const marginIn = h("input", { type: "number", step: "0.1", min: "0", value: p.policy.margin });
   const turnsIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.minTurnsBetweenSwitches });
   const budgetIn = h("input", { type: "number", step: "1", min: "0", value: p.policy.budgetUSD });
+  const turnCapIn = h("input", { type: "number", step: "0.5", min: "0", value: p.policy.turnCapUSD ?? 0 });
   const maxSel = h("select", {}, TIERS.map((t, i) => h("option", { value: i, selected: i === p.policy.maxTier }, t)));
   const pathIn = h("input", { type: "text", value: p.path });
   const logIn = h("input", { type: "checkbox", checked: p.logTranscripts, style: "width:auto" });
@@ -496,14 +497,15 @@ function renderPolicy() {
     learnBox);
   det.append(
     setting("Working folder", pathIn, "Where Claude reads and edits files for this project."),
-    setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80% and new messages stop at 100%."),
+    setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80%, new messages stop at 100%, and a turn that would go past it is stopped."),
+    setting("Most per message (USD)", turnCapIn, "Stops any single Claude turn that spends more than this; 0 means no limit."),
     setting("Highest auto model", maxSel, "The most expensive model Auto may pick. Security and schema work still gets Opus or higher."),
     adv,
     h("div", { class: "row-actions set-actions" },
     h("button", { class: "btn primary", onclick: () => guard(async () => {
       await api("PATCH", `/api/projects/${p.id}`, {
         path: pathIn.value, logTranscripts: logIn.checked,
-        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked, trimContext: trimIn.checked, trimAtTokens: Number(trimAtIn.value) },
+        policy: { margin: Number(marginIn.value), minTurnsBetweenSwitches: Number(turnsIn.value), budgetUSD: Number(budgetIn.value), turnCapUSD: Number(turnCapIn.value), maxTier: Number(maxSel.value), smartAuto: smartIn.checked, trimContext: trimIn.checked, trimAtTokens: Number(trimAtIn.value) },
       });
       toast("Settings saved");
       await refresh();
@@ -673,15 +675,32 @@ function renderChat(s) {
 
 function renderTurns(s) {
   const tb = $("turn-rows");
-  tb.replaceChildren(...s.turns.map((t, i) => h("tr", { title: t.reason },
-    h("td", {}, i + 1, t.switched ? (t.direction === "up" ? " ↑" : " ↓") : ""),
-    h("td", {}, tierChip(t.tier)),
-    h("td", {}, t.effort),
-    h("td", {}, num(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite)),
-    h("td", {}, pct(t.cacheHit)),
-    h("td", {}, num(t.tokens.output)),
-    h("td", {}, usd(t.costUSD)),
-  )));
+  // Click a turn to see why it got its model: every stage that touched the pick (src/trace.ts).
+  const STAGE = { rules: "Rules", haiku: "Haiku check", corrections: "Your corrections", outcomes: "Past results", pin: "Your pin", router: "Router", cap: "Project cap", effort: "Effort" };
+  const label = (tier) => S.state.models.find((m) => m.tier === tier)?.label ?? `T${tier}`;
+  const why = (t) => {
+    let prev = null;
+    return h("ol", { class: "small-text trace" }, ...t.trace.map((x) => {
+      const moved = prev !== null && x.tier !== prev ? (x.tier > prev ? " ↑" : " ↓") : "";
+      prev = x.tier;
+      return h("li", {}, h("strong", {}, `${STAGE[x.stage] ?? x.stage} → ${label(x.tier)}${moved}`), `: ${x.note}`);
+    }));
+  };
+  S.openTurns ??= new Set();
+  tb.replaceChildren(...s.turns.flatMap((t, i) => {
+    const key = `${s.id}:${i}`;
+    const open = t.trace?.length && S.openTurns.has(key);
+    const row = h("tr", { title: t.trace?.length ? `${t.reason}\n(click for why)` : t.reason, ...(t.trace?.length ? { class: "clickable", onclick: () => { open ? S.openTurns.delete(key) : S.openTurns.add(key); renderTurns(s); } } : {}) },
+      h("td", {}, i + 1, t.switched ? (t.direction === "up" ? " ↑" : " ↓") : ""),
+      h("td", {}, tierChip(t.tier)),
+      h("td", {}, t.effort),
+      h("td", {}, num(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite)),
+      h("td", {}, pct(t.cacheHit)),
+      h("td", {}, num(t.tokens.output)),
+      h("td", {}, usd(t.costUSD)),
+    );
+    return open ? [row, h("tr", {}, h("td", { colspan: 7 }, why(t)))] : [row];
+  }));
   if (!s.turns.length) tb.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, "No turns yet.")));
 }
 
@@ -765,18 +784,31 @@ function renderCosts() {
       h("tbody", {}, ...rows.sort((a, b) => b[1].spentUSD - a[1].spentUSD).map(([name, b, onclick]) => h("tr", onclick ? { onclick, class: "clickable" } : {},
         h("td", {}, name), h("td", {}, usd(b.spentUSD)), h("td", {}, String(b.turns)), h("td", { class: "muted" }, cacheShare(b)), h("td", { class: "muted" }, usd(b.topUSD)), h("td", {}, usd(b.savedUSD) + pct(b)))))));
   const projName = (id) => st.projects.find((p) => p.id === id)?.name ?? "(removed project)";
+  // Is Auto paying off: switch payback and $ per completed task (src/payback.ts).
+  const ro = c.routing;
+  const rate = (b) => (b.passRate === null ? "no judged turns yet" : `${Math.round(b.passRate * 100)}% of ${b.judged} judged turns passed`);
+  const signed = (n) => (n >= 0 ? usd(n) : `−${usd(-n)}`);
+  const payback = ro ? h("div", { class: "card" }, h("h3", {}, "Is Auto paying off?"),
+    h("table", { class: "cost-table" }, h("tbody", {},
+      h("tr", {}, h("td", {}, "Down switches"), h("td", {}, ro.down.count ? `${ro.down.good} of ${ro.down.count} paid back · net ${signed(ro.down.netUSD)}` : "none yet")),
+      h("tr", {}, h("td", {}, "Up switches"), h("td", {}, ro.up.count ? `${usd(ro.up.netUSD)} extra · ${ro.up.good} of ${ro.up.count} then passed` : "none yet")),
+      h("tr", {}, h("td", {}, "Auto, per completed task"), h("td", {}, ro.auto.completed ? `${usd(ro.auto.perTaskUSD)} over ${ro.auto.completed} tasks (${usd(ro.auto.onOpusUSD / ro.auto.completed)} on Opus) · ${rate(ro.auto)}` : `no completed tasks yet · ${rate(ro.auto)}`)),
+      h("tr", {}, h("td", {}, "Model you picked, per task"), h("td", {}, ro.picked.completed ? `${usd(ro.picked.perTaskUSD)} over ${ro.picked.completed} tasks · ${rate(ro.picked)}` : `no completed tasks yet · ${rate(ro.picked)}`))))) : "";
   const notes = [
     `Prompt cache saved ${usd(t.cacheSavedUSD)} (${cacheShare(t)} of prompt tokens read from cache) over ${t.turns} turns.`,
     `"Saved" re-prices each turn's own tokens at ${c.topModel}'s list price (prices ${st.priceTable}). It assumes ${c.topModel} would have used the same tokens, so it's an estimate.`,
     c.claudeBilled ? "Claude is billed to an API key here, so Claude costs are real charges." : "Claude runs on your plan sign-in here, so Claude costs are list-price value, not charges. Other models (OpenRouter) are real charges.",
     "Prompt cache: Claude Code caches Claude's prompts itself. For other models the app keeps each chat on one OpenRouter provider and keeps the start of the history steady, so the provider's cache gets hits.",
+    "Down switches: the turns after each automatic down switch are re-priced on the model it left, with its cache warm; a switch paid back when staying would have cost more than switching did, rebuild included. A task is the turns up to one that passed (finished, tests green, and your next message wasn't \"that's wrong\"). \"On Opus\" assumes the same tokens, so it's an estimate.",
     t.turnsWithoutTokens ? `${t.turnsWithoutTokens} agent-mode turns have no token counts and are left out of the savings.` : "",
   ].filter(Boolean);
   // Caps at 80% or more (agent mode per chat and per day, project budgets, the hosted monthly cap).
   const alerts = S.alerts?.length ? h("ul", { class: "spend-alerts" },
     ...S.alerts.map((a) => h("li", { class: `spend-alert ${a.level}` }, h("strong", {}, a.level === "over" ? "Cap reached" : "80%+"), " ", a.text.replace(/^(Heads-up|Spending cap reached): /, "")))) : "";
+  // The price table is checked by hand; say so once it's old, since every number here depends on it.
+  const stale = st.priceTableAgeDays > st.priceTableMaxAgeDays ? h("ul", { class: "spend-alerts" }, h("li", { class: "spend-alert warn" }, h("strong", {}, "Prices may be out of date"), ` The price table was last checked ${st.priceTableAgeDays} days ago (${st.priceTable}). Costs, caps and savings are worked out from it, so re-check src/models.ts against Anthropic's pricing page.`)) : "";
   box.replaceChildren(h("div", { class: "costs-view" },
-    alerts, tiles, chart,
+    stale, alerts, tiles, payback, chart,
     table("By model", "Model", Object.entries(c.byModel).map(([m, b]) => [m, b])),
     h("details", { class: "card more" }, h("summary", {}, "More: by project, by kind of work"),
       h("div", { class: "cost-tables" },

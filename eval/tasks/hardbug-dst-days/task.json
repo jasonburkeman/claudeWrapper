@@ -1,0 +1,8 @@
+{
+  "id": "hardbug-dst-days",
+  "kind": "hard debugging (time zones)",
+  "routeType": "hard-debug",
+  "basedOn": "costs.ts localDay / Spend per day chart",
+  "prompt": "Users in New York report that the Spend per day chart shows one day twice in early November and skips a day in March. Also, spend from late evening sometimes lands on the next or previous day, but only for older turns. The code is in src/days.ts. Find the causes and fix them.",
+  "chatFiles": ["src/days.ts"]
+}

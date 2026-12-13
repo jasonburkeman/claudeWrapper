@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { explainFailure, HttpError, SessionManager } from "./manager.js";
 import { mockQuery } from "./mock.js";
-import { EFFORTS, MODELS, parseTier, PRICE_TABLE_VERSION, type Effort, type Tier } from "./models.js";
+import { EFFORTS, MODELS, parseTier, PRICE_TABLE_MAX_AGE_DAYS, PRICE_TABLE_VERSION, priceTableAgeDays, type Effort, type Tier } from "./models.js";
 import { resolveMention } from "./mention.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
@@ -312,6 +312,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         mode: hosted ? "hosted" : opts.demo ? "demo" : "live",
         hosted: hosted ? { user: String(req.headers["x-cw-user"] ?? "").slice(0, 200) || null, workspace: hosted.workspace, monthlyBudgetUSD: hosted.monthlyBudgetUSD, monthSpend: manager.monthSpend() } : null,
         priceTable: PRICE_TABLE_VERSION,
+        priceTableAgeDays: priceTableAgeDays(),
+        priceTableMaxAgeDays: PRICE_TABLE_MAX_AGE_DAYS,
         models: Object.values(MODELS).map((m) => ({ tier: m.tier, id: m.id, label: m.label })),
         ui: manager.uiState(),
         projects: manager.listProjects(),

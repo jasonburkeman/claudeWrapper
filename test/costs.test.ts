@@ -64,3 +64,12 @@ test("manager.costs reports real turns and whether Claude is billed", async () =
   assert.equal(c.byProject[p.id]!.turns, 1);
   assert.equal(c.byDay.length, 30);
 });
+
+test("prices: Haiku cache hits are $0.01/M, rising to $0.05/M over 100K tokens (pricing page, 2026-12-12)", async () => {
+  const { cacheReadPrice, priceTableAgeDays, PRICE_TABLE_VERSION } = await import("../src/models.ts");
+  assert.equal(cacheReadPrice(0, 50_000), 0.01);
+  assert.equal(cacheReadPrice(0, 150_000), 0.05);
+  assert.equal(cacheReadPrice(1, 150_000), 0.1);
+  assert.equal(cacheReadPrice(3, 10), 0.2);
+  assert.equal(priceTableAgeDays(Date.parse(`${PRICE_TABLE_VERSION}T12:00:00Z`) + 50 * 86_400_000), 50);
+});

@@ -1,6 +1,8 @@
 // Session manager (design §2): project registry, per-project policy and spend, sessions,
 // turn log, and the control plane (pin, force stop, switch, handoff sub-session, floor override).
 
+import { Trace, type TraceStep } from "./trace.js";
+import { requestCost, turnCeiling, TurnSpendGuard, type RequestUsage } from "./turncap.js";
 import { isAuthError, loginCommand } from "./auth.js";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -21,7 +23,7 @@ import { estimateTaskUSD, type MoneyGuard } from "./agent/money.js";
 import { MODEL_RATINGS } from "./agent/ratings.js";
 import { applyToProject, closeScratch, createScratch, scratchStat, type Scratch } from "./agent/scratch.js";
 import { ToolBox, insideRoot } from "./agent/tools.js";
-import type { Classification } from "./classify.js";
+import { classify, type Classification } from "./classify.js";
 import type { TaskType } from "./classify.js";
 import { externalSystemPrompt, historyCut, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
@@ -38,8 +40,10 @@ export interface Policy {
   minTurnsBetweenSwitches: number;
   /** Highest tier the router may pick on its own (a security/schema floor can still exceed it). */
   maxTier: Tier;
-  /** Monthly budget in USD; 0 = none. Shown against spend. */
+  /** Monthly budget in USD; 0 = none. New messages stop at 100%, and a running turn stops when it would pass it. */
   budgetUSD: number;
+  /** Most a single message (one Claude turn) may spend, USD; 0 = no cap. The turn is stopped when it passes this. */
+  turnCapUSD: number;
   /** Ask Haiku how hard a message is when the free rules aren't sure (fractions of a cent per check). */
   smartAuto: boolean;
   /** Context trimming (src/trim.ts): summarize older turns so each turn sends fewer tokens. */
@@ -111,6 +115,8 @@ export interface TurnRecord {
   outcome?: "pass" | "fail";
   /** Other models: what the provider's prompt cache saved on this turn, USD, when it said. */
   cacheSavedUSD?: number;
+  /** Every stage that touched this turn's model pick, in order (src/trace.ts). */
+  trace?: TraceStep[];
 }
 
 export interface ChatMessage {
@@ -212,7 +218,7 @@ interface Persisted {
   alertsFired?: string[];
 }
 
-export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, smartAuto: true, trimContext: true, trimAtTokens: DEFAULT_TRIM_AT };
+export const DEFAULT_POLICY: Policy = { margin: 0.5, minTurnsBetweenSwitches: 3, maxTier: 3, budgetUSD: 0, turnCapUSD: 0, smartAuto: true, trimContext: true, trimAtTokens: DEFAULT_TRIM_AT };
 
 const PUSHBACK = /\b(that'?s wrong|still (failing|broken|wrong)|doesn'?t work|not working|same error|try again)\b/i;
 
@@ -682,7 +688,13 @@ export class SessionManager extends EventEmitter {
     const recent = s.messages.filter((m) => m.role === "user").slice(-3).map((m) => m.text.replace(/\s+/g, " ").slice(0, 200));
     // Start checkpoint: the first message of a session always gets the Haiku check, not only when the rules are unsure.
     const smart = await smartClassify(text, recent, project.policy.smartAuto && r.pinned === null ? this.side : null, { force: s.turns.length === 0 });
+    // "Why this model" (src/trace.ts): every stage that touched the pick, in order.
+    const trace = new Trace();
+    const rules = classify(text);
+    trace.add("rules", rules.tier, rules.matched.length ? `${rules.taskType} (matched ${rules.matched.length} hint${rules.matched.length === 1 ? "" : "s"}, confidence ${rules.confidence.toFixed(2)})` : `${rules.taskType} (no hints; confidence ${rules.confidence.toFixed(2)})`);
+    if (smart.by === "haiku") trace.add("haiku", smart.tier, `${smart.taskType}: ${smart.why || "no reason given"}`);
     let c = r.pinned === null ? applyLearning(smart, project.learned) : smart;
+    if ("learned" in c && c.learned) trace.add("corrections", c.tier, String(c.learned).replace(/^learned: /, ""));
     if (c.sessionFloor !== null) r.floor = (r.floor === null ? c.sessionFloor : Math.max(r.floor, c.sessionFloor)) as Tier;
     r.escalationSignal = pushback || r.escalationSignal;
     // Outcome learning: the cheapest model that keeps passing this kind of work here. Auto only,
@@ -691,10 +703,12 @@ export class SessionManager extends EventEmitter {
     if (r.pinned === null && !pushback) {
       const sh = outcomeShift(project.outcomes, c.taskType, c.tier, r.floorOverride ? null : r.floor, bias(project.learned, c.taskType).delta > 0);
       // Results here back the pick, so the router acts on it rather than hedging to Sonnet.
-      if (sh.tier !== c.tier) { c = { ...c, tier: sh.tier, confidence: Math.max(c.confidence, 0.85) }; outcomeNote = sh.note ?? ""; }
+      if (sh.tier !== c.tier) { c = { ...c, tier: sh.tier, confidence: Math.max(c.confidence, 0.85) }; outcomeNote = sh.note ?? ""; trace.add("outcomes", sh.tier, outcomeNote || "a cheaper model keeps passing this kind of work here"); }
     }
+    if (r.pinned !== null) trace.add("pin", r.pinned, `you pinned ${MODELS[r.pinned].label}`);
 
     let d = route(r, c, this.routerConfig(s.projectId));
+    trace.add("router", d.tier, d.reason);
     const notes = [c.by === "haiku" ? `Haiku check: ${c.why || c.taskType}` : "", "learned" in c && c.learned ? c.learned : "", outcomeNote].filter(Boolean);
     if (notes.length) d = { ...d, reason: `${d.reason} (${notes.join("; ")})` };
     const floor = r.floorOverride ? null : r.floor;
@@ -703,9 +717,10 @@ export class SessionManager extends EventEmitter {
       d = cap === r.tier
         ? { ...d, tier: cap, switched: false, direction: "none", handoff: null, rebuildCost: 0, reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` }
         : { ...d, tier: cap, switched: true, direction: cap > r.tier ? "up" : "down", handoff: "full", rebuildCost: coldLoadCost(cap, r.contextTokens), reason: `${d.reason}; capped at ${MODELS[cap].label} by project policy` };
+      trace.add("cap", cap, `highest auto model is ${MODELS[cap].label}`);
     }
 
-    if (s.effortPin) d = { ...d, effort: s.effortPin, reason: `${d.reason}; effort ${s.effortPin} (set by you)` };
+    if (s.effortPin) { d = { ...d, effort: s.effortPin, reason: `${d.reason}; effort ${s.effortPin} (set by you)` }; trace.add("effort", d.tier, `effort ${s.effortPin}, set by you`); }
 
     // The first turn of a session isn't a switch: there's no cache to lose yet.
     if (s.turns.length === 0 && !this.live.has(s.id) && d.switched) {
@@ -759,6 +774,11 @@ export class SessionManager extends EventEmitter {
     progress(this.live.has(s.id) && ws.sessionId ? "thinking" : "starting");
     let streamed = 0; // characters already shown from partial messages for the current assistant message
     const watch = new TestWatch();
+    const hostedCap = this.opts.hosted;
+    const spend = new TurnSpendGuard(turnCeiling({
+      turnCapUSD: project.policy.turnCapUSD ?? 0, budgetUSD: project.policy.budgetUSD, projectMonthUSD: this.monthSpend(project.id),
+      ...(hostedCap ? { hostedCapUSD: hostedCap.monthlyBudgetUSD, hostedMonthUSD: this.monthSpend() } : {}),
+    }), c.costUSD);
     const onEvent = (e: unknown) => {
       const ev = e as { type: string; message?: SdkLike; preTokens?: number; postTokens?: number | null };
       if (ev.type === "compacted") {
@@ -782,6 +802,11 @@ export class SessionManager extends EventEmitter {
         } else if (se?.type === "content_block_start" && se.content_block?.type === "thinking") {
           progress("thinking");
         }
+      }
+      if (m.type === "assistant" && spend.add(requestCost(ws!.tier, m.message?.usage)) && spend.ceiling) {
+        s.messages.push({ role: "system", at: new Date().toISOString(), text: `Stopped this turn: it had spent about $${spend.spentUSD.toFixed(2)}, past ${spend.ceiling.why}. File edits or commands it already ran stay as they are. Raise the cap under Settings to let longer turns finish.` });
+        this.changed(s.id);
+        void ws!.interrupt().catch(() => undefined);
       }
       if (m.type === "assistant" && m.parent_tool_use_id === null) {
         for (const b of m.message?.content ?? []) {
@@ -837,7 +862,7 @@ export class SessionManager extends EventEmitter {
         at: new Date().toISOString(), tier: ws.tier, effort: d.effort, reason: ws.tier !== d.tier ? s.lastReason : d.reason, switched: d.switched || ws.tier !== d.tier,
         direction: d.direction, handoff: d.handoff, tokens: t, costUSD: end.costUSD + c.costUSD,
         cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
-        taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD,
+        taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD, trace: trace.steps,
         ...(watch.streak > 0 ? { testsFailed: true } : {}),
       };
       // A checkpoint had to move this turn up: the model it started on didn't manage it.
@@ -925,11 +950,12 @@ export class SessionManager extends EventEmitter {
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     const p = this.project(s.projectId);
     const h = this.opts.hosted;
+    // The project budget applies on the PC too (Settings said "new messages stop at 100%", but only hosted did).
+    const pm = this.monthSpend(p.id);
+    if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget under Settings › Budget to continue.`);
     if (h) {
       const month = this.monthSpend();
       if (month >= h.monthlyBudgetUSD) throw new HttpError(402, `This month's spend ($${month.toFixed(2)}) has reached the dashboard's monthly cap of $${h.monthlyBudgetUSD.toFixed(2)}. Raise CW_MONTHLY_BUDGET_USD in wrangler.jsonc and deploy again to continue.`);
-      const pm = this.monthSpend(p.id);
-      if (p.policy.budgetUSD > 0 && pm >= p.policy.budgetUSD) throw new HttpError(402, `${p.name} has spent $${pm.toFixed(2)} this month, which reaches its budget of $${p.policy.budgetUSD.toFixed(2)}. Raise the budget under Project settings (left side) to continue.`);
       if (p.path && !isDir(p.path) && p.repo && h.reclone) return; // cloned again when the message is sent
     }
     if (this.opts.validatePaths && p.path && !isDir(p.path)) {
@@ -1578,7 +1604,7 @@ interface SdkLike {
   type: string;
   subtype?: string;
   parent_tool_use_id?: string | null;
-  message?: { content?: { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }[] };
+  message?: { usage?: RequestUsage; content?: { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }[] };
   event?: { type: string; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } };
 }
 
@@ -1635,6 +1661,7 @@ function sanitizePolicy(p: Policy): Policy {
     minTurnsBetweenSwitches: Math.round(num(p.minTurnsBetweenSwitches, 0, 50, DEFAULT_POLICY.minTurnsBetweenSwitches)),
     maxTier: Math.round(num(p.maxTier, 0, 3, 3)) as Tier,
     budgetUSD: num(p.budgetUSD, 0, 1e6, 0),
+    turnCapUSD: num(p.turnCapUSD, 0, 1e6, 0),
     smartAuto: p.smartAuto !== false,
     trimContext: p.trimContext !== false,
     trimAtTokens: Math.round(num(p.trimAtTokens, MIN_COMPACT_WINDOW, 1_000_000, DEFAULT_TRIM_AT)),

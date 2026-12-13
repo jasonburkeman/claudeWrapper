@@ -53,12 +53,14 @@ test("manager: the day cap's heads-up lands in the chat once and survives a rest
   assert.ok(notes.some((t) => /^Spending cap reached: app this month/.test(t)));
   assert.equal(seen.length, 2);
   assert.equal(m.alerts().length, 2);
-  await m.send(s.id, "thanks");
+  // Over the project budget, new messages stop (on the PC too, as Settings says).
+  await assert.rejects(m.send(s.id, "thanks"), /reaches its budget/);
   assert.equal(seen.length, 2, "no repeats");
   m.flush();
   const again = make();
   const seen2: string[] = [];
   again.on("alert", (a: { text: string }) => seen2.push(a.text));
-  await again.send(s.id, "one more");
+  const q = again.createProject("other", "/tmp/other", {}, true);
+  await again.send(again.createSession(q.id).id, "one more");
   assert.equal(seen2.length, 0, "fired alerts are remembered across restarts");
 });
