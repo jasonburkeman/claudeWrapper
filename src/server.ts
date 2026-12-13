@@ -520,6 +520,12 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         const models = Array.isArray(body.models) ? body.models.map(String) : [];
         return send(res, 202, manager.compare(id, str(body.text), models, effortOrNull(body.effort ?? "medium") ?? "medium", body.context !== false));
       }
+      // GET /api/sessions/:id/export?format=md|json : the chat as a file to download (src/export.ts)
+      if (req.method === "GET" && action === "export") {
+        const e = manager.exportSession(id, url.searchParams.get("format") === "json" ? "json" : "md");
+        res.writeHead(200, { "content-type": e.mime, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(e.name)}`, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        return void res.end(e.body);
+      }
       // POST /api/sessions/:id/star {on}: pin the session to the top of the Sessions list
       if (req.method === "POST" && action === "star") { const s = manager.setStarred(id, body.on !== false); return send(res, 200, { id: s.id, starred: Boolean(s.starred) }); }
       // POST /api/sessions/:id/external {model: "openai/…" | null} : chat with a non-Claude model, or back to Claude

@@ -740,6 +740,8 @@ function renderSession() {
   $("sv-reason").textContent = `Last decision: ${s.lastReason}`;
   renderModelPath(s);
   $("btn-stop").disabled = s.status !== "running";
+  $("btn-export-md").href = exportUrl(s.id, "md");
+  $("btn-export-json").href = exportUrl(s.id, "json");
   $("btn-floor").textContent = r.floorOverride ? "Restore floor" : "Override floor";
   $("btn-floor").disabled = r.floor === null;
   fillTierSelect($("sel-switch"), r.tier, false);
@@ -1225,6 +1227,21 @@ function setView(v) {
   render();
 }
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+
+// ---------- transcript export (src/export.ts) ----------
+const exportUrl = (id, format) => `/api/sessions/${id}/export?format=${format}&token=${encodeURIComponent(window.CW.token)}`;
+$("cv-export").onclick = () => guard(async () => {
+  if (!S.projectId) return toast("Choose a project first.");
+  const cs = await ensureChatSession(); // the chat this project continues (its latest session)
+  const d = $("dlg");
+  $("dlg-title").textContent = `Export “${cs.title}”`;
+  $("dlg-body").replaceChildren(
+    h("p", { class: "muted small-text" }, "Markdown is for reading or pasting into a PR or doc. JSON has everything kept about the chat: turns, tokens, routing and costs."),
+    h("div", { class: "row-actions" },
+      h("a", { class: "btn primary", href: exportUrl(cs.id, "md"), download: "", onclick: () => setTimeout(() => d.close(), 0) }, "Markdown (.md)"),
+      h("a", { class: "btn", href: exportUrl(cs.id, "json"), download: "", onclick: () => setTimeout(() => d.close(), 0) }, "JSON (.json)")));
+  d.showModal();
+});
 
 // ---------- side-by-side compare (manager.compare) ----------
 // Same prompt to 2 or 3 models at once, read-only, answers in columns. Each run's cost counts like any other.

@@ -63,6 +63,7 @@
               <span id="cv-plan" class="cv-plan small-text hidden" role="status"></span>
               <span id="cv-caps" class="cv-plan cv-caps small-text hidden" role="status"></span>
             </span>
+            <button id="cv-export" class="btn small" title="Download this chat as Markdown or JSON">Export</button>
             <button id="cv-compare" class="btn small" title="Ask 2 or 3 models the same thing and see the answers side by side">Compare</button>
             <button id="cv-new" class="btn small" title="Start a fresh conversation in this project. The old one stays under Sessions">New chat</button>
           </div>
@@ -142,6 +143,8 @@
                 <button id="btn-pin" class="btn">Set pin</button>
               </div>
               <button id="btn-handoff" class="btn">Sub-session…</button>
+              <a id="btn-export-md" class="btn" download title="Download this chat as Markdown">Export .md</a>
+              <a id="btn-export-json" class="btn" download title="Download everything kept about this chat (turns, tokens, routing, costs) as JSON">Export .json</a>
               <button id="btn-floor" class="btn warn"></button>
               </div>
               </details>
