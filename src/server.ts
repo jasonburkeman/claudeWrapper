@@ -121,6 +121,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   manager.on("step", (d) => broadcast("step", d));
   manager.on("progress", (d) => broadcast("progress", d));
   manager.on("alert", (d) => broadcast("alert", d));
+  manager.on("plan", (d) => broadcast("plan", d));
   manager.on("auth", (d) => { authCache = null; broadcast("auth", d); });
   const checkAuth = async (fresh: boolean): Promise<AuthInfo> => {
     if (!fresh && authCache && Date.now() - authCache.at < 60_000) return authCache.info;
@@ -320,6 +321,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
         sessions: manager.listSessions().map((s) => { const { messages: _m, ...rest } = s; return { ...rest, attention: manager.attention(s) }; }),
         spend: manager.spend(),
         agent: agent ? { caps: agent.guard.caps, spentToday: agent.guard.spentToday() } : null,
+        plan: manager.planStatus(),
       });
     }
     // GET /api/discover[?dir=] : Claude Code projects/sessions on this machine (read-only)

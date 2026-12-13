@@ -24,6 +24,7 @@ import { MODEL_RATINGS } from "./agent/ratings.js";
 import { applyToProject, closeScratch, createScratch, scratchStat, type Scratch } from "./agent/scratch.js";
 import { ToolBox, insideRoot } from "./agent/tools.js";
 import { classify, type Classification } from "./classify.js";
+import { applyWindow, parseRateLimitEvent, planStatus, turnPlan, type PlanUsage, type PlanWindow, type TurnPlan } from "./planusage.js";
 import type { TaskType } from "./classify.js";
 import { externalSystemPrompt, historyCut, type ExternalModel, type ExternalProvider, type ExternalResult } from "./providers.js";
 import { MODELS, type Effort, type Tier } from "./models.js";
@@ -117,6 +118,8 @@ export interface TurnRecord {
   cacheSavedUSD?: number;
   /** Every stage that touched this turn's model pick, in order (src/trace.ts). */
   trace?: TraceStep[];
+  /** Claude plan usage when the turn ended: the tightest window (plan sign-in only). */
+  plan?: TurnPlan;
 }
 
 export interface ChatMessage {
@@ -231,6 +234,8 @@ export class SessionManager extends EventEmitter {
   private syncedSnapshot: SyncSnapshot | null = null;
   /** Hosted: sessions whose Claude Code conversation was lost in a restart; the next turn starts from a recap. */
   private needsRecap = new Set<string>();
+  /** Plan usage windows heard from Claude Code (docs/budget-routing.md, Phase 1). In memory only; read-only, no routing effect. */
+  private plan: PlanUsage = { windows: {} };
 
   constructor(
     private readonly queryFn: QueryFn | undefined,
@@ -789,6 +794,7 @@ export class SessionManager extends EventEmitter {
       }
       const m = ev.message;
       if (ev.type !== "message" || !m) return;
+      this.notePlan(m);
       if (m.type === "system" && m.subtype === "init") progress("thinking");
       if (m.type === "stream_event" && m.parent_tool_use_id === null) {
         const se = m.event;
@@ -864,6 +870,7 @@ export class SessionManager extends EventEmitter {
         cacheHit: allInput > 0 ? t.cacheRead / allInput : 0, ok: end.ok,
         taskType: c.taskType, auto: r.pinned === null, classifiedBy: c.by, classifierCostUSD: c.costUSD, trace: trace.steps,
         ...(watch.streak > 0 ? { testsFailed: true } : {}),
+        ...(this.planForTurn() ? { plan: this.planForTurn()! } : {}),
       };
       // A checkpoint had to move this turn up: the model it started on didn't manage it.
       if (ws.tier > d.tier) this.recordOutcome(project, { tier: d.tier, taskType: c.taskType }, false);
@@ -1336,6 +1343,7 @@ export class SessionManager extends EventEmitter {
     });
     ws.on("event", (e: { type: string; message?: SdkLike }) => {
       const m = e.type === "message" ? e.message : undefined;
+      if (m) this.notePlan(m);
       if (m?.type !== "assistant" || m.parent_tool_use_id) return;
       for (const b of m.message?.content ?? []) {
         if (b.type === "text" && b.text) reply.text += b.text;
@@ -1571,6 +1579,24 @@ export class SessionManager extends EventEmitter {
     r.turnsSinceSwitch = 0;
     s.lastReason = `checkpoint: ${why}`;
     sys(`Checkpoint: ${why}. Moved the rest of this turn up to ${MODELS[tier].label}.`);
+  }
+
+  /** Keep the latest plan usage window from a Claude Code message; tell the UI when it changed. */
+  private notePlan(m: unknown): void {
+    const w = parseRateLimitEvent(m);
+    if (!w) return;
+    const old = this.plan.windows[w.kind];
+    this.plan = applyWindow(this.plan, w);
+    if (!old || old.status !== w.status || old.pct !== w.pct || old.resetsAt !== w.resetsAt) this.emit("plan", this.planStatus());
+  }
+
+  private planForTurn(): TurnPlan | undefined {
+    return turnPlan(this.plan);
+  }
+
+  /** Plan usage for the UI chip; null when Claude hasn't reported any (API key, demo, not used yet). */
+  planStatus(): { tightest: PlanWindow; windows: PlanWindow[] } | null {
+    return planStatus(this.plan);
   }
 
   private spawn(s: SessionRecord, tier: Tier, effort: Effort, o: { fresh?: boolean } = {}): WrappedSession {
