@@ -119,10 +119,11 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-export function userMessage(text: string): SDKUserMessage {
+/** blocks: images and PDFs (src/attachments.ts), sent before the text, as the Messages API recommends. */
+export function userMessage(text: string, blocks: unknown[] = []): SDKUserMessage {
   return {
     type: "user",
-    message: { role: "user", content: text },
+    message: { role: "user", content: blocks.length ? [...blocks, { type: "text", text }] : text },
     parent_tool_use_id: null,
     origin: { kind: "human" },
   } as SDKUserMessage;
@@ -177,7 +178,7 @@ export class WrappedSession extends EventEmitter {
   }
 
   /** Send a user message. Resolves when the turn ends. */
-  send(text: string): Promise<Extract<SessionEvent, { type: "turn-end" }>> {
+  send(text: string, blocks: unknown[] = []): Promise<Extract<SessionEvent, { type: "turn-end" }>> {
     const done = new Promise<Extract<SessionEvent, { type: "turn-end" }>>((resolve) => {
       const on = (e: SessionEvent) => {
         if (e.type === "turn-end") {
@@ -194,7 +195,7 @@ export class WrappedSession extends EventEmitter {
       queueMicrotask(() => this.failTurn(this.lastError ?? "Claude Code is not running"));
       return done;
     }
-    this.input.push(userMessage(text));
+    this.input.push(userMessage(text, blocks));
     return done;
   }
 

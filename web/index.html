@@ -71,8 +71,11 @@
         <form id="cv-composer" class="composer cv-composer">
           <div class="cv-input">
             <ul id="mention-pop" class="mention-pop card hidden" role="listbox"></ul>
+            <div id="cv-files" class="att-pending hidden" aria-label="Attached files"></div>
             <textarea id="cv-msg" rows="2" placeholder="Message Claude… (type @ to pick a project)"></textarea>
           </div>
+          <input id="cv-file" type="file" multiple hidden>
+          <button id="cv-attach" class="btn attach-btn" type="button" aria-label="Attach files or images" title="Attach images, PDFs or text files (you can also paste or drop them)">📎</button>
           <button class="btn primary send-btn" type="submit" aria-label="Send" title="Send (Enter)">Send</button>
         </form>
         <div id="cv-hint" class="muted small-text cv-hint"></div>

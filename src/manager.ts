@@ -36,6 +36,7 @@ import { insideWorkspace, workBranch } from "./hosted.js";
 import type { SyncSnapshot } from "./sync.js";
 import { messagesAfter, transcriptToChat, type ReadTranscript } from "./transcript.js";
 import { searchSessions, type SearchHit } from "./search.js";
+import { AttachmentStore, claudeParts, LIMITS as ATTACH_LIMITS, withTextFiles, type AttachmentMeta } from "./attachments.js";
 import { capAction, capRemaining, capStatus, NO_CAPS, sanitizeCaps, serverDay, type CapStatus, type SpendCaps } from "./caps.js";
 
 export interface Policy {
@@ -131,6 +132,8 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   text: string;
   at: string;
+  /** User messages: files and images sent with it (src/attachments.ts). */
+  attachments?: AttachmentMeta[];
   tier?: Tier;
   /** Assistant replies: effort and cost of the turn, filled in when it finishes. */
   effort?: Effort;
@@ -255,16 +258,21 @@ export class SessionManager extends EventEmitter {
     private readonly storePath: string | null,
     private readonly opts: { validatePaths?: boolean; hosted?: HostedOptions; readTranscript?: ReadTranscript; sideClassifier?: SideClassifier | null; summarizer?: Summarizer | null; external?: ExternalProvider | null; claudePaid?: () => boolean;
       /** Agent mode for non-Claude models (PC only): their own tools in a scratch checkout, with the money guard. */
-      agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null } = {},
+      agent?: { guard: MoneyGuard; model: (id: string) => Promise<ChatModel | null> } | null;
+      /** Where attached files are kept; default: next to the state file (a temp folder without one). */
+      attachments?: AttachmentStore } = {},
   ) {
     super();
     // The Haiku check runs on the real Agent SDK only; demo and tests use the rules unless they pass one.
     this.side = opts.sideClassifier !== undefined ? opts.sideClassifier : queryFn ? null : haikuClassifier(defaultQuery);
     this.summarizer = opts.summarizer !== undefined ? opts.summarizer : queryFn ? null : haikuSummarizer(defaultQuery);
+    this.files = opts.attachments ?? new AttachmentStore(storePath ? join(dirname(storePath), "attachments") : null);
     this.load();
   }
 
   private readonly side: SideClassifier | null;
+  /** Attached files (src/attachments.ts). */
+  readonly files: AttachmentStore;
   private readonly summarizer: Summarizer | null;
   private alertsFired: string[] = [];
   private externalAbort = new Map<string, AbortController>();
@@ -714,11 +722,26 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Classify, route, apply the decision, and run one turn. Resolves when the turn ends. */
-  async send(sessionId: string, text: string): Promise<TurnRecord> {
+  /** Attachments by id, checked for this chat. Throws a 400 the user can act on. */
+  private attached(s: SessionRecord, ids: string[]): { meta: AttachmentMeta; data: Buffer }[] {
+    if (!ids.length) return [];
+    if (ids.length > ATTACH_LIMITS.perMessage) throw new HttpError(400, `At most ${ATTACH_LIMITS.perMessage} attachments per message.`);
+    if (s.external) throw new HttpError(400, "Attachments work in Claude chats only for now. Switch this chat's model to Auto or a Claude model, then send again.");
+    return [...new Set(ids)].map((id) => {
+      const f = this.files.read(id);
+      if (!f) throw new HttpError(400, "An attachment is no longer available (the app may have restarted). Attach it again.");
+      return f;
+    });
+  }
+
+  async send(sessionId: string, text: string, attachmentIds: string[] = []): Promise<TurnRecord> {
     const s = this.session(sessionId);
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
+    const files = this.attached(s, attachmentIds);
+    if (!text.trim() && files.length) text = files.length === 1 ? "Please look at the attached file." : "Please look at the attached files.";
     if (!text.trim()) throw new HttpError(400, "message is empty");
     this.precheck(sessionId);
+    const parts = claudeParts(files);
     if (s.external) return this.sendExternal(s, text);
     if (s.linked) await this.syncLinked(s.id).catch(() => 0); // pick up anything sent in Claude Code first
     const project = this.project(s.projectId);
@@ -829,6 +852,7 @@ export class SessionManager extends EventEmitter {
       outgoing = otherModelsNote(s.messages.slice(s.claudeMissedFrom), text);
     }
     s.claudeMissedFrom = null;
+    outgoing = withTextFiles(outgoing, parts.text);
 
     const from = { tier: r.tier, effort: r.effort };
     const why = d.switched ? shortWhy({ reason: d.reason, taskType: c.taskType, pushback }) : undefined;
@@ -838,7 +862,7 @@ export class SessionManager extends EventEmitter {
     r.escalationSignal = false;
     s.lastReason = d.reason;
     s.status = "running";
-    s.messages.push({ role: "user", text, at: new Date().toISOString() });
+    s.messages.push({ role: "user", text, at: new Date().toISOString(), ...(files.length ? { attachments: files.map((f) => f.meta) } : {}) });
     s.seenUpTo = s.messages.length; // writing to it means everything up to here was seen
     if (d.switched) {
       s.messages.push({ role: "system", text: `Switched ${d.direction} to ${MODELS[d.tier].label} (${d.handoff ?? "full"} handoff): ${d.reason}`, at: new Date().toISOString(),
@@ -927,7 +951,7 @@ export class SessionManager extends EventEmitter {
       if (s.status === "running" && !reply.text) { sys("Still waiting for Claude: nothing back after 2 minutes. Big tasks can take a while; Force stop cancels it."); this.changed(s.id); }
     }, 120_000);
     try {
-      let end = await ws.send(outgoing);
+      let end = await ws.send(outgoing, parts.blocks);
       // Reopening the earlier conversation failed (usually: it was started in a different folder).
       // Start a fresh conversation once, rather than failing every message from now on.
       if (!end.ok && /No conversation found/i.test(`${ws.lastError ?? ""} ${end.text}`) && (s.claudeSessionId || s.importedFrom)) {
@@ -939,7 +963,7 @@ export class SessionManager extends EventEmitter {
         ws = this.spawn(s, d.tier, d.effort, { fresh: true });
         ws.on("event", onEvent);
         reply.text = "";
-        end = await ws.send(outgoing);
+        end = await ws.send(outgoing, parts.blocks);
       }
       const t = end.turn;
       const allInput = t.input + t.cacheRead + t.cacheWrite;
@@ -1034,8 +1058,9 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Checks that can fail before a turn starts, so the API can answer with an error right away. */
-  precheck(sessionId: string): void {
+  precheck(sessionId: string, attachmentIds: string[] = []): void {
     const s = this.session(sessionId);
+    this.attached(s, attachmentIds);
     if (s.status === "running") throw new HttpError(409, "a turn is already running; stop it first");
     const p = this.project(s.projectId);
     const h = this.opts.hosted;

@@ -791,6 +791,7 @@ function renderChat(s) {
     m.role === "assistant" ? h("div", { class: "meta" }, m.model ? h("span", { class: "tier ext" }, m.model) : m.tier !== undefined ? tierChip(m.tier) : null, m.effort ? h("span", {}, m.effort) : null) : null,
     m.role === "assistant" ? stepsOf(m) : null,
     m.text || (m.role === "assistant" ? (s.status === "running" && m === lastAssistant ? "" : (m.steps?.length ? "" : "(no reply)")) : ""),
+    m.attachments?.length ? attachmentList(m.attachments) : null,
   )));
   if (s.status === "running" || s.progress) {
     chat.append(h("div", { class: "progress-line", id: "progress-line" }, h("span", { class: "spinner", "aria-hidden": "true" }), progressText(s.progress || { phase: "thinking", since: s.updatedAt })));
@@ -1487,7 +1488,8 @@ function renderFeed() {
     kids.push(h("div", { class: `msg ${m.role}${m.pending ? " pending" : ""}` }, meta,
       m.role === "assistant" && m.steps?.length ? h("details", { class: "steps", open: streaming ? "" : null },
         h("summary", {}, `${m.steps.length} step${m.steps.length === 1 ? "" : "s"}`), h("ol", {}, ...m.steps.map((t) => h("li", {}, t)))) : null,
-      m.text || (m.role === "assistant" && !streaming && !m.steps?.length ? "(no reply)" : "")));
+      m.text || (m.role === "assistant" && !streaming && !m.steps?.length ? "(no reply)" : ""),
+      m.attachments?.length ? attachmentList(m.attachments) : null));
   }
   if (!S.feed.length) kids.push(h("div", { class: "muted empty-help" }, S.state.mode === "demo"
     ? "Demo mode: replies are simulated. Try \"@payments-api rotate the JWT keys\", then \"@marketing-site fix a typo\", and watch the model and cost on each reply."
@@ -1616,16 +1618,20 @@ $("cv-composer").onsubmit = (e) => {
   e.preventDefault();
   const box = $("cv-msg");
   const text = box.value.trim();
-  if (!text) return;
+  if (S.uploading) { toast("Still uploading an attachment…"); return; }
+  const files = S.pendingFiles ?? [];
+  if (!text && !files.length) return;
   const err = $("cv-error");
   err.classList.add("hidden");
   closeMention();
   box.value = "";
-  const optimistic = { role: "user", text, pending: true, at: new Date().toISOString(), projectId: S.projectId ?? "" };
+  const optimistic = { role: "user", text, pending: true, at: new Date().toISOString(), projectId: S.projectId ?? "", attachments: files };
+  S.pendingFiles = [];
+  renderPendingFiles();
   S.feed.push(optimistic);
   renderFeed();
   scrollFeed(true);
-  api("POST", "/api/chat/send", { text, projectId: S.projectId })
+  api("POST", "/api/chat/send", { text, projectId: S.projectId, attachments: files.map((f) => f.id) })
     .then((r) => {
       if (r.switched) {
         S.feed = S.feed.filter((m) => m !== optimistic);
@@ -1644,12 +1650,63 @@ $("cv-composer").onsubmit = (e) => {
     .catch((x) => {
       S.feed = S.feed.filter((m) => m !== optimistic);
       box.value = text;
+      S.pendingFiles = files; // keep them for the retry
+      renderPendingFiles();
       renderFeed();
       err.replaceChildren(h("strong", {}, "Not sent: "), x.message);
       err.classList.remove("hidden");
       scheduleRefresh(); // a spend cap may be why: bring the meter up to date
     });
 };
+
+// ---------- attachments (src/attachments.ts) ----------
+// Upload each file as soon as it's picked, pasted or dropped; the message then carries their ids.
+const fileUrl = (a) => `/api/attachments/${a.id}?token=${encodeURIComponent(window.CW.token)}`;
+const kb = (n) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+function attachmentList(list) {
+  return h("div", { class: "att-list" }, ...list.map((a) => a.kind === "image"
+    ? h("a", { class: "att-thumb", href: fileUrl(a), target: "_blank", rel: "noopener", title: `${a.name} (${kb(a.size)})` }, h("img", { src: fileUrl(a), alt: a.name, loading: "lazy" }))
+    : h("a", { class: "att-chip", href: fileUrl(a), title: `Download ${a.name}` }, a.kind === "pdf" ? "📄 " : "📝 ", a.name, h("span", { class: "muted" }, ` ${kb(a.size)}`))));
+}
+function renderPendingFiles() {
+  const box = $("cv-files");
+  const list = S.pendingFiles ?? [];
+  box.classList.toggle("hidden", !list.length && !S.uploading);
+  box.replaceChildren(...list.map((a) => h("span", { class: "att-chip" },
+    a.kind === "image" ? h("img", { src: fileUrl(a), alt: "" }) : a.kind === "pdf" ? "📄 " : "📝 ", a.name,
+    h("button", { type: "button", class: "att-x", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { S.pendingFiles = list.filter((x) => x !== a); renderPendingFiles(); } }, "×"))),
+    S.uploading ? h("span", { class: "muted small-text" }, `Uploading ${S.uploading}…`) : "");
+}
+async function uploadFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  for (const f of files) {
+    if ((S.pendingFiles ?? []).length >= 10) { toast("At most 10 attachments per message."); break; }
+    S.uploading = f.name || "pasted image";
+    renderPendingFiles();
+    try {
+      const res = await fetch("/api/attachments", { method: "POST", headers: { "x-cw-token": window.CW.token, "x-filename": encodeURIComponent(f.name || "pasted.png"), "content-type": "application/octet-stream" }, body: f });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      S.pendingFiles = [...(S.pendingFiles ?? []), data];
+    } catch (e) {
+      toast(e.message, 8_000);
+    } finally {
+      S.uploading = null;
+      renderPendingFiles();
+    }
+  }
+  $("cv-msg").focus();
+}
+$("cv-attach").onclick = () => $("cv-file").click();
+$("cv-file").onchange = (e) => { void uploadFiles(e.target.files); e.target.value = ""; };
+$("cv-msg").addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files ?? [])];
+  if (files.length) { e.preventDefault(); void uploadFiles(files); }
+});
+$("cv-composer").addEventListener("dragover", (e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); $("cv-composer").classList.add("drop"); } });
+$("cv-composer").addEventListener("dragleave", () => $("cv-composer").classList.remove("drop"));
+$("cv-composer").addEventListener("drop", (e) => { $("cv-composer").classList.remove("drop"); if (e.dataTransfer?.files?.length) { e.preventDefault(); void uploadFiles(e.dataTransfer.files); } });
 
 // "@" autocomplete: type @ and part of a name, pick with arrows + Enter/Tab, or click.
 function mentionQuery() {
