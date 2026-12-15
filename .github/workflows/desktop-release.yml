@@ -35,11 +35,37 @@ jobs:
       - name: Build installer (no publish)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: npm run desktop:build
-      - name: Build installer and upload to a draft release
+      # electron-builder uploads the exe and blockmap in parallel, and each upload creates the release
+      # if it doesn't exist yet, so 0.2.0 and 0.2.2 each ended up as two drafts. Creating the draft
+      # first means both uploads find it and land in the same release.
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then echo "Release $GITHUB_REF_NAME already exists, uploading into it."
+          else gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$version" --notes ""; fi
+      - name: Build installer and upload to the draft release
         if: startsWith(github.ref, 'refs/tags/v')
         run: npm run desktop:release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check there's one release with the installer, blockmap and latest.yml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | length")
+          if [ "$count" != "1" ]; then echo "Expected 1 release for $GITHUB_REF_NAME, found $count."; exit 1; fi
+          assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
+          echo "$assets"
+          for f in "claudeWrapper-Setup-$version.exe" "claudeWrapper-Setup-$version.exe.blockmap" latest.yml; do
+            grep -qxF "$f" <<<"$assets" || { echo "Missing $f on the release."; exit 1; }
+          done
       - name: Keep the installer for 7 days
         uses: actions/upload-artifact@v4
         with:
