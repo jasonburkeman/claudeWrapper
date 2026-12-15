@@ -77,6 +77,6 @@ test("preload exposes only the five desktop actions", () => {
 
 test("theme IPC only accepts our page and the three known themes", () => {
   const src = readFileSync(new URL("../desktop/main.cjs", import.meta.url), "utf8");
-  assert.match(src, /ipcMain\.on\("cw:theme", \(e, t\) => \{\n\s+if \(!fromOurPage\(e\) \|\| !THEMES\.includes\(t\)\) return;/);
+  assert.match(src, /ipcMain\.on\("cw:theme", \(e, t\) => \{\r?\n\s+if \(!fromOurPage\(e\) \|\| !THEMES\.includes\(t\)\) return;/);
   assert.match(src, /const THEMES = \["light", "dark", "system"\];/);
 });
