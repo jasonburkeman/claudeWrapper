@@ -2,7 +2,7 @@
 // as a child process, shows the same web UI in its own window, and lives in the tray.
 // Nothing here talks to the internet itself; the server keeps all its own checks (127.0.0.1 only,
 // Host header, per-run page token).
-const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain, globalShortcut, Notification } = require("electron");
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain, globalShortcut, Notification, nativeTheme } = require("electron");
 const { fork, spawn } = require("node:child_process");
 const { createRequire } = require("node:module");
 const fs = require("node:fs");
@@ -105,6 +105,17 @@ const desk = createShell({
 });
 const fromOurPage = (e) => serverUrl && e.senderFrame && e.senderFrame.url.startsWith(serverUrl);
 ipcMain.on("cw:notify", (e, p) => { if (fromOurPage(e)) desk.notify(p); });
+// The page's Light / Dark / System pick also drives the Windows title bar and the window's blank
+// background, and is remembered so the next launch opens in the right colour before the page loads.
+const THEMES = ["light", "dark", "system"];
+nativeTheme.themeSource = THEMES.includes(settings.theme) ? settings.theme : "system";
+const windowBg = () => (nativeTheme.shouldUseDarkColors ? "#151513" : "#f7f6f3");
+ipcMain.on("cw:theme", (e, t) => {
+  if (!fromOurPage(e) || !THEMES.includes(t)) return;
+  nativeTheme.themeSource = t;
+  if (win) win.setBackgroundColor(windowBg());
+  if (settings.theme !== t) { settings.theme = t; saveSettings(); }
+});
 
 // ---------- the server ----------
 async function startServer() {
@@ -236,7 +247,7 @@ function createWindow() {
     icon: ICON,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: "#f7f7f9",
+    backgroundColor: windowBg(),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
