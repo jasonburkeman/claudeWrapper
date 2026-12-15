@@ -1,6 +1,6 @@
 {
   "name": "claude-wrapper",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "productName": "claudeWrapper",
   "private": true,
   "description": "Routes Claude sessions across Haiku, Sonnet, Opus and Fable with per-turn effort control",
