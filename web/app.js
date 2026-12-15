@@ -216,7 +216,7 @@ function render() {
 
 // ---------- settings: section list on the left, the picked section on the right ----------
 const SEC_KEY = "cw.settingsSec";
-const SECTIONS = ["model", "project", "billing", "github", "check"];
+const SECTIONS = ["model", "project", "billing", "appearance", "github", "check"];
 function settingsSec() {
   let v = null;
   try { v = localStorage.getItem(SEC_KEY); } catch { /* ignore */ }
@@ -2109,3 +2109,20 @@ applyTurnsPanel();
   try { const v = localStorage.getItem("cw.ccOpen"); if (v !== null) box.open = v === "1"; } catch { /* ignore */ }
   box.addEventListener("toggle", () => { try { localStorage.setItem("cw.ccOpen", box.open ? "1" : "0"); } catch { /* ignore */ } });
 })();
+
+// ---------- theme: ☾/☀ button at the top right flips light and dark; Settings › Appearance adds System ----------
+function renderTheme() {
+  const T = window.CWTheme;
+  if (!T) return;
+  const pref = T.pref(), cur = T.effective(), next = cur === "dark" ? "light" : "dark";
+  const btn = $("theme-btn");
+  btn.textContent = cur === "dark" ? "☀" : "☾";
+  const tip = `Switch to ${next} theme. Settings › Appearance has Light, Dark and System`;
+  btn.title = tip;
+  btn.setAttribute("aria-label", `Switch to ${next} theme`);
+  document.querySelectorAll("#theme-choice [data-theme-pick]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.themePick === pref)));
+}
+$("theme-btn").onclick = () => { const T = window.CWTheme; if (T) T.set(T.effective() === "dark" ? "light" : "dark"); };
+document.querySelectorAll("#theme-choice [data-theme-pick]").forEach((b) => { b.onclick = () => window.CWTheme && window.CWTheme.set(b.dataset.themePick); });
+document.addEventListener("cw:theme", renderTheme);
+renderTheme();

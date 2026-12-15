@@ -6,6 +6,22 @@
   <title>claudeWrapper</title>
   <link rel="stylesheet" href="/style.css">
   <script>window.CW = { token: "__CW_TOKEN__", mode: "__CW_MODE__" };</script>
+  <script>
+    // Theme: runs before the page paints so there is no light flash. Choice is "light", "dark" or "system" (default).
+    (function () {
+      var KEY = "cw.theme", mq = window.matchMedia ? matchMedia("(prefers-color-scheme: dark)") : null;
+      function pref() { var v; try { v = localStorage.getItem(KEY); } catch (e) { v = null; } return v === "light" || v === "dark" ? v : "system"; }
+      function effective(p) { return p === "system" ? (mq && mq.matches ? "dark" : "light") : p; }
+      function apply() { var p = pref(), e = effective(p); document.documentElement.setAttribute("data-theme", e);
+        try { if (window.cwDesktop && cwDesktop.setTheme) cwDesktop.setTheme(p); } catch (x) { /* older desktop app */ }
+        document.dispatchEvent(new CustomEvent("cw:theme", { detail: { pref: p, theme: e } })); }
+      function set(p) { try { if (p === "system") localStorage.removeItem(KEY); else localStorage.setItem(KEY, p); } catch (x) { /* private window: this tab only */ } apply(); }
+      if (mq) { var on = function () { if (pref() === "system") apply(); }; if (mq.addEventListener) mq.addEventListener("change", on); else if (mq.addListener) mq.addListener(on); }
+      window.addEventListener("storage", function (ev) { if (ev.key === KEY) apply(); });
+      window.CWTheme = { pref: pref, effective: function () { return effective(pref()); }, set: set };
+      apply();
+    })();
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -44,6 +60,7 @@
       <span id="account-email" class="muted small-text"></span>
       <a id="sign-out" class="btn" href="/cdn-cgi/access/logout" title="Sign out of the dashboard (Cloudflare Access). Opening the address again asks you to sign in.">Sign out</a>
     </span>
+    <button id="theme-btn" class="btn theme-btn" type="button" aria-label="Switch to dark theme" title="Switch to dark theme. Settings › Appearance has Light, Dark and System">☾</button>
   </header>
   <div id="auth-banner" class="auth-banner hidden" role="alert"></div>
 
@@ -194,6 +211,7 @@
             <button type="button" class="sn-item" data-sec="model"><span class="sn-ico" aria-hidden="true">◇</span>Model &amp; effort</button>
             <button type="button" class="sn-item" data-sec="project"><span class="sn-ico" aria-hidden="true">▤</span>Project</button>
             <button type="button" class="sn-item" data-sec="billing"><span class="sn-ico" aria-hidden="true">$</span>Billing &amp; usage</button>
+            <button type="button" class="sn-item" data-sec="appearance"><span class="sn-ico" aria-hidden="true">☾</span>Appearance</button>
             <div class="sn-group muted small-text">Access</div>
             <button type="button" class="sn-item" data-sec="github"><span class="sn-ico" aria-hidden="true">⎇</span>GitHub &amp; repos</button>
             <button type="button" class="sn-item" data-sec="check"><span class="sn-ico" aria-hidden="true">✓</span>Connection check</button>
@@ -269,6 +287,15 @@
               <div id="hosted-box" class="hidden">
                 <h3 class="set-h3">Hosted dashboard</h3>
                 <p id="hosted-note" class="hosted-note muted small-text"></p>
+              </div>
+            </section>
+            <section class="set-pane" data-pane="appearance">
+              <h2 class="set-title">Appearance</h2>
+              <p class="muted small-text set-sub">System follows your computer or phone. The ☾/☀ button at the top right flips between light and dark. Saved on this device.</p>
+              <div class="theme-choice" id="theme-choice" role="radiogroup" aria-label="Theme">
+                <button type="button" role="radio" data-theme-pick="light">Light</button>
+                <button type="button" role="radio" data-theme-pick="dark">Dark</button>
+                <button type="button" role="radio" data-theme-pick="system">System</button>
               </div>
             </section>
             <section class="set-pane" data-pane="check">

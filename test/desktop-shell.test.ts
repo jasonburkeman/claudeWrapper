@@ -66,9 +66,17 @@ test("notifications: shown only when the window isn't in front; click opens that
   assert.equal(shell.notify({ title: "again" }), false);
 });
 
-test("preload exposes only the four desktop actions", () => {
+test("preload exposes only the five desktop actions", () => {
   const src = readFileSync(new URL("../desktop/preload.cjs", import.meta.url), "utf8");
   const keys = [...src.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]);
-  assert.deepEqual(keys, ["signIn", "notify", "onFocusComposer", "onOpenSession"]);
+  assert.deepEqual(keys, ["signIn", "setTheme", "notify", "onFocusComposer", "onOpenSession"]);
+  // setTheme only ever sends one of the three known values.
+  assert.match(src, /\["light", "dark", "system"\]\.includes\(t\) \? t : "system"/);
   assert.doesNotMatch(src, /require\("(fs|child_process|node:)/);
+});
+
+test("theme IPC only accepts our page and the three known themes", () => {
+  const src = readFileSync(new URL("../desktop/main.cjs", import.meta.url), "utf8");
+  assert.match(src, /ipcMain\.on\("cw:theme", \(e, t\) => \{\n\s+if \(!fromOurPage\(e\) \|\| !THEMES\.includes\(t\)\) return;/);
+  assert.match(src, /const THEMES = \["light", "dark", "system"\];/);
 });
