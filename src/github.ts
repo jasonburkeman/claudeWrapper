@@ -9,22 +9,18 @@
 //  - Never written into a git remote URL or .git/config: clone passes it as a one-shot HTTP header
 //    through GIT_CONFIG_* environment variables (git 2.31+), so it isn't in the command line either.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
 import { HttpError } from "./manager.js";
+import type { ConnectorStatus, RemoteRepo, RepoProvider } from "./repos.js";
+import { SecretStore, defaultSecretsPath } from "./secrets.js";
 
-export interface GitHubRepo {
-  fullName: string;
-  name: string;
-  owner: string;
-  private: boolean;
-  description: string | null;
-  defaultBranch: string;
-  updatedAt: string;
-  cloneUrl: string;
-}
+export { defaultSecretsPath };
+export type { ConnectorStatus };
+
+export type GitHubRepo = RemoteRepo;
 
 /** A branch pushed by something other than this dashboard (Claude Code on the web, a PC, a person). */
 export interface OtherBranch {
@@ -46,18 +42,6 @@ export interface RepoActivity {
   prsKnown: boolean;
 }
 
-export interface ConnectorStatus {
-  id: "github";
-  connected: boolean;
-  login: string | null;
-  tokenHint: string | null;
-  savedAt: string | null;
-}
-
-interface Secrets {
-  github?: { token: string; login: string; savedAt: string };
-}
-
 export type FetchFn = (url: string, init?: { headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers: { get(name: string): string | null } }>;
 export type GitRunner = (args: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number; stderr: string }>;
 
@@ -66,10 +50,6 @@ const AUTH_FAIL = /not found|could not read Username|Authentication failed|403|4
 const spread = (c: { args: string[]; env: NodeJS.ProcessEnv }): [string[], NodeJS.ProcessEnv] => [c.args, c.env];
 const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
 const OWNER_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
-
-export function defaultSecretsPath(): string {
-  return join(homedir(), ".claudewrapper", "secrets.json");
-}
 
 /** Where cloned repos go unless the user picks another folder. */
 export function defaultCloneDir(): string {
@@ -80,12 +60,16 @@ export function maskToken(token: string): string {
   return token.length <= 12 ? "••••" : `${token.slice(0, 4)}…${token.slice(-4)}`;
 }
 
-export class GitHubConnector {
+export class GitHubConnector implements RepoProvider {
+  readonly id = "github" as const;
+  private readonly store: SecretStore;
   constructor(
-    private readonly secretsPath: string | null,
+    secrets: string | null | SecretStore,
     private readonly fetchFn: FetchFn = fetch as unknown as FetchFn,
     private readonly git: GitRunner = runGit,
-  ) {}
+  ) {
+    this.store = secrets instanceof SecretStore ? secrets : new SecretStore(secrets);
+  }
 
   status(): ConnectorStatus {
     const g = this.read().github;
@@ -101,16 +85,12 @@ export class GitHubConnector {
     if (!res.ok) throw new HttpError(502, `GitHub answered ${res.status}`);
     const user = (await res.json()) as { login?: string };
     if (!user.login) throw new HttpError(502, "GitHub didn't return a user");
-    const s = this.read();
-    s.github = { token: t, login: user.login, savedAt: new Date().toISOString() };
-    this.write(s);
+    this.store.update((s) => { s.github = { token: t, login: user.login!, savedAt: new Date().toISOString() }; });
     return this.status();
   }
 
   disconnect(): ConnectorStatus {
-    const s = this.read();
-    delete s.github;
-    this.write(s);
+    this.store.update((s) => { delete s.github; });
     return this.status();
   }
 
@@ -127,7 +107,7 @@ export class GitHubConnector {
       for (const r of batch) {
         const owner = (r.owner as { login?: string } | undefined)?.login ?? "";
         out.push({
-          fullName: String(r.full_name), name: String(r.name), owner, private: Boolean(r.private),
+          provider: "github", webUrl: `https://github.com/${String(r.full_name)}`, fullName: String(r.full_name), name: String(r.name), owner, private: Boolean(r.private),
           description: (r.description as string | null) ?? null, defaultBranch: String(r.default_branch ?? "main"),
           updatedAt: String(r.pushed_at ?? r.updated_at ?? ""), cloneUrl: `https://github.com/${String(r.full_name)}.git`,
         });
@@ -253,18 +233,8 @@ export class GitHubConnector {
     return { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "claudewrapper" };
   }
 
-  private memory: Secrets = {};
-  private read(): Secrets {
-    if (!this.secretsPath) return this.memory;
-    try { return JSON.parse(readFileSync(this.secretsPath, "utf8")) as Secrets; } catch { return {}; }
-  }
-  private write(s: Secrets): void {
-    if (!this.secretsPath) { this.memory = s; return; }
-    mkdirSync(dirname(this.secretsPath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.secretsPath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600 });
-    renameSync(tmp, this.secretsPath);
-    try { chmodSync(this.secretsPath, 0o600); } catch { /* Windows: per-user profile ACL applies */ }
+  private read() {
+    return this.store.read();
   }
 }
 
@@ -310,7 +280,7 @@ export function cloneCommand(fullName: string, target: string, token: string | n
   return { args: ["clone", "--", `https://github.com/${fullName}.git`, target], env };
 }
 
-function redact(text: string, token: string | null): string {
+export function redact(text: string, token: string | null): string {
   let t = text;
   if (token) {
     t = t.split(token).join("***");
@@ -319,7 +289,7 @@ function redact(text: string, token: string | null): string {
   return t;
 }
 
-function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stderr: string }> {
+export function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stderr: string }> {
   return new Promise((done) => {
     execFile("git", args, { env, windowsHide: true, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
       if (err && (err as NodeJS.ErrnoException).code === "ENOENT") return done({ code: 127, stderr: "git is not installed or not on PATH (install Git for Windows)" });
@@ -387,7 +357,7 @@ export class DemoGitHub extends GitHubConnector {
       ["demo-user/payments-api", false, "Payments service"], ["demo-user/marketing-site", false, "Public site"],
       ["demo-org/inventory-service", true, "Inventory and orders"], ["demo-user/dotfiles", false, null],
     ].map(([fullName, priv, description], i) => ({
-      fullName: fullName as string, name: (fullName as string).split("/")[1]!, owner: (fullName as string).split("/")[0]!,
+      provider: "github" as const, webUrl: `https://github.com/${fullName}`, fullName: fullName as string, name: (fullName as string).split("/")[1]!, owner: (fullName as string).split("/")[0]!,
       private: priv as boolean, description: description as string | null, defaultBranch: "main",
       updatedAt: new Date(now - i * 86_400_000).toISOString(), cloneUrl: `https://github.com/${fullName}.git`,
     }));

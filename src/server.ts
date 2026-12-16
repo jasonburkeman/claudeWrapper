@@ -22,6 +22,8 @@ import { paidLedgerPath } from "./agent/cli.js";
 import { OpenRouterAgentModel, readOpenRouterKey, type ChatModel } from "./agent/model.js";
 import { DEFAULT_CAPS, FileLedger, MemoryLedger, MoneyGuard } from "./agent/money.js";
 import { DemoGitHub, GitHubConnector, ManagedGitHub, defaultCloneDir, defaultSecretsPath, parseRepo } from "./github.js";
+import { DemoGitLab, GitLabConnector, normalizeBaseUrl } from "./gitlab.js";
+import type { RemoteRepo } from "./repos.js";
 import { insideWorkspace, pushWork, recapFromMessages, resumeWorkBranch, type HostedConfig } from "./hosted.js";
 import { demoDiscovered, demoReport, pathKey, scanClaudeCode, type DiscoveredProject, type ScanResult } from "./discover.js";
 import { demoTranscript, readTranscript, type ReadTranscript } from "./transcript.js";
@@ -42,6 +44,8 @@ export interface ServerOptions {
   auth?: () => Promise<AuthInfo>;
   /** GitHub connector (tests). Default: demo sample data in demo mode, else the local secrets file. */
   github?: GitHubConnector;
+  /** GitLab connector (tests). Default: demo sample data in demo mode, none on hosted, else the local secrets file. */
+  gitlab?: GitLabConnector | null;
   /** Override the Cowork scan (tests). Default: the desktop app's folders on this computer. */
   cowork?: () => CoworkSession[];
   /** Read a Claude Code session's conversation (tests). Default: its file on this computer. */
@@ -57,6 +61,8 @@ export interface ServerOptions {
 export async function startServer(opts: ServerOptions): Promise<{ url: string; close: () => Promise<void>; manager: SessionManager; token: string }> {
   const hosted = opts.hosted ?? null;
   const github = opts.github ?? (hosted ? new ManagedGitHub() : opts.demo ? new DemoGitHub() : new GitHubConnector(opts.storePath ? defaultSecretsPath() : null));
+  // Hosted: the Worker only injects a GitHub token, so GitLab is a PC-only connector.
+  const gitlab = opts.gitlab !== undefined ? opts.gitlab : hosted ? null : opts.demo ? new DemoGitLab() : new GitLabConnector(opts.storePath ? defaultSecretsPath() : null);
   if (hosted) mkdirSync(hosted.workspace, { recursive: true });
   // Read the OpenRouter key once and take it out of the environment, so Claude Code (and its Bash tool) never sees it.
   const orKey = process.env.OPENROUTER_API_KEY;
@@ -147,7 +153,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   const BRANCH_TTL_MS = 3 * 60_000;
   // Work outside the dashboard: GitHub branches (everywhere), plus Claude Code and Cowork sessions on
   // this computer (local) or as last sent by `cw sync` from the PC (hosted). See src/outside.ts.
-  let accountCache: { at: number; repos: AccountRepo[] } | null = null;
+  let accountCache: { at: number; repos: AccountRepo[]; error: string | null; gitlab: AccountRepo[]; gitlabError: string | null } | null = null;
   let outsideGhCache: { at: number; items: OutsideItem[]; errors: { projectId: string; error: string }[]; prsKnown: boolean } | null = null;
   const outside = async (fresh: boolean) => {
     const projects = manager.listProjects();
@@ -332,11 +338,19 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
 
     // Connectors. The GitHub token goes in once and never comes back out: only a masked hint does.
     if (req.method === "GET" && path === "/api/connectors") {
-      return send(res, 200, { github: github.status(), defaultCloneDir: hosted ? hosted.workspace : defaultCloneDir(), hosted: Boolean(hosted) });
+      return send(res, 200, { github: github.status(), gitlab: gitlab?.status() ?? null, defaultCloneDir: hosted ? hosted.workspace : defaultCloneDir(), hosted: Boolean(hosted) });
+    }
+    if (path === "/api/connectors/gitlab" && gitlab) {
+      if (req.method === "POST") { const st = await gitlab.connect(str(body.token), str(body.baseUrl) || undefined); accountCache = null; return send(res, 200, st); }
+      if (req.method === "DELETE") { accountCache = null; return send(res, 200, gitlab.disconnect()); }
+    }
+    if (req.method === "GET" && path === "/api/connectors/gitlab/repos") {
+      if (!gitlab) throw new HttpError(400, "GitLab isn't available on the hosted dashboard");
+      return send(res, 200, { repos: await gitlab.repos() });
     }
     if (path === "/api/connectors/github") {
-      if (req.method === "POST") return send(res, 200, await github.connect(str(body.token)));
-      if (req.method === "DELETE") return send(res, 200, github.disconnect());
+      if (req.method === "POST") { const st = await github.connect(str(body.token)); accountCache = null; return send(res, 200, st); }
+      if (req.method === "DELETE") { accountCache = null; return send(res, 200, github.disconnect()); }
     }
     if (req.method === "GET" && path === "/api/connectors/github/repos") {
       return send(res, 200, { repos: await github.repos() });
@@ -347,23 +361,42 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     // or cloud sessions, so GitHub is where that work is reachable. Read-only.
     if (req.method === "GET" && path === "/api/account-repos") {
       const st = github.status();
+      const gl = gitlab?.status() ?? null;
       const cloneDir = hosted ? hosted.workspace : defaultCloneDir();
-      if (!st.connected) return send(res, 200, { connected: false, login: null, defaultCloneDir: cloneDir, repos: [] });
       if (!accountCache || Date.now() - accountCache.at > ACCOUNT_TTL_MS || url.searchParams.get("refresh")) {
-        accountCache = { at: Date.now(), repos: await accountRepos(github) };
+        // One failing side doesn't hide the other: each reports its own error.
+        const [ghR, glR] = await Promise.all([
+          st.connected ? accountRepos(github).then((repos) => ({ repos, error: null }), (e) => ({ repos: [] as AccountRepo[], error: errText(e) })) : { repos: [] as AccountRepo[], error: null },
+          gitlab && gl?.connected ? gitlab.repos().then((rs) => ({ repos: rs.map(toAccountRepo), error: null }), (e) => ({ repos: [] as AccountRepo[], error: errText(e) })) : { repos: [] as AccountRepo[], error: null },
+        ]);
+        accountCache = { at: Date.now(), repos: ghR.repos, error: ghR.error, gitlab: glR.repos, gitlabError: glR.error };
       }
-      const added = new Set(manager.listProjects().map((p) => (p.repo ?? "").toLowerCase()).filter(Boolean));
-      return send(res, 200, { connected: true, login: st.login, defaultCloneDir: cloneDir,
-        repos: accountCache.repos.filter((r) => !added.has(r.fullName.toLowerCase())) });
+      const projects = manager.listProjects();
+      const added = new Set(projects.map((p) => (p.repo ?? "").toLowerCase()).filter(Boolean));
+      const addedGl = new Set(projects.map((p) => (p.remote?.url ?? "").toLowerCase()).filter(Boolean));
+      return send(res, 200, {
+        connected: st.connected, login: st.login, defaultCloneDir: cloneDir, error: accountCache.error,
+        repos: st.connected ? accountCache.repos.filter((r) => !added.has(r.fullName.toLowerCase())) : [],
+        gitlab: gitlab ? { connected: Boolean(gl?.connected), login: gl?.login ?? null, baseUrl: gl?.baseUrl ?? null, error: accountCache.gitlabError,
+          repos: gl?.connected ? accountCache.gitlab.filter((r) => !addedGl.has((r.webUrl ?? "").toLowerCase())) : [] } : null,
+      });
     }
     // POST /api/clone {repo, parentDir, folderName?, name?} : clone, then add as a project
     if (req.method === "POST" && path === "/api/clone") {
       const parentDir = hosted ? (str(body.parentDir) || hosted.workspace) : str(body.parentDir);
       if (hosted && !insideWorkspace(hosted.workspace, parentDir)) throw new HttpError(400, `On the hosted dashboard repos are cloned into ${hosted.workspace}`);
+      const provider = cloneProvider(str(body.repo), str(body.provider), gitlab);
+      if (provider === "gitlab") {
+        const r = await gitlab!.clone(str(body.repo), parentDir, str(body.folderName) || undefined);
+        const imp = manager.importProject(r.path, str(body.name) || undefined);
+        manager.setProjectRemote(imp.project.id, { provider: "gitlab", url: `${gitlab!.baseUrl()}/${r.fullName}` });
+        accountCache = null;
+        return send(res, 201, { ...imp, clonedTo: r.path, fullName: r.fullName, provider });
+      }
       const r = await github.clone(str(body.repo), parentDir, str(body.folderName) || undefined);
       const imp = manager.importProject(r.path, str(body.name) || undefined);
       manager.setProjectRepo(imp.project.id, parseRepo(r.fullName));
-      return send(res, 201, { ...imp, clonedTo: r.path, fullName: r.fullName });
+      return send(res, 201, { ...imp, clonedTo: r.path, fullName: r.fullName, provider });
     }
 
     // GET /api/state
@@ -620,12 +653,44 @@ const ACCOUNT_TTL_MS = 5 * 60_000;
 export const CLAUDE_CHECK_LIMIT = 20;
 
 export interface AccountRepo {
+  provider?: "github" | "gitlab";
+  webUrl?: string;
   fullName: string;
   description: string | null;
   private: boolean;
   updatedAt: string;
   /** claude/ branches (Claude Code on the web); null when not checked or GitHub wouldn't say. */
   claudeBranches: number | null;
+}
+
+function toAccountRepo(r: RemoteRepo): AccountRepo {
+  return { provider: r.provider, webUrl: r.webUrl, fullName: r.fullName, description: r.description, private: r.private, updatedAt: r.updatedAt, claudeBranches: null };
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Which connector clones this input. An explicit provider wins. Otherwise a GitLab address (gitlab.com,
+ * or the connected GitLab server) goes to GitLab, and everything else, including a bare owner/name, to
+ * GitHub as before. Each connector still validates the input itself.
+ */
+export function cloneProvider(input: string, provider: string, gitlab: GitLabConnector | null): "github" | "gitlab" {
+  if (provider === "gitlab") {
+    if (!gitlab) throw new HttpError(400, "GitLab isn't available on the hosted dashboard");
+    return "gitlab";
+  }
+  if (provider === "github" || !gitlab) return "github";
+  const s = input.trim();
+  const m = /^(?:https?:\/\/)?([^/\s]+)\//i.exec(s);
+  const host = (m?.[1] ?? "").toLowerCase().replace(/^www\./, "");
+  if (!host || !host.includes(".")) return "github";
+  if (host === "github.com") return "github";
+  let glHost = "gitlab.com";
+  try { glHost = new URL(normalizeBaseUrl(gitlab.baseUrl())).host.toLowerCase(); } catch { /* default */ }
+  if (host === "gitlab.com" || host === glHost) return "gitlab";
+  throw new HttpError(400, `${host} isn't GitHub or your GitLab server (${glHost}). For a self-managed GitLab, connect it with its address in Settings › GitHub, GitLab & repos first.`);
 }
 
 /** The GitHub repos for the picker: newest push first, with claude/ branch counts for the newest few. */

@@ -68,6 +68,8 @@ export interface Project {
   createdAt: string;
   /** GitHub repo (owner/name) this folder was cloned from. Hosted mode clones it again after a restart. */
   repo?: string | null;
+  /** GitLab project this folder was cloned from (its web address). GitHub ones use repo. */
+  remote?: { provider: "gitlab"; url: string } | null;
   /** What Auto has learned from your manual switches and pushback in this project. */
   learned?: Learned;
   /** Which Claude model passed or failed which kind of task here (src/outcomes.ts). */
@@ -541,6 +543,14 @@ export class SessionManager extends EventEmitter {
   setProjectRepo(id: string, fullName: string | null): Project {
     const p = this.project(id);
     p.repo = fullName;
+    this.changed();
+    return p;
+  }
+
+  /** Remember which GitLab project a folder came from, so the picker stops offering it. */
+  setProjectRemote(id: string, remote: NonNullable<Project["remote"]> | null): Project {
+    const p = this.project(id);
+    p.remote = remote;
     this.changed();
     return p;
   }
