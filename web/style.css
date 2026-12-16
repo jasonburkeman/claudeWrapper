@@ -660,3 +660,6 @@ dialog.cmp { width: min(1200px, 96vw); max-height: 92vh; padding: 14px 18px; }
 .cmp-col { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .cmp-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; font-size: 14px; line-height: 1.45; }
 .cmp-col .btn { align-self: flex-start; }
+
+/* claude.ai import: one checkbox per project */
+.check-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
