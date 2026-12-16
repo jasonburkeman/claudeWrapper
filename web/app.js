@@ -2,7 +2,7 @@
 // All dynamic text goes through textContent (via h()) so model output can't inject HTML.
 
 const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
-const S = { state: null, projectId: null, sessionId: null, session: null, view: initialView(), feed: [], chatSessions: {}, preview: null, cc: {}, found: null, pickerFocus: 0 };
+const S = { state: null, projectId: null, sessionId: null, session: null, view: initialView(), feed: [], chatSessions: {}, preview: null, cc: {}, found: null, account: null, pickerFocus: 0 };
 const LAST_KEY = "cw.lastProjectId";
 // Always open at the top of the page; the browser would otherwise restore the old scroll position on reload.
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
@@ -331,6 +331,7 @@ function cloneDialog(repo, defaultDir) {
       toast("Cloning…");
       const r = await api("POST", "/api/clone", { repo, parentDir: parent.value.trim(), folderName: folder.value.trim() });
       await refresh();
+      S.account = null; // it's a project now; re-list without it
       chooseProject(r.project.id);
       S.view = "sessions";
       render();
@@ -364,18 +365,42 @@ async function loadFound(force) {
   renderPickerList();
 }
 
+// GitHub repos that aren't projects yet. claude.ai has no API for a personal login's projects or
+// cloud sessions, so the cloud work done with your Claude login shows up here, through GitHub.
+async function loadAccount(force) {
+  if (window.CW.mode === "hosted") return;
+  if (S.account && !force) return;
+  S.account = { loading: true, repos: [] };
+  renderPickerList();
+  try {
+    const r = await api("GET", `/api/account-repos${force ? "?refresh=1" : ""}`);
+    S.account = { loading: false, ...r };
+  } catch (e) {
+    S.account = { loading: false, connected: true, repos: [], error: e.message };
+  }
+  renderPickerList();
+}
+
 function pickerItems() {
   const q = $("picker-search").value.trim().toLowerCase();
   const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
   const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
   const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false, sources: f.sources ?? [] }));
-  return { added, notAdded };
+  // A repo whose name matches a folder already listed is probably cloned there: list it last.
+  const base = (p) => (p || "").split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() ?? "";
+  const local = new Set([...S.state.projects.map((p) => base(p.path)), ...(S.found?.projects ?? []).map((f) => base(f.path))]);
+  const repos = (S.account?.repos ?? []).filter((r) => match(r.fullName, r.description || ""))
+    .map((r) => ({ kind: "repo", name: r.fullName, path: r.description || "GitHub repo", fullName: r.fullName, claude: r.claudeBranches, updatedAt: r.updatedAt, local: local.has(r.fullName.split("/")[1].toLowerCase()) }));
+  // With no search, keep the list short: repos with Claude cloud work, then the most recent others.
+  const rank = (r) => (r.local ? 2 : r.claude ? 0 : 1);
+  const shown = q ? repos.slice(0, 30) : [...repos].sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+  return { added, notAdded, repos: shown, reposTotal: repos.length };
 }
 
 function renderPickerList() {
   if ($("picker-panel").classList.contains("hidden")) return;
-  const { added, notAdded } = pickerItems();
-  const all = [...added, ...notAdded];
+  const { added, notAdded, repos, reposTotal } = pickerItems();
+  const all = [...added, ...notAdded, ...repos];
   S.pickerFocus = Math.min(S.pickerFocus, Math.max(all.length - 1, 0));
   const ul = $("picker-list");
   ul.replaceChildren();
@@ -390,7 +415,9 @@ function renderPickerList() {
       h("div", { class: "p-main" }, h("div", {}, it.name), h("div", { class: "p-path" }, it.path || "no folder")),
       it.kind === "added"
         ? h("span", { class: "tag" }, `${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
-        : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
+        : it.kind === "repo"
+          ? h("span", { class: `tag ${it.claude && !it.local ? "new" : ""}` }, it.local ? "clone · same name as a folder above" : it.claude ? `clone · ${it.claude} Claude cloud branch${it.claude === 1 ? "" : "es"}` : `clone · pushed ${ago(Date.parse(it.updatedAt))}`)
+          : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
     );
   };
   ul.append(h("li", { class: "group" }, "Your projects"));
@@ -410,6 +437,14 @@ function renderPickerList() {
   else ul.append(h("li", { class: "group" }, "Nothing else found"));
   const rep = S.found?.report;
   if (rep && !S.found.loading) ul.append(h("li", { class: "group" }, `${rep.foldersFound} folder${rep.foldersFound === 1 ? "" : "s"} and ${rep.sessionsFound} session${rep.sessionsFound === 1 ? "" : "s"} found · see Scan details`));
+  ul.append(h("li", { class: "group" }, "From your GitHub (incl. Claude Code on the web)"));
+  if (!S.account || S.account.loading) ul.append(h("li", { class: "group" }, "Loading repos…"));
+  else if (S.account.error) ul.append(h("li", { class: "group" }, `Couldn't list repos: ${S.account.error}`));
+  else if (!S.account.connected) ul.append(h("li", { class: "group" }, h("button", { class: "btn small", onclick: () => { closePicker(); openSettings("github"); } }, "Connect GitHub to list your repos")));
+  else if (repos.length) {
+    repos.forEach((it) => ul.append(opt(it)));
+    if (reposTotal > repos.length) ul.append(h("li", { class: "group" }, `${reposTotal - repos.length} more · type to search`));
+  } else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "All your repos are already projects"));
 }
 
 function foundTag(it) {
@@ -433,6 +468,7 @@ function addAll(items) {
 }
 
 function pick(it) {
+  if (it.kind === "repo") { closePicker(); return cloneDialog(it.fullName, S.account?.defaultCloneDir || ""); }
   guard(async () => {
     if (it.kind === "added") return chooseProject(it.id);
     if (it.exists === false && window.CW.mode !== "demo") throw new Error(`${it.path} no longer exists on this computer, so it can't be added.`);
@@ -453,6 +489,7 @@ function openPicker() {
   renderPickerList();
   $("picker-search").focus();
   loadFound(false);
+  loadAccount(false);
 }
 function closePicker() {
   $("picker-panel").classList.add("hidden");
@@ -464,14 +501,14 @@ $("picker-panel").onclick = (e) => e.stopPropagation();
 document.addEventListener("click", closePicker);
 $("picker-search").addEventListener("input", () => { S.pickerFocus = 0; renderPickerList(); });
 $("picker-search").addEventListener("keydown", (e) => {
-  const { added, notAdded } = pickerItems();
-  const all = [...added, ...notAdded];
+  const { added, notAdded, repos } = pickerItems();
+  const all = [...added, ...notAdded, ...repos];
   if (e.key === "ArrowDown") { e.preventDefault(); S.pickerFocus = Math.min(S.pickerFocus + 1, all.length - 1); renderPickerList(); }
   else if (e.key === "ArrowUp") { e.preventDefault(); S.pickerFocus = Math.max(S.pickerFocus - 1, 0); renderPickerList(); }
   else if (e.key === "Enter") { e.preventDefault(); if (all[S.pickerFocus]) pick(all[S.pickerFocus]); }
   else if (e.key === "Escape") { closePicker(); $("picker-btn").focus(); }
 });
-$("picker-rescan").onclick = () => loadFound(true);
+$("picker-rescan").onclick = () => { loadFound(true); loadAccount(true); };
 $("picker-details").onclick = () => guard(async () => {
   closePicker();
   if (!S.found?.report) await loadFound(true);

@@ -145,6 +145,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
   const BRANCH_TTL_MS = 3 * 60_000;
   // Work outside the dashboard: GitHub branches (everywhere), plus Claude Code and Cowork sessions on
   // this computer (local) or as last sent by `cw sync` from the PC (hosted). See src/outside.ts.
+  let accountCache: { at: number; repos: AccountRepo[] } | null = null;
   let outsideGhCache: { at: number; items: OutsideItem[]; errors: { projectId: string; error: string }[]; prsKnown: boolean } | null = null;
   const outside = async (fresh: boolean) => {
     const projects = manager.listProjects();
@@ -316,6 +317,21 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     }
     if (req.method === "GET" && path === "/api/connectors/github/repos") {
       return send(res, 200, { repos: await github.repos() });
+    }
+    // GET /api/account-repos[?refresh=1] : repos the GitHub connection can see that aren't projects
+    // yet, for the project picker. The most recently pushed ones are checked for claude/ branches
+    // (cloud work from Claude Code on the web). claude.ai has no API for a personal login's projects
+    // or cloud sessions, so GitHub is where that work is reachable. Read-only.
+    if (req.method === "GET" && path === "/api/account-repos") {
+      const st = github.status();
+      const cloneDir = hosted ? hosted.workspace : defaultCloneDir();
+      if (!st.connected) return send(res, 200, { connected: false, login: null, defaultCloneDir: cloneDir, repos: [] });
+      if (!accountCache || Date.now() - accountCache.at > ACCOUNT_TTL_MS || url.searchParams.get("refresh")) {
+        accountCache = { at: Date.now(), repos: await accountRepos(github) };
+      }
+      const added = new Set(manager.listProjects().map((p) => (p.repo ?? "").toLowerCase()).filter(Boolean));
+      return send(res, 200, { connected: true, login: st.login, defaultCloneDir: cloneDir,
+        repos: accountCache.repos.filter((r) => !added.has(r.fullName.toLowerCase())) });
     }
     // POST /api/clone {repo, parentDir, folderName?, name?} : clone, then add as a project
     if (req.method === "POST" && path === "/api/clone") {
@@ -555,6 +571,31 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       await new Promise<void>((r) => server.close(() => r()));
     },
   };
+}
+
+const ACCOUNT_TTL_MS = 5 * 60_000;
+/** How many of the most recently pushed repos get a claude/ branch check (one GitHub call each). */
+export const CLAUDE_CHECK_LIMIT = 20;
+
+export interface AccountRepo {
+  fullName: string;
+  description: string | null;
+  private: boolean;
+  updatedAt: string;
+  /** claude/ branches (Claude Code on the web); null when not checked or GitHub wouldn't say. */
+  claudeBranches: number | null;
+}
+
+/** The GitHub repos for the picker: newest push first, with claude/ branch counts for the newest few. */
+export async function accountRepos(github: GitHubConnector, checkLimit = CLAUDE_CHECK_LIMIT): Promise<AccountRepo[]> {
+  const repos = (await github.repos()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const out: AccountRepo[] = repos.map((r) => ({ fullName: r.fullName, description: r.description, private: r.private, updatedAt: r.updatedAt, claudeBranches: null }));
+  for (let i = 0; i < Math.min(checkLimit, out.length); i += 5) {
+    await Promise.all(out.slice(i, Math.min(i + 5, checkLimit)).map(async (r) => {
+      try { r.claudeBranches = await github.claudeBranchCount(r.fullName); } catch { r.claudeBranches = null; }
+    }));
+  }
+  return out;
 }
 
 function send(res: ServerResponse, status: number, data: unknown): void {

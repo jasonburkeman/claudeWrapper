@@ -187,6 +187,15 @@ export class GitHubConnector {
     return { repo: fullName, defaultBranch, branches, prsKnown: pulls !== null };
   }
 
+  /**
+   * How many claude/ branches the repo has: those come from Claude Code on the web and project
+   * threads, i.e. cloud work done with your Claude login. One cheap call; null when GitHub won't say.
+   */
+  async claudeBranchCount(repo: string): Promise<number | null> {
+    const refs = (await this.repoGetter(parseRepo(repo))("/git/matching-refs/heads/claude/", false)) as unknown[] | null;
+    return Array.isArray(refs) ? refs.length : null;
+  }
+
   /** GET a path under /repos/<fullName>. required: throw a clear error instead of returning null. */
   private repoGetter(fullName: string): (path: string, required: boolean) => Promise<unknown> {
     const token = this.token();
@@ -382,6 +391,9 @@ export class DemoGitHub extends GitHubConnector {
       private: priv as boolean, description: description as string | null, defaultBranch: "main",
       updatedAt: new Date(now - i * 86_400_000).toISOString(), cloneUrl: `https://github.com/${fullName}.git`,
     }));
+  }
+  override async claudeBranchCount(repo: string): Promise<number | null> {
+    return parseRepo(repo) === "demo-user/payments-api" ? 2 : 0;
   }
   /** Sample: one Claude Code on the web branch with a PR, one pushed from a PC. */
   override async otherBranches(repo: string): Promise<RepoActivity> {
