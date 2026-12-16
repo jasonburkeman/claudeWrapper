@@ -2,7 +2,7 @@
 // All dynamic text goes through textContent (via h()) so model output can't inject HTML.
 
 const TIERS = ["Haiku", "Sonnet", "Opus", "Fable"];
-const S = { state: null, projectId: null, sessionId: null, session: null, view: initialView(), feed: [], chatSessions: {}, preview: null, cc: {}, found: null, pickerFocus: 0 };
+const S = { state: null, projectId: null, sessionId: null, session: null, view: initialView(), feed: [], chatSessions: {}, preview: null, cc: {}, found: null, account: null, pickerFocus: 0 };
 const LAST_KEY = "cw.lastProjectId";
 // Always open at the top of the page; the browser would otherwise restore the old scroll position on reload.
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
@@ -186,7 +186,7 @@ function render() {
   const hn = $("hosted-note");
   $("hosted-box").classList.toggle("hidden", st.mode !== "hosted");
   if (st.mode === "hosted" && st.hosted) {
-    hn.textContent = `Hosted dashboard: Claude works on copies of your GitHub repos, cloned from Settings › GitHub & repos. After every answer its changes are pushed to a cw/… branch on GitHub; review and merge them there. Chats, sessions and costs are saved privately in your Cloudflare account. This month: ${usd(st.hosted.monthSpend)} of the ${usd(st.hosted.monthlyBudgetUSD)} cap.`;
+    hn.textContent = `Hosted dashboard: Claude works on copies of your GitHub repos, cloned from Settings › GitHub, GitLab & repos. After every answer its changes are pushed to a cw/… branch on GitHub; review and merge them there. Chats, sessions and costs are saved privately in your Cloudflare account. This month: ${usd(st.hosted.monthSpend)} of the ${usd(st.hosted.monthlyBudgetUSD)} cap.`;
   }
   // Hosted: who is signed in, and a Sign out link (Cloudflare Access logout). Signing in is Access's own page.
   $("account").classList.toggle("hidden", st.mode !== "hosted");
@@ -303,23 +303,80 @@ async function renderConnectors() {
       h("p", { class: "muted small-text" }, "The token is saved only on this computer (.claudewrapper\\secrets.json in your user folder), never shown again in full, and never written into a repo's settings."));
   }
 
-  const urlInput = h("input", { type: "text", placeholder: "https://github.com/owner/repo or owner/repo" });
+  const urlInput = h("input", { type: "text", placeholder: c.gitlab ? "https://github.com/owner/repo, https://gitlab.com/group/project, or owner/repo" : "https://github.com/owner/repo or owner/repo" });
   const pub = h("section", { class: "card conn" },
-    h("h3", {}, "Clone a public repo by URL"),
-    h("p", { class: "muted small-text" }, "No token needed for public repos."),
+    h("h3", {}, "Clone a repo by URL"),
+    h("p", { class: "muted small-text" }, c.gitlab ? "GitHub or GitLab address. Public repos need no token; private ones use the connected account. owner/repo on its own means GitHub." : "No token needed for public repos."),
     h("div", { class: "fb-row" }, urlInput, h("button", { class: "btn", onclick: () => { if (urlInput.value.trim()) cloneDialog(urlInput.value.trim(), c.defaultCloneDir); } }, "Clone & add")));
-  root.replaceChildren(card, pub);
+  root.replaceChildren(...[card, c.gitlab ? gitlabCard(c) : null, pub].filter(Boolean));
 }
 
-function cloneDialog(repo, defaultDir) {
+// GitLab (PC only): gitlab.com or a self-managed server. Same rules as GitHub: the token stays on this
+// computer and only a masked hint comes back.
+function gitlabCard(c) {
+  const gl = c.gitlab;
+  const card = h("section", { class: "card conn" },
+    h("div", { class: "row-head" },
+      h("div", {}, h("h3", {}, "GitLab"), h("div", { class: "muted small-text" }, "Read-only: lists the projects you're a member of and clones one to this computer. No pushes, no merge requests.")),
+      h("span", { class: `pill ${gl.connected ? "live" : ""}` }, gl.connected ? `Connected as ${gl.login}` : "Not connected")));
+  if (gl.connected) {
+    card.append(h("div", { class: "conn-row" },
+      h("span", { class: "muted small-text" }, `${gl.baseUrl} · token `), h("code", {}, gl.tokenHint), h("span", { class: "muted small-text" }, ` · saved ${ago(Date.parse(gl.savedAt))}`),
+      h("button", { class: "btn small danger", onclick: () => guard(async () => { await api("DELETE", "/api/connectors/gitlab"); S.account = null; toast("GitLab token removed from this computer"); renderConnectors(); }) }, "Remove")));
+    const search = h("input", { type: "search", placeholder: "Search your GitLab projects" });
+    const list = h("ul", { class: "repo-list" }, h("li", { class: "muted" }, "Loading projects…"));
+    card.append(h("h4", {}, "Your projects"), search, list);
+    let repos = [];
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = repos.filter((r) => !q || r.fullName.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q));
+      list.replaceChildren(...shown.slice(0, 200).map((r) => h("li", {},
+        h("div", { class: "ip" },
+          h("div", {}, h("strong", {}, r.fullName), " ", r.private ? h("span", { class: "tag" }, "private") : ""),
+          r.description ? h("div", { class: "muted small-text" }, r.description) : "",
+          h("div", { class: "muted small-text" }, `${r.defaultBranch} · active ${ago(Date.parse(r.updatedAt))}`)),
+        h("button", { class: "btn small primary", onclick: () => cloneDialog(r.fullName, c.defaultCloneDir, "gitlab") }, "Clone & add"))));
+      if (!shown.length) list.append(h("li", { class: "muted" }, repos.length ? "No match" : "No projects visible to this token"));
+    };
+    search.addEventListener("input", draw);
+    api("GET", "/api/connectors/gitlab/repos").then((r) => { repos = r.repos; draw(); })
+      .catch((e) => list.replaceChildren(h("li", { class: "muted" }, e.message)));
+    return card;
+  }
+  const baseInput = h("input", { type: "text", spellcheck: "false", value: "https://gitlab.com", placeholder: "https://gitlab.com or https://gitlab.yourcompany.com" });
+  const tokenInput = h("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: "glpat-…" });
+  const tokenLink = h("a", { target: "_blank", rel: "noopener" }, "GitLab › Personal access tokens");
+  const syncLink = () => { const b = baseInput.value.trim().replace(/\/+$/, "") || "https://gitlab.com"; tokenLink.href = /^https:\/\//i.test(b) ? `${b}/-/user_settings/personal_access_tokens?name=claudeWrapper&scopes=read_api,read_repository` : "https://gitlab.com/-/user_settings/personal_access_tokens?name=claudeWrapper&scopes=read_api,read_repository"; };
+  baseInput.addEventListener("input", syncLink);
+  syncLink();
+  card.append(
+    h("label", {}, "GitLab address", baseInput),
+    h("ol", { class: "small-text steps" },
+      h("li", {}, "Open ", tokenLink, " (for a company server, set the address above first)."),
+      h("li", {}, "Scopes: read_api and read_repository. Nothing else."),
+      h("li", {}, "Pick an expiry date, create it, copy the token, and paste it here.")),
+    h("div", { class: "fb-row" }, tokenInput,
+      h("button", { class: "btn primary", onclick: () => guard(async () => {
+        const v = tokenInput.value;
+        tokenInput.value = "";
+        await api("POST", "/api/connectors/gitlab", { token: v, baseUrl: baseInput.value.trim() });
+        S.account = null;
+        toast("GitLab connected");
+        renderConnectors();
+      }) }, "Connect")),
+    h("p", { class: "muted small-text" }, "The token is saved only on this computer, next to the GitHub one, and is sent only to the GitLab address above. A server with a self-signed or company certificate needs that certificate installed; the error will say how."));
+  return card;
+}
+
+function cloneDialog(repo, defaultDir, provider) {
   const d = $("dlg");
   $("dlg-title").textContent = "Clone and add as a project";
-  const repoName = repo.replace(/\.git$/, "").replace(/\/+$/, "").split("/").pop();
+  const repoName = repo.split("/-/")[0].split(/[?#]/)[0].replace(/\/+$/, "").replace(/\.git$/, "").split("/").pop();
   const parent = h("input", { type: "text", value: defaultDir });
   const folder = h("input", { type: "text", value: repoName });
   const { browser, browseBtn } = folderBrowser(() => parent.value.trim(), (p) => { parent.value = p; });
   $("dlg-body").replaceChildren(
-    h("p", {}, h("strong", {}, repo)),
+    h("p", {}, h("strong", {}, repo), provider === "gitlab" ? h("span", { class: "tag" }, " GitLab") : ""),
     h("label", {}, "Clone into this folder", h("div", { class: "fb-row" }, parent, browseBtn)),
     browser,
     h("label", {}, "New folder name (must not exist yet)", folder),
@@ -329,8 +386,9 @@ function cloneDialog(repo, defaultDir) {
     if (d.returnValue !== "ok") return;
     guard(async () => {
       toast("Cloning…");
-      const r = await api("POST", "/api/clone", { repo, parentDir: parent.value.trim(), folderName: folder.value.trim() });
+      const r = await api("POST", "/api/clone", { repo, provider, parentDir: parent.value.trim(), folderName: folder.value.trim() });
       await refresh();
+      S.account = null; // it's a project now; re-list without it
       chooseProject(r.project.id);
       S.view = "sessions";
       render();
@@ -364,18 +422,46 @@ async function loadFound(force) {
   renderPickerList();
 }
 
+// GitHub repos that aren't projects yet. claude.ai has no API for a personal login's projects or
+// cloud sessions, so the cloud work done with your Claude login shows up here, through GitHub.
+async function loadAccount(force) {
+  if (window.CW.mode === "hosted") return;
+  if (S.account && !force) return;
+  S.account = { loading: true, repos: [] };
+  renderPickerList();
+  try {
+    const r = await api("GET", `/api/account-repos${force ? "?refresh=1" : ""}`);
+    S.account = { loading: false, ...r };
+  } catch (e) {
+    S.account = { loading: false, connected: true, repos: [], error: e.message };
+  }
+  renderPickerList();
+}
+
 function pickerItems() {
   const q = $("picker-search").value.trim().toLowerCase();
   const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
   const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, copy: p.origin?.kind === "claude.ai", sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
   const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false, sources: f.sources ?? [] }));
-  return { added, notAdded };
+  // A repo whose name matches a folder already listed is probably cloned there: list it last.
+  const base = (p) => (p || "").split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() ?? "";
+  const local = new Set([...S.state.projects.map((p) => base(p.path)), ...(S.found?.projects ?? []).map((f) => base(f.path))]);
+  const repos = (S.account?.repos ?? []).filter((r) => match(r.fullName, r.description || ""))
+    .map((r) => ({ kind: "repo", name: r.fullName, path: r.description || "GitHub repo", fullName: r.fullName, claude: r.claudeBranches, updatedAt: r.updatedAt, local: local.has(r.fullName.split("/")[1].toLowerCase()) }));
+  // With no search, keep the list short: repos with Claude cloud work, then the most recent others.
+  const rank = (r) => (r.local ? 2 : r.claude ? 0 : 1);
+  const shown = q ? repos.slice(0, 30) : [...repos].sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+  const gl = (S.account?.gitlab?.repos ?? []).filter((r) => match(r.fullName, r.description || ""))
+    .map((r) => ({ kind: "repo", provider: "gitlab", name: r.fullName, path: r.description || "GitLab project", fullName: r.fullName, claude: null, updatedAt: r.updatedAt, local: local.has(r.fullName.split("/").pop().toLowerCase()) }))
+    .sort((a, b) => Number(a.local) - Number(b.local));
+  const glShown = q ? gl.slice(0, 30) : gl.slice(0, 8);
+  return { added, notAdded, repos: shown, reposTotal: repos.length, glRepos: glShown, glTotal: gl.length };
 }
 
 function renderPickerList() {
   if ($("picker-panel").classList.contains("hidden")) return;
-  const { added, notAdded } = pickerItems();
-  const all = [...added, ...notAdded];
+  const { added, notAdded, repos, reposTotal, glRepos, glTotal } = pickerItems();
+  const all = [...added, ...notAdded, ...repos, ...glRepos];
   S.pickerFocus = Math.min(S.pickerFocus, Math.max(all.length - 1, 0));
   const ul = $("picker-list");
   ul.replaceChildren();
@@ -390,7 +476,9 @@ function renderPickerList() {
       h("div", { class: "p-main" }, h("div", {}, it.name), h("div", { class: "p-path" }, it.path || "no folder")),
       it.kind === "added"
         ? h("span", { class: "tag", title: it.copy ? "A local copy of a claude.ai project. Changes stay here." : "" }, `${it.copy ? "claude.ai copy · " : ""}${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
-        : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
+        : it.kind === "repo"
+          ? h("span", { class: `tag ${it.claude && !it.local ? "new" : ""}` }, it.local ? "clone · same name as a folder above" : it.provider === "gitlab" ? `clone · active ${ago(Date.parse(it.updatedAt))}` : it.claude ? `clone · ${it.claude} Claude cloud branch${it.claude === 1 ? "" : "es"}` : `clone · pushed ${ago(Date.parse(it.updatedAt))}`)
+          : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
     );
   };
   ul.append(h("li", { class: "group" }, "Your projects"));
@@ -410,6 +498,24 @@ function renderPickerList() {
   else ul.append(h("li", { class: "group" }, "Nothing else found"));
   const rep = S.found?.report;
   if (rep && !S.found.loading) ul.append(h("li", { class: "group" }, `${rep.foldersFound} folder${rep.foldersFound === 1 ? "" : "s"} and ${rep.sessionsFound} session${rep.sessionsFound === 1 ? "" : "s"} found · see Scan details`));
+  ul.append(h("li", { class: "group" }, "From your GitHub (incl. Claude Code on the web)"));
+  if (!S.account || S.account.loading) ul.append(h("li", { class: "group" }, "Loading repos…"));
+  else if (S.account.error) ul.append(h("li", { class: "group" }, `Couldn't list repos: ${S.account.error}`));
+  else if (!S.account.connected) ul.append(h("li", { class: "group" }, h("button", { class: "btn small", onclick: () => { closePicker(); openSettings("github"); } }, "Connect GitHub to list your repos")));
+  else if (repos.length) {
+    repos.forEach((it) => ul.append(opt(it)));
+    if (reposTotal > repos.length) ul.append(h("li", { class: "group" }, `${reposTotal - repos.length} more · type to search`));
+  } else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "All your repos are already projects"));
+  // GitLab only shows once connected, so people who don't use it never see an empty section.
+  const glA = S.account?.gitlab;
+  if (glA?.connected) {
+    ul.append(h("li", { class: "group" }, `From your GitLab${glA.baseUrl && !/^https:\/\/gitlab\.com$/i.test(glA.baseUrl) ? ` (${glA.baseUrl.replace(/^https:\/\//, "")})` : ""}`));
+    if (glA.error) ul.append(h("li", { class: "group" }, `Couldn't list projects: ${glA.error}`));
+    else if (glRepos.length) {
+      glRepos.forEach((it) => ul.append(opt(it)));
+      if (glTotal > glRepos.length) ul.append(h("li", { class: "group" }, `${glTotal - glRepos.length} more · type to search`));
+    } else ul.append(h("li", { class: "group" }, $("picker-search").value ? "No match" : "All your GitLab projects are already projects here"));
+  }
 }
 
 function foundTag(it) {
@@ -433,6 +539,7 @@ function addAll(items) {
 }
 
 function pick(it) {
+  if (it.kind === "repo") { closePicker(); return cloneDialog(it.fullName, S.account?.defaultCloneDir || "", it.provider); }
   guard(async () => {
     if (it.kind === "added") return chooseProject(it.id);
     if (it.exists === false && window.CW.mode !== "demo") throw new Error(`${it.path} no longer exists on this computer, so it can't be added.`);
@@ -453,6 +560,7 @@ function openPicker() {
   renderPickerList();
   $("picker-search").focus();
   loadFound(false);
+  loadAccount(false);
 }
 function closePicker() {
   $("picker-panel").classList.add("hidden");
@@ -464,14 +572,14 @@ $("picker-panel").onclick = (e) => e.stopPropagation();
 document.addEventListener("click", closePicker);
 $("picker-search").addEventListener("input", () => { S.pickerFocus = 0; renderPickerList(); });
 $("picker-search").addEventListener("keydown", (e) => {
-  const { added, notAdded } = pickerItems();
-  const all = [...added, ...notAdded];
+  const { added, notAdded, repos } = pickerItems();
+  const all = [...added, ...notAdded, ...repos];
   if (e.key === "ArrowDown") { e.preventDefault(); S.pickerFocus = Math.min(S.pickerFocus + 1, all.length - 1); renderPickerList(); }
   else if (e.key === "ArrowUp") { e.preventDefault(); S.pickerFocus = Math.max(S.pickerFocus - 1, 0); renderPickerList(); }
   else if (e.key === "Enter") { e.preventDefault(); if (all[S.pickerFocus]) pick(all[S.pickerFocus]); }
   else if (e.key === "Escape") { closePicker(); $("picker-btn").focus(); }
 });
-$("picker-rescan").onclick = () => loadFound(true);
+$("picker-rescan").onclick = () => { loadFound(true); loadAccount(true); };
 $("picker-details").onclick = () => guard(async () => {
   closePicker();
   if (!S.found?.report) await loadFound(true);
@@ -1477,7 +1585,7 @@ function renderChatView() {
   renderFeed();
   markChatSeen();
   const n = st.projects.length;
-  $("cv-hint").textContent = !n ? "Add a project first (Settings › GitHub & repos › Clone & add, or + Add a folder in the project menu at the top)."
+  $("cv-hint").textContent = !n ? "Add a project first (Settings › GitHub, GitLab & repos › Clone & add, or + Add a folder in the project menu at the top)."
     : p ? `To ${p.name}${running ? " (busy: @ another project to use it meanwhile)" : ""} · type @ to switch project`
     : "Start with @ and a project name, e.g. @" + st.projects[0].name + " what changed this week?";
 }
