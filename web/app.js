@@ -192,7 +192,7 @@ function render() {
   $("account").classList.toggle("hidden", st.mode !== "hosted");
   // Hosted runs in the cloud and can't see the user's computer: hide the controls that scan or add
   // local folders. Repos come in from Settings > Clone & add instead.
-  for (const id of ["picker-new", "picker-roots", "picker-details", "picker-rescan"]) $(id).classList.toggle("hidden", st.mode === "hosted");
+  for (const id of ["picker-new", "picker-roots", "picker-claudeai", "picker-details", "picker-rescan"]) $(id).classList.toggle("hidden", st.mode === "hosted");
   if (st.mode === "hosted") {
     $("account-email").textContent = st.hosted?.user ?? "";
     $("account-email").title = st.hosted?.user ? `Signed in as ${st.hosted.user}` : "";
@@ -384,7 +384,7 @@ async function loadAccount(force) {
 function pickerItems() {
   const q = $("picker-search").value.trim().toLowerCase();
   const match = (name, path) => !q || name.toLowerCase().includes(q) || (path || "").toLowerCase().includes(q);
-  const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
+  const added = S.state.projects.filter((p) => match(p.name, p.path)).map((p) => ({ kind: "added", id: p.id, name: p.name, path: p.path, copy: p.origin?.kind === "claude.ai", sessions: S.state.sessions.filter((s) => s.projectId === p.id).length }));
   const notAdded = (S.found?.projects ?? []).filter((f) => !f.projectId && match(f.name, f.path)).map((f) => ({ kind: "found", name: f.name, path: f.path, sessions: f.sessionCount, last: f.lastModified, exists: f.exists !== false, sources: f.sources ?? [] }));
   // A repo whose name matches a folder already listed is probably cloned there: list it last.
   const base = (p) => (p || "").split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() ?? "";
@@ -414,7 +414,7 @@ function renderPickerList() {
     },
       h("div", { class: "p-main" }, h("div", {}, it.name), h("div", { class: "p-path" }, it.path || "no folder")),
       it.kind === "added"
-        ? h("span", { class: "tag" }, `${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
+        ? h("span", { class: "tag", title: it.copy ? "A local copy of a claude.ai project. Changes stay here." : "" }, `${it.copy ? "claude.ai copy · " : ""}${it.sessions} session${it.sessions === 1 ? "" : "s"}`)
         : it.kind === "repo"
           ? h("span", { class: `tag ${it.claude && !it.local ? "new" : ""}` }, it.local ? "clone · same name as a folder above" : it.claude ? `clone · ${it.claude} Claude cloud branch${it.claude === 1 ? "" : "es"}` : `clone · pushed ${ago(Date.parse(it.updatedAt))}`)
           : h("span", { class: `tag ${it.exists ? "new" : "gone"}` }, foundTag(it)),
@@ -556,6 +556,82 @@ function showScanDetails(rep, error) {
 
 $("picker-roots").onclick = () => { closePicker(); rootsDialog(); };
 $("picker-new").onclick = () => { closePicker(); newProject(); };
+$("picker-claudeai").onclick = () => { closePicker(); claudeAiImportDialog(); };
+
+// ---------- claude.ai import (src/claudeai.ts) ----------
+// One-way: reads the zip from claude.ai > Settings > Privacy > Export data and makes new local folders.
+function claudeAiImportDialog() {
+  const d = $("dlg");
+  $("dlg-title").textContent = "Import from claude.ai";
+  $("dlg-ok").classList.add("hidden");
+  d.onclose = () => { $("dlg-ok").classList.remove("hidden"); };
+  const fileIn = h("input", { type: "file", accept: ".zip,application/zip" });
+  const status = h("div", { class: "muted small-text" });
+  const pickBox = h("div", {});
+  const intro = [
+    h("p", { class: "small-text" }, "1. On claude.ai open Settings > Privacy > Export data. You get an email with a download link; download the zip."),
+    h("p", { class: "small-text" }, "2. Choose that zip here, pick the projects you want, and import."),
+    h("p", { class: "muted small-text" }, "This makes a copy. Each project becomes a new folder: its instructions go in CLAUDE.md (Claude Code reads that file on its own) and its files in knowledge/. Nothing you do here changes your projects on claude.ai. To take changes back, use Settings > Project > Export for claude.ai and upload by hand."),
+  ];
+  fileIn.onchange = () => guard(async () => {
+    const f = fileIn.files?.[0];
+    if (!f) return;
+    pickBox.replaceChildren();
+    status.textContent = `Reading ${f.name} (${(f.size / 1024 / 1024).toFixed(1)} MB)…`;
+    const res = await fetch("/api/claudeai/upload", { method: "POST", headers: { "x-cw-token": window.CW.token, "content-type": "application/zip" }, body: f });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) { status.textContent = r.error || res.statusText; return; }
+    status.textContent = "";
+    renderClaudeAiPick(pickBox, r);
+  });
+  $("dlg-body").replaceChildren(...intro, h("label", {}, "Export zip ", fileIn), status, pickBox);
+  d.showModal();
+}
+
+async function downloadClaudeAiExport(p) {
+  const res = await fetch(`/api/projects/${p.id}/claudeai-export`, { headers: { "x-cw-token": window.CW.token } });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  const url = URL.createObjectURL(await res.blob());
+  const a = h("a", { href: url, download: `${p.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "project"} for claude.ai.zip` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  toast("Saved. Open README.txt in the zip for the steps.");
+}
+
+function renderClaudeAiPick(box, r) {
+  const s = r.summary;
+  const kb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  const checks = s.projects.map((p) => {
+    const cb = h("input", { type: "checkbox", checked: true, style: "width:auto", value: p.uuid });
+    const bits = [p.hasInstructions ? "instructions" : "no instructions", `${p.docs} file${p.docs === 1 ? "" : "s"}${p.docs ? ` (${kb(p.docBytes)})` : ""}`];
+    if (p.conversations) bits.push(`${p.conversations} chat${p.conversations === 1 ? "" : "s"}`);
+    return { cb, row: h("li", {}, h("label", { class: "check-row" }, cb, " ", h("strong", {}, p.name), " ", h("span", { class: "muted small-text" }, bits.join(" · ")))) };
+  });
+  const loose = h("input", { type: "checkbox", checked: false, style: "width:auto" });
+  const destIn = h("input", { type: "text", value: r.defaultDest });
+  const { browser, browseBtn } = folderBrowser(() => destIn.value, (path) => { destIn.value = path; });
+  const out = [];
+  for (const w of s.warnings) out.push(h("p", { class: "small-text" }, w));
+  out.push(h("h4", {}, `${s.projects.length} project${s.projects.length === 1 ? "" : "s"} found`));
+  if (s.projects.length) out.push(h("ul", { class: "scan-list" }, ...checks.map((c) => c.row)));
+  if (s.looseConversations) out.push(h("label", { class: "check-row small-text" }, loose, ` Also copy ${s.looseConversations === 1 ? "1 chat that isn't" : `${s.looseConversations} chats that aren't`} in a project, as Markdown, into one "claude.ai chats" folder`));
+  out.push(h("details", { class: "small-text" }, h("summary", {}, `What's in the zip (${s.files.length} file${s.files.length === 1 ? "" : "s"})`),
+    h("ul", { class: "scan-list" }, ...s.files.map((f) => h("li", {}, h("code", {}, f.name), " ", h("span", { class: "muted" }, `${f.kind === "other" ? "not used" : f.kind}${f.note ? ` · ${f.note}` : ""}`))))));
+  out.push(h("label", {}, "Put the new folders in ", h("div", { class: "row-actions" }, destIn, browseBtn)), browser);
+  out.push(h("p", { class: "muted small-text" }, "Existing folders are never overwritten: a name already taken gets (2)."));
+  out.push(h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => guard(async () => {
+    const projects = checks.filter((c) => c.cb.checked).map((c) => c.cb.value);
+    const res = await api("POST", "/api/claudeai/import", { uploadId: r.uploadId, projects, looseChats: loose.checked, dest: destIn.value.trim() });
+    $("dlg").close();
+    S.found = null;
+    await refresh();
+    if (res.added[0]) chooseProject(res.added[0].id);
+    toast(`Imported ${res.added.length} project${res.added.length === 1 ? "" : "s"} into ${res.dest}`);
+  }) }, "Import selected")));
+  box.replaceChildren(...out);
+}
 
 function renderPickerLabel() {
   const p = S.state.projects.find((x) => x.id === S.projectId);
@@ -611,8 +687,16 @@ function renderPolicy() {
     setting("Trim Claude at (tokens)", trimAtIn, "When a chat gets this long, older turns are summarized. 100,000 or more."),
     setting("Save transcripts", logIn, "Keep a copy of each chat on disk for your own records."),
     learnBox);
+  const cai = h("div", { class: "setting" },
+    h("label", {}, "claude.ai", h("button", { type: "button", class: "btn small",
+      title: "Zip of CLAUDE.md (as instructions.txt) and the knowledge/ folder, with steps for adding them to a claude.ai project",
+      onclick: () => guard(() => downloadClaudeAiExport(p)) }, "Export for claude.ai")),
+    h("div", { class: "help" }, p.origin?.kind === "claude.ai"
+      ? `A local copy of the claude.ai project "${p.origin.name}", imported ${p.origin.importedAt.slice(0, 10)}. Changes stay here; export to take them back by hand.`
+      : "Downloads CLAUDE.md as instructions plus the files in knowledge/, to paste and upload into a claude.ai project by hand."));
   det.append(
     setting("Working folder", pathIn, "Where Claude reads and edits files for this project."),
+    cai,
     setting("Budget (USD)", budgetIn, "Monthly cap for this project; 0 means no cap. You get a warning at 80%, new messages stop at 100%, and a turn that would go past it is stopped."),
     setting("Most per message (USD)", turnCapIn, "Stops any single Claude turn that spends more than this; 0 means no limit."),
     setting("Highest auto model", maxSel, "The most expensive model Auto may pick. Security and schema work still gets Opus or higher."),

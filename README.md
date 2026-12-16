@@ -106,6 +106,14 @@ Sign in in the browser window that opens, then click **Check again** in the app.
 ### Connectors (GitHub)
 Open the **Settings** tab (GitHub connector). Paste a fine-grained GitHub token with **Contents: Read-only** to list your repos, then **Clone & add** clones one into a folder you confirm (default `C:\dev`) and adds it as a project. An existing folder is never overwritten. Public repos can be cloned by URL with no token. The token is kept only in `%USERPROFILE%\.claudewrapper\secrets.json`, shown masked, and never written into a repo's `.git\config`. Needs Git for Windows on PATH. Read-only: no push or pull-request features.
 
+### claude.ai projects (import and export)
+claude.ai has no API for personal projects, so this goes through files, one way at a time:
+
+- **Import:** on claude.ai open Settings > Privacy > Export data and download the zip from the email. In the app press Ctrl+K > **Import from claude.ai…**, choose the zip, tick the projects you want. Each becomes a new folder (default `Documents\claude.ai imports`): instructions in `CLAUDE.md` (Claude Code reads it on its own), knowledge files in `knowledge\`. It's a copy: nothing syncs back, and existing folders are never overwritten. Chats that aren't in a project can be copied too, as Markdown, into one "claude.ai chats" folder.
+- **Export:** Settings > Project > **Export for claude.ai** downloads a zip with `instructions.txt` (from `CLAUDE.md`) and `files\` (from `knowledge\`), plus a README with the paste and upload steps. Files over claude.ai's 30 MB limit are left out and listed.
+
+No claude.ai login, cookie or private endpoint is used. Desktop app only (the hosted dashboard's disk is wiped on restart).
+
 ## CLI
 
 Requires Node 22+ and an Anthropic API key in `ANTHROPIC_API_KEY` (create one in the Claude Console under API keys; usage is billed to that Console account, not a claude.ai plan).
