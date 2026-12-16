@@ -4,9 +4,9 @@
 
 import { LIMITS as ATTACH_LIMITS } from "./attachments.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, dirname } from "node:path";
+import { basename, join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { explainFailure, HttpError, SessionManager } from "./manager.js";
@@ -15,6 +15,8 @@ import { EFFORTS, MODELS, parseTier, PRICE_TABLE_MAX_AGE_DAYS, PRICE_TABLE_VERSI
 import { resolveMention } from "./mention.js";
 import { seedDemo } from "./demo.js";
 import { listFolders } from "./folders.js";
+import { bundleForClaudeAi, parseExport, summarize, writeImport, type ParsedExport } from "./claudeai.js";
+import { ZipError } from "./zip.js";
 import { authStatus, type AuthInfo } from "./auth.js";
 import { paidLedgerPath } from "./agent/cli.js";
 import { OpenRouterAgentModel, readOpenRouterKey, type ChatModel } from "./agent/model.js";
@@ -262,6 +264,27 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
       try { name = decodeURIComponent(String(req.headers["x-filename"] ?? "file")); } catch { /* keep "file" */ }
       try { return send(res, 201, manager.files.add(name, data)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : String(e)); }
     }
+    // POST /api/claudeai/upload (raw zip body) : read a claude.ai data export; returns what's in it (names and counts only).
+    // The parsed export stays in memory (one at a time, 15 minutes) for /api/claudeai/import.
+    if (req.method === "POST" && path === "/api/claudeai/upload") {
+      if (hosted) throw new HttpError(400, "Import from claude.ai runs in the desktop app: the hosted dashboard's disk is wiped when its container restarts.");
+      const data = await readRaw(req, CLAUDEAI_UPLOAD_LIMIT);
+      let parsed: ParsedExport;
+      try { parsed = parseExport(data); } catch (e) { throw new HttpError(400, e instanceof ZipError ? e.message : `Couldn't read that export: ${e instanceof Error ? e.message : String(e)}`); }
+      const id = randomBytes(8).toString("hex");
+      claudeAiUpload = { id, parsed, at: Date.now() };
+      return send(res, 200, { uploadId: id, summary: summarize(parsed), defaultDest: defaultImportDir() });
+    }
+    // GET /api/projects/:id/claudeai-export[?token=] : zip of CLAUDE.md as instructions.txt plus knowledge/, for upload to claude.ai by hand
+    if (req.method === "GET" && parts[1] === "projects" && parts[2] && parts[3] === "claudeai-export" && parts.length === 4) {
+      const p = manager.project(parts[2]);
+      if (!p.path || !existsSync(p.path)) throw new HttpError(400, "This project's folder isn't on this computer.");
+      let b;
+      try { b = bundleForClaudeAi(p.path, p.name); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : String(e)); }
+      const fname = `${p.name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").trim().slice(0, 60) || "project"} for claude.ai.zip`;
+      res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fname)}`, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      return void res.end(b.zip);
+    }
     // GET /api/attachments/:id[?token=] : the file (images show inline; anything else downloads)
     if (req.method === "GET" && parts[1] === "attachments" && parts[2] && parts.length === 3) {
       const f = manager.files.read(parts[2]);
@@ -411,6 +434,25 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; c
     if (req.method === "POST" && path === "/api/import") {
       const r = manager.importProject(str(body.path), str(body.name));
       return send(res, r.created ? 201 : 200, r);
+    }
+    // POST /api/claudeai/import {uploadId, projects: uuid[], looseChats?, dest?} : write picked projects as new folders and add them
+    if (req.method === "POST" && path === "/api/claudeai/import") {
+      if (hosted) throw new HttpError(400, "Import from claude.ai runs in the desktop app.");
+      const up = claudeAiUpload;
+      if (!up || up.id !== str(body.uploadId) || Date.now() - up.at > 15 * 60_000) throw new HttpError(410, "That upload expired. Choose the zip again.");
+      const uuids = Array.isArray(body.projects) ? body.projects.filter((x): x is string => typeof x === "string") : [];
+      const looseChats = Boolean(body.looseChats);
+      if (!uuids.length && !looseChats) throw new HttpError(400, "Pick at least one project (or the loose chats).");
+      const dest = str(body.dest) || defaultImportDir();
+      if (!isAbsolute(dest)) throw new HttpError(400, "The destination must be a full folder path.");
+      const written = writeImport(up.parsed, dest, { projectUuids: uuids, looseChats });
+      const importedAt = new Date().toISOString();
+      const added = written.map((w) => {
+        const r = manager.importProject(w.path, w.name);
+        manager.setProjectOrigin(r.project.id, { kind: "claude.ai", importedAt, uuid: w.uuid, name: w.name });
+        return { id: r.project.id, name: r.project.name, path: w.path, files: w.files };
+      });
+      return send(res, 201, { dest, added });
     }
     // POST /api/projects
     if (req.method === "POST" && path === "/api/projects") {
@@ -565,6 +607,15 @@ function send(res: ServerResponse, status: number, data: unknown): void {
 
 function idList(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 20) : [];
+}
+
+const CLAUDEAI_UPLOAD_LIMIT = 512 * 1024 * 1024;
+let claudeAiUpload: { id: string; parsed: ParsedExport; at: number } | null = null;
+
+/** Where imported claude.ai projects go by default: Documents/claude.ai imports. */
+function defaultImportDir(): string {
+  const docs = join(homedir(), "Documents");
+  return join(existsSync(docs) ? docs : homedir(), "claude.ai imports");
 }
 
 async function readRaw(req: IncomingMessage, max: number): Promise<Buffer> {

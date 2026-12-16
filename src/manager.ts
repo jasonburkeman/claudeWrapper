@@ -72,6 +72,8 @@ export interface Project {
   learned?: Learned;
   /** Which Claude model passed or failed which kind of task here (src/outcomes.ts). */
   outcomes?: Outcomes;
+  /** Set when the folder is a copy made by "Import from claude.ai" (src/claudeai.ts). Nothing syncs back. */
+  origin?: { kind: "claude.ai"; importedAt: string; uuid: string | null; name: string };
 }
 
 /** Hosted mode (src/hosted.ts): what the manager does differently in a Cloudflare container. */
@@ -525,6 +527,14 @@ export class SessionManager extends EventEmitter {
     }
     this.changed();
     return { removed: p.name, folderDeleted };
+  }
+
+  /** Mark a project as a local copy of a claude.ai project. */
+  setProjectOrigin(id: string, origin: NonNullable<Project["origin"]>): Project {
+    const p = this.project(id);
+    p.origin = origin;
+    this.changed();
+    return p;
   }
 
   /** Remember which GitHub repo a project folder came from (hosted mode clones it again after a restart). */
